@@ -520,7 +520,6 @@ static void picker_close(Module_Picker *picker) {
     UnloadDirectoryFiles(picker->files);
     free(picker->directory);
     *picker = (Module_Picker){0};
-    SetExitKey(KEY_ESCAPE);
 }
 
 static int compare_paths(const void *a, const void *b) {
@@ -543,7 +542,6 @@ static void picker_open(Module_Picker *picker, const char *directory) {
     if (picker->count > 1) {
         qsort(picker->files.paths, picker->count, sizeof *picker->files.paths, compare_paths);
     }
-    SetExitKey(KEY_NULL);
 }
 
 static void picker_choose(Module_Picker *picker, Registry *registry, const char *path) {
@@ -694,6 +692,7 @@ int main(void) {
 
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Clanker");
+    SetExitKey(KEY_NULL);
     SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);
     if (!clanker_load_ui_font(&font)) {

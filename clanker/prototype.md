@@ -25,7 +25,8 @@ Once loaded, it draws above ordinary modules and includes itself in the module
 count. Hover over **Modules active** to see registered sources and build states.
 Use **+** to open the file picker, or **>** to enter any one-line loader command.
 Press Enter to run it. Diagnostics still go to the terminal. The picker and
-command box pause regular module frames while open. Builds continue.
+command box pause regular module frames while open. Builds continue. Escape
+closes the picker or command box, not the application.
 
 Edits to `modules/status/status.c` hot reload. The file picker stays in the
 loader. The module ABI is now version 2; rebuild the loader and modules together.

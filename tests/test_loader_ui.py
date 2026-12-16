@@ -34,7 +34,17 @@ def test_ui(work, display):
                                 "sleep", "0.1", "mousedown", "1", "sleep", "0.1", "mouseup", "1"],
                                env=env, check=True, timeout=5)
 
+            subprocess.run(["xdotool", "windowfocus", window], env=env, check=True, timeout=5)
+
+            def key(name):
+                subprocess.run(["xdotool", "keydown", name, "sleep", "0.1", "keyup", name],
+                               env=env, check=True, timeout=5)
+
+            key("Escape")  # The application must stay open.
+            assert app.poll() is None
             click(480, 320)  # Empty-state Add module button.
+            key("Escape")  # Dismiss the picker, not the application.
+            click(480, 320)
             click(100, 118)  # First C source.
             wait_for(app, log, "00 first module.c: Activated generation 1")
             assert STATUS not in log.read_text()
@@ -50,12 +60,12 @@ def test_ui(work, display):
 
             def command(line):
                 click(910, 625)  # Status-bar command button.
-                subprocess.run(["xdotool", "windowfocus", window], env=env, check=True, timeout=5)
                 subprocess.run(["xdotool", "type", "--delay", "25", line],
                                env=env, check=True, timeout=5)
-                subprocess.run(["xdotool", "keydown", "Return", "sleep", "0.1", "keyup", "Return"],
-                               env=env, check=True, timeout=5)
+                key("Return")
 
+            click(910, 625)
+            key("Escape")  # Dismiss the command box before opening it again.
             command("register third.c module.h")
             wait_for(app, log, "third.c: Activated generation 1")
             command("status")

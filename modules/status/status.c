@@ -111,7 +111,7 @@ static void draw_command(const struct ClankerHost *host, int bar_y) {
     int width = GetScreenWidth() - 2 * MARGIN;
     int top = bar_y - 3 * ROW_HEIGHT;
     DrawRectangle(MARGIN, top, width, 3 * ROW_HEIGHT, panel_bg);
-    text("Loader command  |  Enter to run, > to close", MARGIN + TEXT_INSET, top + 5, WHITE);
+    text("Loader command  |  Enter to run, Esc to close", MARGIN + TEXT_INSET, top + 5, WHITE);
     int field_y = top + ROW_HEIGHT, field_width = width - 2 * TEXT_INSET;
     DrawRectangle(MARGIN + TEXT_INSET, field_y, field_width, ROW_HEIGHT, bar_bg);
     BeginScissorMode(MARGIN + TEXT_INSET, field_y, field_width, ROW_HEIGHT);
@@ -145,6 +145,7 @@ static void overlay(const struct ClankerHost *host) {
         host->open_picker(host->context);
     }
     if (button(prompt, ">", !host->picker_open)) editing = !editing;
+    if (!host->picker_open && IsKeyPressed(KEY_ESCAPE)) editing = false;
     Rectangle status = {0, bar_y, label_width + MARGIN * 2, CLANKER_STATUS_HEIGHT};
     if (host->picker_open) return;
     if (editing) draw_command(host, bar_y);
