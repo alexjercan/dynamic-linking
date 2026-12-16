@@ -8,16 +8,27 @@ make
 ./build/clanker
 ```
 
-The app starts with no modules. Click **Add module** on the empty screen or
-**+** in the status bar to select a trusted `.c` file. The picker starts in the
-working directory and uses the default compiler. It watches the selected source
-and `module.h`. Use the terminal for custom compiler flags or more watched files.
-Module frame updates pause while the picker is open. Builds continue.
+The app starts with no modules. Click **Add module** on the empty screen to
+select a trusted `.c` file. The picker starts in the working directory and uses
+the default compiler. It watches the selected source and `module.h`. Use a
+loader command for custom compiler flags or more watched files.
 
-The status bar stays visible. Its dot turns green when a module is running.
-Hover over **Modules active** to see registered sources and their build states.
-The picker and status bar are part of the loader, so edits to them still require
-rebuilding and restarting Clanker. The modules themselves still hot reload.
+## Optional status bar
+
+Register the status bar manually. Nothing loads it at startup:
+
+```text
+register modules/status/status.c module.h ui.h
+```
+
+Once loaded, it draws above ordinary modules and includes itself in the module
+count. Hover over **Modules active** to see registered sources and build states.
+Use **+** to open the file picker, or **>** to enter any one-line loader command.
+Press Enter to run it. Diagnostics still go to the terminal. The picker and
+command box pause regular module frames while open. Builds continue.
+
+Edits to `modules/status/status.c` hot reload. The file picker stays in the
+loader. The module ABI is now version 2; rebuild the loader and modules together.
 
 To register from the terminal instead, type the command below in the terminal
 where the loader runs. For an included module, see [Chat](chat.md).
@@ -72,7 +83,8 @@ With Python 3 and Xvfb available, run this from the repository root:
 nix develop --command python3 tests/test_reload.py
 ```
 
-With `xdotool` also available, test the two add buttons:
+With `xdotool` also available, test both pickers, the status command box, and
+status bar hot reload:
 
 ```fish
 nix develop --command python3 tests/test_loader_ui.py

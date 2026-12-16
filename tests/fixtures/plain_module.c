@@ -5,6 +5,6 @@ static void update(float delta_seconds) {
 }
 
 const struct ClankerModule *clanker_module(void) {
-    static const struct ClankerModule module = {CLANKER_ABI, update};
+    static const struct ClankerModule module = {.abi = CLANKER_ABI, .update = update};
     return &module;
 }

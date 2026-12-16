@@ -21,6 +21,6 @@ static void update(float delta_seconds)
 
 const ClankerModule *clanker_module(void)
 {
-    static const ClankerModule module = {CLANKER_ABI, update};
+    static const ClankerModule module = {CLANKER_ABI, update, nullptr};
     return &module;
 }

@@ -1,4 +1,4 @@
-"""Exercise both add-module buttons using Xvfb and xdotool."""
+"""Exercise the loader and manually registered status plugin under Xvfb."""
 
 import os
 from pathlib import Path
@@ -7,7 +7,10 @@ import shutil
 import subprocess
 import tempfile
 
-from test_reload import FIXTURES, copy_loader, wait_for
+from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
+
+
+STATUS = "modules/status/status.c"
 
 
 def test_ui(work, display):
@@ -16,7 +19,7 @@ def test_ui(work, display):
     env.pop("WAYLAND_DISPLAY", None)
     log = work / "app.log"
     with log.open("wb") as output, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.DEVNULL,
+        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=output, stderr=output,
     ) as app:
         try:
@@ -34,12 +37,36 @@ def test_ui(work, display):
             click(480, 320)  # Empty-state Add module button.
             click(100, 118)  # First C source.
             wait_for(app, log, "00 first module.c: Activated generation 1")
+            assert STATUS not in log.read_text()
+            send(app, f"register {STATUS} module.h ui.h\n")
+            active = wait_for(app, log, f"{STATUS}: Activated generation 1")
+            wait_for(app, log, "Iosevka-Term.ttf", start=active)
             click(940, 625)  # Status-bar plus button.
             click(100, 146)  # Second C source.
             wait_for(app, log, "01 second module.c: Activated generation 1")
             source = work / "00 first module.c"
             source.write_text(source.read_text() + "\n// reload\n")
             wait_for(app, log, "00 first module.c: Activated generation 2")
+
+            def command(line):
+                click(910, 625)  # Status-bar command button.
+                subprocess.run(["xdotool", "windowfocus", window], env=env, check=True, timeout=5)
+                subprocess.run(["xdotool", "type", "--delay", "25", line],
+                               env=env, check=True, timeout=5)
+                subprocess.run(["xdotool", "keydown", "Return", "sleep", "0.1", "keyup", "Return"],
+                               env=env, check=True, timeout=5)
+
+            command("register third.c module.h")
+            wait_for(app, log, "third.c: Activated generation 1")
+            command("status")
+            wait_for(app, log, "01 second module.c: active (module running)")
+            status_source = work / STATUS
+            status_source.write_text(status_source.read_text() + "\n// reload the status UI\n")
+            reloaded = wait_for(app, log, f"{STATUS}: Activated generation 2")
+            wait_for(app, log, "Iosevka-Term.ttf", start=reloaded)
+            command(f"unregister {STATUS}")
+            wait_for(app, log, f"{STATUS}: Unregistered")
+            assert app.poll() is None
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -50,7 +77,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="clanker-loader-ui-") as temp:
         work = Path(temp)
         copy_loader(work)
-        for name in ("00 first module.c", "01 second module.c"):
+        (work / STATUS).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / STATUS, work / STATUS)
+        for name in ("00 first module.c", "01 second module.c", "third.c"):
             shutil.copyfile(FIXTURES / "plain_module.c", work / name)
         subprocess.run(["make", "build/clanker"], cwd=work, check=True)
         with subprocess.Popen(
@@ -67,7 +96,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: empty-state picker, status-bar picker, and UI-registered module reload")
+    print("PASS: pickers, status commands, and status plugin hot reload and self-unregister")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,6 @@
 #include "ui.h"
 
 #define SESSION_TEMPLATE "build/session.XXXXXX"
-#define COMMAND_MAX_LENGTH 4095
 #define COMMAND_CHUNK_SIZE 1024
 #define WINDOW_WIDTH 960
 #define WINDOW_HEIGHT 640
@@ -201,7 +200,8 @@ static void activate(Target *target) {
     }
     ClankerEntry entry = (ClankerEntry)dlsym(handle, CLANKER_ENTRY_SYMBOL);
     const struct ClankerModule *candidate = entry != NULL ? entry() : NULL;
-    if (candidate == NULL || candidate->abi != CLANKER_ABI || candidate->update == NULL) {
+    if (candidate == NULL || candidate->abi != CLANKER_ABI ||
+        (candidate->update == NULL && candidate->overlay == NULL)) {
         target->status = STATUS_ABI_REJECTED;
         aids_log(AIDS_ERROR, "%s: Missing or incompatible module interface", target->source);
         dlclose(handle);
@@ -462,7 +462,7 @@ static void poll_commands(Registry *registry, Command_Input *input) {
             aids_string_builder_clear(&input->line);
             input->dropping = false;
         } else if (!input->dropping) {
-            if (input->line.items.count >= COMMAND_MAX_LENGTH || c == '\0') {
+            if (input->line.items.count >= CLANKER_COMMAND_MAX_LENGTH || c == '\0') {
                 aids_log(AIDS_WARNING, "Ignoring invalid or overlong command");
                 input->dropping = true;
             } else {
@@ -628,31 +628,56 @@ static void draw_picker(Font font, Module_Picker *picker, Registry *registry) {
     }
 }
 
-static void draw_module_status(Font font, const Registry *registry, unsigned long active,
-                               unsigned long total, Rectangle status) {
-    if (!ui_hover(status)) return;
-    int rows = (int)(status.y - UI_MARGIN) / UI_ROW_HEIGHT - 1;
-    if (total < (unsigned long)rows) rows = (int)total;
-    int top = (int)status.y - (rows + 1) * UI_ROW_HEIGHT;
-    int width = GetScreenWidth() - 2 * UI_MARGIN;
-    DrawRectangle(UI_MARGIN, top, width, (rows + 1) * UI_ROW_HEIGHT, (Color){38, 48, 61, 255});
-    ui_text(font, total == 0 ? "No modules registered" :
-            TextFormat("%lu active / %lu registered", active, total),
-            UI_MARGIN + 10, top + 6, STATUS_TEXT_SIZE, WHITE);
-    BeginScissorMode(UI_MARGIN + 10, top + UI_ROW_HEIGHT, width - 20, rows * UI_ROW_HEIGHT);
+typedef struct {
+    char command[CLANKER_COMMAND_MAX_LENGTH + 1];
+    bool open_picker, capture_input;
+} Overlay_Request;
+
+static bool submit_overlay_command(void *context, const char *line) {
+    Overlay_Request *request = context;
+    size_t length = strnlen(line, sizeof request->command);
+    if (request->command[0] != '\0' || length == 0 || length == sizeof request->command ||
+        strchr(line, '\n') != NULL || strchr(line, '\r') != NULL) return false;
+    memcpy(request->command, line, length + 1);
+    return true;
+}
+
+static void request_picker(void *context) {
+    Overlay_Request *request = context;
+    request->open_picker = true;
+}
+
+static void request_input(void *context) {
+    Overlay_Request *request = context;
+    request->capture_input = true;
+}
+
+static void draw_overlays(const Registry *registry, bool picker_open, Aids_Array *snapshot,
+                          Overlay_Request *request) {
     const Target *targets = (const Target *)registry->targets.items;
-    int row = 0;
-    for (unsigned long i = 0; i < registry->targets.count && row < rows; ++i) {
+    snapshot->count = 0;
+    bool has_overlay = false;
+    for (unsigned long i = 0; i < registry->targets.count; ++i) {
         if (targets[i].removed) continue;
-        ++row;
-        bool last = row == rows && total > (unsigned long)rows;
-        ui_text(font, last ? TextFormat("... %lu more (see terminal status)", total - row + 1) :
-                TextFormat("%s - %s%s", targets[i].source, targets[i].status,
-                           targets[i].module != NULL && strcmp(targets[i].status, STATUS_ACTIVE) != 0
-                           ? " (still running)" : ""),
-                UI_MARGIN + 10, top + row * UI_ROW_HEIGHT + 6, STATUS_TEXT_SIZE, WHITE);
+        const struct ClankerModule *module = targets[i].module;
+        has_overlay |= module != NULL && module->overlay != NULL;
+        const struct ClankerTargetStatus status = {targets[i].source, targets[i].status, module != NULL};
+        array_append(snapshot, &status);
     }
-    EndScissorMode();
+    if (!has_overlay) return;
+    const struct ClankerHost host = {
+        .context = request,
+        .targets = (const struct ClankerTargetStatus *)snapshot->items,
+        .target_count = snapshot->count,
+        .picker_open = picker_open,
+        .submit_command = submit_overlay_command,
+        .open_picker = request_picker,
+        .capture_input = request_input,
+    };
+    for (unsigned long i = 0; i < registry->targets.count; ++i) {
+        const struct ClankerModule *module = targets[i].module;
+        if (!targets[i].removed && module != NULL && module->overlay != NULL) module->overlay(&host);
+    }
 }
 
 int main(void) {
@@ -678,56 +703,47 @@ int main(void) {
         return EXIT_FAILURE;
     }
     aids_log(AIDS_INFO, "Ready: type register source [watch ...] [-- compiler args ...]");
+    Aids_Array snapshot;
+    aids_array_init(&snapshot, sizeof(struct ClankerTargetStatus));
+    bool input_captured = false;
     while (!WindowShouldClose()) {
         poll_commands(&registry, &input);
         poll_builds(&registry);
         BeginDrawing();
         ClearBackground(RAYWHITE);
         float delta_seconds = GetFrameTime();
-        unsigned long active = 0, registered = 0;
+        unsigned long registered = 0;
         const Target *targets = (const Target *)registry.targets.items;
-        int width = GetScreenWidth(), bar_y = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
-        Rectangle plus = {width - CLANKER_STATUS_HEIGHT - 4, bar_y + 2,
-                          CLANKER_STATUS_HEIGHT, CLANKER_STATUS_HEIGHT - 4};
-        bool plus_clicked = ui_hover(plus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-        if (plus_clicked) {
-            if (picker.directory == NULL) picker_open(&picker, GetWorkingDirectory());
-            else picker_close(&picker);
-        }
         for (unsigned long i = 0; i < registry.targets.count; ++i) {
-            registered += !targets[i].removed;
+            if (targets[i].removed) continue;
+            ++registered;
             const struct ClankerModule *module = targets[i].module;
-            if (module != NULL) {
-                if (picker.directory == NULL && !plus_clicked) module->update(delta_seconds);
-                ++active;
+            if (module != NULL && module->update != NULL && picker.directory == NULL && !input_captured) {
+                module->update(delta_seconds);
             }
         }
         if (picker.directory != NULL) {
-            if (!plus_clicked) draw_picker(font, &picker, &registry);
+            draw_picker(font, &picker, &registry);
         } else if (registered == 0) {
+            int width = GetScreenWidth();
             const char *label = "No modules loaded";
             int title_size = 30;
             int title_width = (int)MeasureTextEx(font, label, title_size, 0).x;
-            int center = bar_y / 2;
+            int center = GetScreenHeight() / 2;
             ui_text(font, label, (width - title_width) / 2, center - 48, title_size, DARKGRAY);
             Rectangle add = {(width - EMPTY_BUTTON_WIDTH) / 2, center,
                              EMPTY_BUTTON_WIDTH, EMPTY_BUTTON_HEIGHT};
             if (ui_button(font, add, "+ Add module")) picker_open(&picker, GetWorkingDirectory());
         }
-        DrawRectangle(0, bar_y, width, CLANKER_STATUS_HEIGHT, (Color){28, 37, 49, 255});
-        const char *label = TextFormat("Modules active: %lu", active);
-        int label_width = (int)MeasureTextEx(font, label, STATUS_TEXT_SIZE, 0).x;
-        DrawCircle(UI_MARGIN, bar_y + CLANKER_STATUS_HEIGHT / 2, 4,
-                   active > 0 ? (Color){93, 220, 147, 255} : (Color){145, 159, 174, 255});
-        ui_text(font, label, UI_MARGIN + 12, bar_y + 6, STATUS_TEXT_SIZE, WHITE);
-        ui_button(font, plus, "+");
-        if (picker.directory == NULL) {
-            Rectangle status = {0, bar_y, label_width + UI_MARGIN * 2, CLANKER_STATUS_HEIGHT};
-            draw_module_status(font, &registry, active, registered, status);
-        }
+        Overlay_Request request = {0};
+        draw_overlays(&registry, picker.directory != NULL, &snapshot, &request);
         EndDrawing();
+        input_captured = request.capture_input;
+        if (request.command[0] != '\0') dispatch_command(&registry, request.command);
+        if (request.open_picker && picker.directory == NULL) picker_open(&picker, GetWorkingDirectory());
     }
     picker_close(&picker);
+    aids_array_free(&snapshot);
     aids_string_builder_free(&input.line);
     close_registry(&registry);
     UnloadFont(font);
