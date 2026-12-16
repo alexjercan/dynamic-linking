@@ -8,6 +8,7 @@
 #define IsMouseButtonDown test_mouse_down
 #define IsMouseButtonPressed test_mouse_pressed
 #define GetMouseWheelMove test_get_wheel
+#define GetTime test_get_time
 #include "../../modules/agent/chat.c"
 
 #include <assert.h>
@@ -28,6 +29,7 @@ Vector2 test_get_mouse(void) { return mouse; }
 bool test_mouse_down(int button) { return button == MOUSE_BUTTON_LEFT && mouse_down; }
 bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mouse_pressed; }
 float test_get_wheel(void) { return wheel; }
+double test_get_time(void) { return 0; }
 
 static char text[AGENT_PROMPT_CAP];
 static Editor editor = {.focused = true};
@@ -100,5 +102,45 @@ int main(void) {
     assert(strcmp(text, "model name") == 0 && layout.count == 1 && editor.left > 0);
     frame(KEY_HOME, false, false, false);
     assert(editor.left == 0 && editor.caret == 0);
-    puts("PASS: chat editor keys, clipboard, mouse selection, and five-row layout");
+    strcpy(view.transcript, "partial reply\n" AGENT_TRANSCRIPT_USER "one\ntwo"
+           AGENT_TRANSCRIPT_ASSISTANT "streaming");
+    view.busy = 1;
+    const char *cursor = view.transcript;
+    Chat_Message message = next_message(&cursor);
+    assert(!message.user && message.text.len == strlen("partial reply"));
+    message = next_message(&cursor);
+    assert(message.user && message.text.len == strlen("one\ntwo"));
+    chat_width = 100;
+    assert(layout_bubble(message, 0, 0, 200, false) == 2 * line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP);
+    Chat_Message wide = {{(unsigned char *)"123456789", 9}, true};
+    int one_row = line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP;
+    assert(layout_bubble(wide, 0, 0, 200, false) == one_row);
+    chat_width = 84;
+    assert(layout_bubble(wide, 0, 0, 200, false) == one_row + line_height);
+    message = next_message(&cursor);
+    assert(!message.user && message.text.len == strlen("streaming") && !*cursor);
+
+    cursor = AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;
+    assert(next_message(&cursor).user);
+    assert(next_message(&cursor).text.len == 0 && !*cursor);
+    strcpy(view.status, AGENT_STATUS_WORKING);
+    assert(strcmp(chat_status(), "Thinking.") == 0);
+    strcpy(view.status, "CLI exited");
+    assert(strcmp(chat_status(), view.status) == 0);
+    view.busy = 0;
+    strcpy(view.status, AGENT_STATUS_READY);
+    assert(!chat_status());
+    strcpy(draft, "typed");
+    draft_edit.caret = draft_edit.anchor = strlen(draft);
+    assert(append_dictation("  caf\xc3\xa9\nhello  "));
+    assert(strcmp(draft, "typed caf\xc3\xa9 hello") == 0);
+    assert(draft_edit.caret == strlen(draft));
+    draft_edit.caret = draft_edit.anchor = 0;
+    assert(append_dictation(" again"));
+    assert(draft_edit.caret == 0 && strcmp(draft, "typed caf\xc3\xa9 hello again") == 0);
+    memset(draft, 'x', sizeof draft - 1);
+    draft[sizeof draft - 1] = '\0';
+    assert(!append_dictation(" overflow"));
+    assert(strlen(draft) == sizeof draft - 1);
+    puts("PASS: chat editor, message layout, status filtering, and dictation insertion");
 }

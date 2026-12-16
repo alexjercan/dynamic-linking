@@ -21,6 +21,13 @@
 #define AGENT_TRANSCRIPT_CAP 24001
 #define AGENT_STATUS_CAP 160
 
+/* Status and transcript values shared by the service and chat UI. */
+#define AGENT_STATUS_READY "Ready"
+#define AGENT_STATUS_WORKING "Working"
+#define AGENT_STATUS_STARTING "Starting CLI"
+#define AGENT_TRANSCRIPT_USER "\nYou: "
+#define AGENT_TRANSCRIPT_ASSISTANT "\nAgent: "
+
 /* A request with this id targets the selected agent. */
 #define AGENT_SELECTED_ID 0u
 

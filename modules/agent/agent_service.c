@@ -34,14 +34,6 @@
 #define AGENT_TIMEOUT_TICKS (AGENT_TIMEOUT_MS / SERVICE_TICK_MS)
 #define LOCK_MODE 0600
 
-/* Agent status values. Clients may compare these. */
-#define STATUS_READY "Ready"
-#define STATUS_STARTING "Starting CLI"
-#define STATUS_WORKING "Working"
-
-/* Transcript markers. */
-#define TRANSCRIPT_USER "\nYou: "
-#define TRANSCRIPT_AGENT "\nAgent: "
 #define TRANSCRIPT_NO_TEXT "[No text]"
 #define TRANSCRIPT_INTERRUPTED "\n[Turn interrupted]"
 
@@ -109,7 +101,7 @@ static void answer(void *context, const char *text, bool append) {
 static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
-    if (!a->info.busy) status(a, STATUS_READY);
+    if (!a->info.busy) status(a, AGENT_STATUS_READY);
 }
 
 static void finish_turn(Agent *a) {
@@ -124,7 +116,7 @@ static void finish_turn(Agent *a) {
 static void done(void *context) {
     Agent *a = context;
     finish_turn(a);
-    status(a, STATUS_READY);
+    status(a, AGENT_STATUS_READY);
 }
 
 static void protocol_error(void *context, const char *text) {
@@ -223,7 +215,7 @@ static void start_agent(Agent *a) {
         snprintf(a->info.status, sizeof a->info.status, "Cannot start %s: %s", argv[0], strerror(err));
         return;
     }
-    status(a, STATUS_STARTING);
+    status(a, AGENT_STATUS_STARTING);
     a->starting = true;
     a->info.running = 1;
     a->idle = 0;
@@ -327,10 +319,10 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
         else {
             a->info.busy = 1;
             a->idle = 0;
-            status(a, STATUS_WORKING);
-            tail_append(a->info.transcript, sizeof a->info.transcript, TRANSCRIPT_USER);
+            status(a, AGENT_STATUS_WORKING);
+            tail_append(a->info.transcript, sizeof a->info.transcript, AGENT_TRANSCRIPT_USER);
             tail_append(a->info.transcript, sizeof a->info.transcript, r->prompt);
-            tail_append(a->info.transcript, sizeof a->info.transcript, TRANSCRIPT_AGENT);
+            tail_append(a->info.transcript, sizeof a->info.transcript, AGENT_TRANSCRIPT_ASSISTANT);
         }
     } else error = "Unknown command";
     if (a != NULL) {
