@@ -35,6 +35,8 @@
 
 #define TRANSCRIPT_NO_TEXT "[No text]"
 #define TRANSCRIPT_INTERRUPTED "\n[Turn interrupted]"
+#define INVALID_AGENT_NAME "Enter a non-blank name on one line."
+#define INVALID_AGENT_CONFIG "Invalid agent configuration"
 
 extern char **environ;
 
@@ -84,7 +86,7 @@ static bool queue_json(void *context, const char *line) {
     Agent *a = context;
     // Drop the bytes already written so the queue holds only unsent input.
     size_t len = strlen(line), left = a->pending.items.count - a->pending_at;
-    memmove(a->pending.items.items, a->pending.items.items + a->pending_at, left);
+    if (left) memmove(a->pending.items.items, a->pending.items.items + a->pending_at, left);
     a->pending.items.count = left;
     a->pending_at = 0;
     if (len >= LINE_LIMIT || left + len + 1 > LINE_LIMIT) return false;
@@ -120,6 +122,12 @@ static void done(void *context) {
     status(a, AGENT_STATUS_READY);
 }
 
+static void context_usage(void *context, uint64_t used, uint64_t capacity) {
+    Agent *a = context;
+    a->info.context_used = used;
+    a->info.context_capacity = capacity;
+}
+
 static void protocol_error(void *context, const char *text) {
     Agent *a = context;
     a->failed = true;
@@ -151,6 +159,7 @@ static void stop_agent(Agent *a) {
     }
     a->pid = 0;
     a->info.running = 0;
+    context_usage(a, 0, 0);
     a->failed = false;
     a->starting = false;
     aids_string_builder_clear(&a->pending);
@@ -221,7 +230,8 @@ static void start_agent(Agent *a) {
     a->info.running = 1;
     a->idle = 0;
     Agent_Protocol_IO io = { .context = a, .send = queue_json, .text = answer,
-                             .ready = ready, .done = done, .error = protocol_error };
+                             .ready = ready, .done = done, .error = protocol_error,
+                             .usage = context_usage };
     if (!agent_protocol_start(&a->protocol, a->info.provider, a->info.model,
                               a->info.thinking, a->cwd, io) && !a->failed) {
         protocol_error(a, "Could not initialize CLI protocol");
@@ -279,16 +289,29 @@ static bool valid_request(const Agent_Request *r) {
            memchr(r->name, 0, sizeof r->name);
 }
 
-static bool rename_agent(Agent *a, const char *text) {
+static Aids_String_Slice submitted_name(const char *text) {
     Aids_String_Slice name = aids_string_slice_from_cstr(text);
     for (size_t i = 0; i < name.len; ++i) {
-        if (name.str[i] < ' ' || name.str[i] == 127) return false;
+        if (name.str[i] < ' ' || name.str[i] == 127) return (Aids_String_Slice){0};
     }
     aids_string_slice_trim(&name);
-    if (!name.len) return false;
+    return name;
+}
+
+static void set_name(Agent *a, Aids_String_Slice name) {
     memcpy(a->info.name, name.str, name.len);
     a->info.name[name.len] = '\0';
-    return true;
+}
+
+static void set_config(Agent *a, const Agent_Request *r) {
+    snprintf(a->info.provider, sizeof a->info.provider, "%s", r->provider);
+    snprintf(a->info.model, sizeof a->info.model, "%s", r->model);
+    snprintf(a->info.thinking, sizeof a->info.thinking, "%s", r->thinking);
+}
+
+static bool config_changed(const Agent *a, const Agent_Request *r) {
+    return strcmp(a->info.provider, r->provider) != 0 || strcmp(a->info.model, r->model) != 0 ||
+           strcmp(a->info.thinking, r->thinking) != 0;
 }
 
 static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
@@ -300,9 +323,10 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
     if (!valid_request(r)) {
         error = "Invalid request";
     } else if (r->command == AGENT_CREATE) {
-        char *argv[AGENT_ARGV_CAP];
+        Aids_String_Slice name = submitted_name(r->name);
         if (agents->count >= AGENT_LIMIT) error = "Agent limit reached";
-        else if (!agent_protocol_argv(r->provider, r->model, r->thinking, argv)) error = "Invalid agent configuration";
+        else if (!name.len) error = INVALID_AGENT_NAME;
+        else if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) error = INVALID_AGENT_CONFIG;
         else {
             Agent *created = calloc(1, sizeof *created);
             if (created == NULL || aids_array_append(agents, &created) != AIDS_OK) {
@@ -311,22 +335,34 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
             } else {
                 a = created;
                 *selected = id = (uint32_t)agents->count;
-                snprintf(a->info.name, sizeof a->info.name, "Agent %u", (unsigned)id);
                 a->cwd = cwd;
                 aids_string_builder_init(&a->line);
                 aids_string_builder_init(&a->pending);
-                snprintf(a->info.provider, sizeof a->info.provider, "%s", r->provider);
-                snprintf(a->info.model, sizeof a->info.model, "%s", r->model);
-                snprintf(a->info.thinking, sizeof a->info.thinking, "%s", r->thinking);
+                set_name(a, name);
+                set_config(a, r);
                 start_agent(a);
             }
         }
     } else if (r->command == AGENT_LIST || r->command == AGENT_GET) {
         if (a != NULL && r->command == AGENT_GET) *selected = id;
         else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
-    } else if (r->command == AGENT_RENAME) {
+    } else if (r->command == AGENT_EDIT) {
+        Aids_String_Slice name = submitted_name(r->name);
         if (a == NULL) error = "Unknown agent";
-        else if (!rename_agent(a, r->name)) error = "Enter a non-blank name on one line.";
+        else if (!name.len) error = INVALID_AGENT_NAME;
+        else if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) error = INVALID_AGENT_CONFIG;
+        else {
+            bool restart = config_changed(a, r);
+            if (restart && a->info.busy) error = "Cannot change configuration while the agent is working.";
+            else {
+                set_name(a, name);
+                if (restart) {
+                    stop_agent(a);
+                    set_config(a, r);
+                    start_agent(a);
+                }
+            }
+        }
     } else if (a == NULL) {
         error = "Select an agent first";
     } else if (r->command == AGENT_PROMPT) {
@@ -344,7 +380,8 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
         }
     } else error = "Unknown command";
     items = (Agent **)agents->items;
-    if (r->command == AGENT_RENAME) {
+    // Editing any agent leaves the selected agent and its visible transcript unchanged.
+    if (r->command == AGENT_EDIT) {
         id = *selected;
         a = id ? items[id - 1] : NULL;
     }

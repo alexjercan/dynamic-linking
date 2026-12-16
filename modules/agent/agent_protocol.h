@@ -15,6 +15,7 @@ typedef struct {
     void (*ready)(void *);
     void (*done)(void *);
     void (*error)(void *, const char *message);
+    void (*usage)(void *, uint64_t used, uint64_t capacity);
 } Agent_Protocol_IO;
 
 /* Zero-initialize before start. Treat fields as private. */
@@ -25,6 +26,8 @@ typedef struct Agent_Protocol {
     const char *cwd;
     struct json_object *session_id;
     struct json_object *pi_error;
+    struct json_object *claude_model;
+    uint64_t claude_used;
     int64_t request_id;
     unsigned backend;
     unsigned phase;
@@ -43,6 +46,7 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
 void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
+bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);
 bool agent_protocol_argv(const char *provider, const char *model,
                          const char *thinking, char *argv[AGENT_ARGV_CAP]);
 

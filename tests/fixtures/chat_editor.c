@@ -44,9 +44,10 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
 }
 
 int main(void) {
+    assert(!view.id && prompt_metadata(bottom, selected_agent(), false) == bottom);
     ui_scale = 1;
     cell_width = 8;
-    line_height = 24;
+    line_height = BASE_LINE_HEIGHT;
     animation_step = 0.1f;
     strcpy(text, "one caf\xc3\xa9 cat");
     frame(KEY_END, true, false, true);

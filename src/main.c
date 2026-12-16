@@ -27,9 +27,9 @@
 #define WINDOW_HEIGHT 640
 #define WINDOW_MIN_WIDTH 640
 #define WINDOW_MIN_HEIGHT 360
-#define EMPTY_TEXT_SIZE 16
-#define EMPTY_TITLE_SIZE 30
-#define EMPTY_TITLE_OFFSET 48
+#define EMPTY_TEXT_SIZE 19
+#define EMPTY_TITLE_SIZE 36
+#define EMPTY_TITLE_OFFSET 54
 #define TARGET_FPS 60
 #define NULL_DEVICE "/dev/null"
 #define ARTIFACT_FORMAT "%s/%lu-%lu.so"
@@ -562,7 +562,7 @@ int main(void) {
     SetExitKey(KEY_NULL);
     SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);
-    if (!clanker_load_ui_font(&font)) {
+    if (!clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE)) {
         aids_string_builder_free(&input.line);
         close_registry(&registry);
         CloseWindow();

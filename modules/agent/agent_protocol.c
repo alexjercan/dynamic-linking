@@ -4,7 +4,9 @@
 #include "agent_ipc.h"
 
 #include <json-c/json.h>
+#include <inttypes.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 /* CLI commands. */
@@ -32,12 +34,16 @@
 #define AGY_ARG_STDIO "--stdio"
 
 /* Shared JSON keys. */
+#define KEY_ID "id"
 #define KEY_TYPE "type"
 #define KEY_TEXT "text"
 #define KEY_MESSAGE "message"
 #define KEY_CONTENT "content"
 #define KEY_ROLE "role"
 #define KEY_ERROR "error"
+#define KEY_MODEL "model"
+#define KEY_USAGE "usage"
+#define KEY_CONTEXT_WINDOW "contextWindow"
 #define TYPE_TEXT "text"
 #define ROLE_USER "user"
 #define ROLE_ASSISTANT "assistant"
@@ -47,6 +53,7 @@
 #define CLAUDE_TYPE_STREAM_EVENT "stream_event"
 #define CLAUDE_TYPE_ASSISTANT "assistant"
 #define CLAUDE_TYPE_RESULT "result"
+#define CLAUDE_TYPE_SYSTEM "system"
 #define CLAUDE_EVENT_MESSAGE_START "message_start"
 #define CLAUDE_EVENT_BLOCK_DELTA "content_block_delta"
 #define CLAUDE_DELTA_TEXT "text_delta"
@@ -58,6 +65,12 @@
 #define CLAUDE_KEY_SUBTYPE "subtype"
 #define CLAUDE_KEY_ERRORS "errors"
 #define CLAUDE_SUBTYPE_SUCCESS "success"
+#define CLAUDE_SUBTYPE_COMPACT_BOUNDARY "compact_boundary"
+#define CLAUDE_KEY_INPUT_TOKENS "input_tokens"
+#define CLAUDE_KEY_OUTPUT_TOKENS "output_tokens"
+#define CLAUDE_KEY_CACHE_READ_TOKENS "cache_read_input_tokens"
+#define CLAUDE_KEY_CACHE_WRITE_TOKENS "cache_creation_input_tokens"
+#define CLAUDE_KEY_MODEL_USAGE "modelUsage"
 
 /* Pi RPC. */
 #define PI_TYPE_PROMPT "prompt"
@@ -67,6 +80,10 @@
 #define PI_TYPE_MESSAGE_END "message_end"
 #define PI_TYPE_AGENT_SETTLED "agent_settled"
 #define PI_COMMAND_PROMPT "prompt"
+#define PI_COMMAND_SESSION_STATS "get_session_stats"
+#define PI_KEY_CONTEXT_USAGE "contextUsage"
+#define PI_KEY_TOKENS "tokens"
+#define PI_REQUEST_ID_CAP 21
 #define PI_DELTA_TEXT "text_delta"
 #define PI_KEY_COMMAND "command"
 #define PI_KEY_SUCCESS "success"
@@ -82,7 +99,6 @@
 /* AGY ACP over JSON-RPC 2.0. */
 #define JSONRPC_KEY "jsonrpc"
 #define JSONRPC_VERSION "2.0"
-#define JSONRPC_KEY_ID "id"
 #define JSONRPC_KEY_METHOD "method"
 #define JSONRPC_KEY_PARAMS "params"
 #define JSONRPC_KEY_RESULT "result"
@@ -110,9 +126,12 @@
 #define ACP_KEY_SESSION_UPDATE "sessionUpdate"
 #define ACP_KEY_OUTCOME "outcome"
 #define ACP_KEY_STOP_REASON "stopReason"
+#define ACP_KEY_USED "used"
+#define ACP_KEY_SIZE "size"
 #define ACP_CONFIG_MODEL "model"
 #define ACP_CONFIG_THINKING "thought_level"
 #define ACP_UPDATE_MESSAGE_CHUNK "agent_message_chunk"
+#define ACP_UPDATE_USAGE "usage_update"
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
 
@@ -157,10 +176,22 @@ static unsigned backend_id(const char *provider)
 static bool valid_config(unsigned backend, const char *model, const char *thinking)
 {
     if (!backend || !present(model) || !present(thinking)) return false;
+    for (const unsigned char *c = (const unsigned char *)model; *c; ++c) {
+        if (*c <= ' ' || *c == 127) return false;
+    }
+    if (backend == PI) {
+        const char *separator = strchr(model, AGENT_PI_MODEL_SEPARATOR);
+        if (!separator || separator == model || !separator[1]) return false;
+    }
     for (size_t i = 0; i < AGENT_THINKING_LEVEL_LIMIT; ++i) {
         if (eq(thinking, backends[backend].levels[i])) return true;
     }
     return false;
+}
+
+bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking)
+{
+    return valid_config(backend_id(provider), model, thinking);
 }
 
 /* Copy a fixed argument list and its terminator into argv. */
@@ -213,6 +244,23 @@ static const char *str(Json *obj)
 static const char *field(Json *obj, const char *key)
 {
     return str(get(obj, key));
+}
+
+static bool read_count(Json *obj, const char *key, uint64_t *value)
+{
+    Json *number = get(obj, key);
+    if (!json_object_is_type(number, json_type_int) || json_object_get_int64(number) < 0) return false;
+    *value = json_object_get_uint64(number);
+    return true;
+}
+
+static void context_usage(Agent_Protocol *p, Json *obj, const char *used_key, const char *capacity_key)
+{
+    uint64_t used, capacity;
+    if (read_count(obj, used_key, &used) && read_count(obj, capacity_key, &capacity) && capacity)
+        p->io.usage(p->io.context, used, capacity);
+    else
+        p->io.usage(p->io.context, 0, 0);
 }
 
 static void put_string(Json *obj, const char *key, const char *value)
@@ -289,7 +337,7 @@ static bool acp_request(Agent_Protocol *p, unsigned phase, const char *method, J
 {
     Json *frame = acp_frame();
     p->phase = phase;
-    json_object_object_add(frame, JSONRPC_KEY_ID, json_object_new_int64(++p->request_id));
+    json_object_object_add(frame, KEY_ID, json_object_new_int64(++p->request_id));
     put_string(frame, JSONRPC_KEY_METHOD, method);
     json_object_object_add(frame, JSONRPC_KEY_PARAMS, params);
     return send_frame(p, frame);
@@ -310,16 +358,40 @@ static void acp_config(Agent_Protocol *p, unsigned phase, const char *id, const 
     acp_request(p, phase, ACP_METHOD_SET_CONFIG, params);
 }
 
+static void pi_request_id(Agent_Protocol *p, char id[PI_REQUEST_ID_CAP])
+{
+    snprintf(id, PI_REQUEST_ID_CAP, "%" PRId64, p->request_id);
+}
+
+static bool pi_request_usage(Agent_Protocol *p)
+{
+    char id[PI_REQUEST_ID_CAP];
+    ++p->request_id;
+    pi_request_id(p, id);
+    Json *frame = json_object_new_object();
+    put_string(frame, KEY_TYPE, PI_COMMAND_SESSION_STATS);
+    put_string(frame, KEY_ID, id);
+    return send_frame(p, frame);
+}
+
+static void claude_clear_usage(Agent_Protocol *p)
+{
+    json_object_put(p->claude_model);
+    p->claude_model = NULL;
+    p->claude_used = 0;
+}
+
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, Agent_Protocol_IO io)
 {
-    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error) return false;
+    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage) return false;
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || (backend == AGY && !present(cwd))) return false;
     p->backend = backend;
     p->io = io;
     if (backend != AGY) {
+        if (backend == PI && !pi_request_usage(p)) return false;
         ready(p);
         return true;
     }
@@ -349,6 +421,7 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
     }
     Json *frame = json_object_new_object();
     if (p->backend == CLAUDE) {
+        claude_clear_usage(p);
         Json *message = json_object_new_object();
         put_string(frame, KEY_TYPE, CLAUDE_TYPE_USER);
         put_string(message, KEY_ROLE, ROLE_USER);
@@ -361,6 +434,30 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
     }
     p->phase = TURN;
     return send_frame(p, frame);
+}
+
+/* Claude's result usage totals can span several model calls. The last main
+ * assistant message reports the tokens for one context, including cached input. */
+static void claude_record_usage(Agent_Protocol *p, Json *message)
+{
+    claude_clear_usage(p);
+    Json *model = get(message, KEY_MODEL);
+    Json *usage = get(message, KEY_USAGE);
+    uint64_t input, output;
+    if (!present(str(model)) || !read_count(usage, CLAUDE_KEY_INPUT_TOKENS, &input) ||
+        !read_count(usage, CLAUDE_KEY_OUTPUT_TOKENS, &output) || UINT64_MAX - input < output) return;
+
+    uint64_t used = input + output;
+    const char *cache_keys[] = {CLAUDE_KEY_CACHE_READ_TOKENS, CLAUDE_KEY_CACHE_WRITE_TOKENS};
+    for (size_t i = 0; i < sizeof cache_keys / sizeof *cache_keys; ++i) {
+        if (get(usage, cache_keys[i])) {
+            uint64_t count;
+            if (!read_count(usage, cache_keys[i], &count) || UINT64_MAX - used < count) return;
+            used += count;
+        }
+    }
+    p->claude_model = json_object_get(model);
+    p->claude_used = used;
 }
 
 static void claude_line(Agent_Protocol *p, Json *frame)
@@ -376,8 +473,13 @@ static void claude_line(Agent_Protocol *p, Json *frame)
             if (eq(field(update, KEY_TYPE), CLAUDE_DELTA_TEXT)) delta(p, field(update, KEY_TEXT));
         }
     } else if (eq(type, CLAUDE_TYPE_ASSISTANT)) {
-        snapshot(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT));
+        Json *message = get(frame, KEY_MESSAGE);
+        if (!get(frame, CLAUDE_KEY_PARENT_TOOL)) claude_record_usage(p, message);
+        snapshot(p, get(message, KEY_CONTENT));
         p->streaming_text = false;
+    } else if (eq(type, CLAUDE_TYPE_SYSTEM) && eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_COMPACT_BOUNDARY)) {
+        claude_clear_usage(p);
+        p->io.usage(p->io.context, 0, 0);
     } else if (eq(type, CLAUDE_TYPE_RESULT)) {
         const char *result = field(frame, CLAUDE_KEY_RESULT);
         if (json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR)) ||
@@ -387,6 +489,12 @@ static void claude_line(Agent_Protocol *p, Json *frame)
                               ? str(json_object_array_get_idx(errors, 0)) : str(errors);
             fail(p, error_text(result, first, "Claude turn failed"));
         } else {
+            uint64_t capacity = 0;
+            if (p->claude_model) {
+                Json *model_usage = get(get(frame, CLAUDE_KEY_MODEL_USAGE), str(p->claude_model));
+                read_count(model_usage, KEY_CONTEXT_WINDOW, &capacity);
+            }
+            p->io.usage(p->io.context, p->claude_used, capacity);
             text(p, result, false);
             done(p);
         }
@@ -395,14 +503,24 @@ static void claude_line(Agent_Protocol *p, Json *frame)
 
 static void pi_line(Agent_Protocol *p, Json *frame)
 {
-    if (p->phase != TURN) return;
     const char *type = field(frame, KEY_TYPE);
+    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, PI_KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
+        char id[PI_REQUEST_ID_CAP];
+        pi_request_id(p, id);
+        if (eq(field(frame, KEY_ID), id)) {
+            Json *usage = json_object_get_boolean(get(frame, PI_KEY_SUCCESS)) ?
+                          get(get(frame, PI_KEY_DATA), PI_KEY_CONTEXT_USAGE) : NULL;
+            context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
+        }
+        return;
+    }
+    if (p->phase != TURN) return;
     Json *message = get(frame, KEY_MESSAGE);
     if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, PI_KEY_COMMAND), PI_COMMAND_PROMPT)) {
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
             fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
-        else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED))
-            done(p);
+        else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED) &&
+                 pi_request_usage(p)) done(p);
     } else if (eq(type, PI_TYPE_MESSAGE_START) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
         p->streaming_text = false;
     } else if (eq(type, PI_TYPE_MESSAGE_UPDATE)) {
@@ -416,7 +534,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         p->streaming_text = false;
     } else if (eq(type, PI_TYPE_AGENT_SETTLED)) {
         if (p->pi_error) fail(p, error_text(field(p->pi_error, PI_KEY_ERROR_MESSAGE), NULL, "Pi turn failed"));
-        else done(p);
+        else if (pi_request_usage(p)) done(p);
     }
 }
 
@@ -435,7 +553,7 @@ static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
 {
     Json *reply = acp_frame();
     Json *body = json_object_new_object();
-    json_object_object_add(reply, JSONRPC_KEY_ID, json_object_get(id));
+    json_object_object_add(reply, KEY_ID, json_object_get(id));
     if (eq(method, ACP_METHOD_PERMISSION)) {
         if (p->phase == TURN) p->denied_permission = true;
         Json *outcome = json_object_new_object();
@@ -457,19 +575,22 @@ static void acp_line(Agent_Protocol *p, Json *frame)
         return;
     }
     Json *id = NULL;
-    bool has_id = json_object_object_get_ex(frame, JSONRPC_KEY_ID, &id);
+    bool has_id = json_object_object_get_ex(frame, KEY_ID, &id);
     const char *method = field(frame, JSONRPC_KEY_METHOD);
     if (method) {
         if (has_id) {
             acp_server_request(p, method, id);
-        } else if (p->phase == TURN && eq(method, ACP_METHOD_UPDATE)) {
+        } else if (eq(method, ACP_METHOD_UPDATE)) {
             Json *params = get(frame, JSONRPC_KEY_PARAMS);
+            if (!eq(field(params, ACP_KEY_SESSION_ID), str(p->session_id))) return;
             Json *update = get(params, ACP_KEY_UPDATE);
-            Json *content = get(update, KEY_CONTENT);
-            if (eq(field(params, ACP_KEY_SESSION_ID), str(p->session_id)) &&
-                eq(field(update, ACP_KEY_SESSION_UPDATE), ACP_UPDATE_MESSAGE_CHUNK) &&
-                eq(field(content, KEY_TYPE), TYPE_TEXT))
-                text(p, field(content, KEY_TEXT), true);
+            const char *kind = field(update, ACP_KEY_SESSION_UPDATE);
+            if (eq(kind, ACP_UPDATE_USAGE)) {
+                context_usage(p, update, ACP_KEY_USED, ACP_KEY_SIZE);
+            } else if (p->phase == TURN && eq(kind, ACP_UPDATE_MESSAGE_CHUNK)) {
+                Json *content = get(update, KEY_CONTENT);
+                if (eq(field(content, KEY_TYPE), TYPE_TEXT)) text(p, field(content, KEY_TEXT), true);
+            }
         }
         return;
     }
@@ -557,5 +678,6 @@ void agent_protocol_free(Agent_Protocol *p)
 {
     json_object_put(p->session_id);
     json_object_put(p->pi_error);
+    claude_clear_usage(p);
     *p = (Agent_Protocol){0};
 }

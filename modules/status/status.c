@@ -6,7 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TEXT_SIZE 16
+#define TEXT_SIZE 19
+#define PICKER_TITLE_SIZE 29
 #define MARGIN 16
 #define TEXT_INSET 10
 #define ROW_HEIGHT 26
@@ -119,7 +120,8 @@ static void draw_picker(const struct ClankerHost *host, int bar_y) {
     int rows = (bar_y - PICKER_TOP - MARGIN) / PICKER_ROW_HEIGHT;
     if (rows < 1) return;
     DrawRectangle(0, 0, GetScreenWidth(), bar_y, clanker_gruber.bg);
-    DrawTextEx(font, "Add a C module", (Vector2){MARGIN, MARGIN}, 24, 0, clanker_gruber.text);
+    DrawTextEx(font, "Add a C module", (Vector2){MARGIN, MARGIN}, PICKER_TITLE_SIZE, 0,
+               clanker_gruber.text);
     if (button((Rectangle){MARGIN + width - 88, MARGIN, 88, 30}, "Cancel", true) ||
         IsKeyPressed(KEY_ESCAPE)) {
         picker_close();
@@ -209,7 +211,7 @@ static void draw_targets(const struct ClankerHost *host, size_t active, int bar_
 static bool overlay(const struct ClankerHost *host) {
     if (!tried_font) {
         tried_font = true;
-        font_ready = clanker_load_ui_font(&font);
+        font_ready = clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE);
     }
     if (!font_ready) return false;
     size_t active = 0;
@@ -220,7 +222,8 @@ static bool overlay(const struct ClankerHost *host) {
     int label_width = (int)MeasureTextEx(font, label, TEXT_SIZE, 0).x;
     DrawCircle(MARGIN, bar_y + CLANKER_STATUS_HEIGHT / 2, DOT_RADIUS,
                active > 0 ? clanker_gruber.accent : clanker_gruber.muted);
-    text(label, MARGIN + 12, bar_y + 6, clanker_gruber.text);
+    int label_y = bar_y + (CLANKER_STATUS_HEIGHT - TEXT_SIZE) / 2;
+    text(label, MARGIN + 12, label_y, clanker_gruber.text);
     Rectangle plus = {width - BUTTON_WIDTH - BUTTON_GAP, bar_y + 2,
                       BUTTON_WIDTH, CLANKER_STATUS_HEIGHT - 4};
     bool open = picker.directory != NULL;
@@ -231,7 +234,7 @@ static bool overlay(const struct ClankerHost *host) {
         Rectangle status = {0, bar_y, label_width + MARGIN * 2, CLANKER_STATUS_HEIGHT};
         if (hovered(status)) draw_targets(host, active, bar_y);
         else if (picker.notice != NULL) text(picker.notice, MARGIN + label_width + 36,
-                                             bar_y + 6, clanker_gruber.accent);
+                                             label_y, clanker_gruber.accent);
     }
     return picker.directory != NULL;
 }

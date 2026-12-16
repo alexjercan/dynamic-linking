@@ -1,6 +1,6 @@
 """Exercise native agent IPC, CLI lifecycle, and chat reload under Xvfb."""
 
-from ctypes import Structure, c_char, c_uint32, sizeof
+from ctypes import Structure, c_char, c_uint32, c_uint64, sizeof
 import os
 from pathlib import Path
 import select
@@ -13,18 +13,27 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT = range(1, 5)
+LIST, GET, CREATE, PROMPT, EDIT = range(1, 6)
+AGENT_LIMIT = 32
+NAME_CAP = 64
+CONFIG_FIELDS = [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16)]
 
 
 class Request(Structure):
-    _fields_ = [("command", c_uint32), ("id", c_uint32), ("provider", c_char * 8),
-                ("model", c_char * 128), ("thinking", c_char * 16), ("prompt", c_char * 4097)]
+    _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
+                ("prompt", c_char * 4097), ("name", c_char * NAME_CAP)]
+
+
+class Summary(Structure):
+    _fields_ = [("running", c_uint32), ("busy", c_uint32),
+                ("context_used", c_uint64), ("context_capacity", c_uint64),
+                ("name", c_char * NAME_CAP), *CONFIG_FIELDS]
 
 
 class Reply(Structure):
-    _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "running", "busy", "ok")]
-    _fields_ += [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16),
-                 ("status", c_char * 160), ("transcript", c_char * 24001)]
+    _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
+    _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
+                 ("transcript", c_char * 24001)]
 
 
 def request(path, command, id=0, **kwargs):
@@ -50,12 +59,21 @@ def until(check, label):
 
 def completed(path, id, text):
     reply = request(path, GET, id)
-    return not reply.busy and text in reply.transcript
+    return not reply.agents[id - 1].busy and text in reply.transcript
 
 
 def prompt(path, id, text, answer):
     assert request(path, PROMPT, id, prompt=text).ok
     until(lambda: completed(path, id, answer), answer)
+
+
+def context_of(reply, id):
+    summary = reply.agents[id - 1]
+    return summary.context_used, summary.context_capacity
+
+
+def expect_context(path, id, used, capacity):
+    until(lambda: context_of(request(path, LIST), id) == (used, capacity), f"agent {id} context")
 
 
 def test_chat(work, display):
@@ -81,22 +99,42 @@ def test_chat(work, display):
             path, = until(lambda: list((work / "build").glob("**/agent.sock")), "service socket")
             wait_for(app, app_log, "Iosevka-Term.ttf", start=font_loaded)
             assert request(path, LIST).count == 0
-            assert not request(path, CREATE, provider=b"pi", thinking=b"low").ok
-            assert not request(path, CREATE, provider=b"agy", model=b"gemini-4-neon", thinking=b"max").ok
+            claude = dict(provider=b"claude", model=b"test-opus", thinking=b"max")
+            pi = dict(provider=b"pi", model=b"test/gpt", thinking=b"minimal")
+            agy = dict(provider=b"agy", model=b"gemini-4-neon", thinking=b"xhigh")
+            other_pi = pi | {"model": b"test/other-gpt"}
+            assert not request(path, CREATE, name=b"Pi", provider=b"pi", thinking=b"low").ok
+            assert not request(path, CREATE, name=b"Pi", **(pi | {"model": b"gpt"})).ok
+            assert not request(path, CREATE, name=b"AGY", **(agy | {"thinking": b"max"})).ok
+            for name in (b"", b"  ", b"Bad\nname"):
+                assert not request(path, CREATE, name=name, **pi).ok
+            assert request(path, LIST).count == 0
 
-            settings = ((b"claude", b"test-opus", b"max"), (b"pi", b"test/gpt", b"minimal"),
-                        (b"agy", b"gemini-4-neon", b"xhigh"), (b"pi", b"test/other-gpt", b"minimal"))
-            for id, (provider, model, thinking) in enumerate(settings, 1):
-                agent = request(path, CREATE, provider=provider, model=model, thinking=thinking)
-                assert agent.ok and agent.id == agent.selected == id and agent.running
-                assert (agent.provider, agent.model, agent.thinking) == (provider, model, thinking)
+            settings = ((b"Claude", claude), (b"Pi", pi), (b"AGY", agy), (b"Other Pi", other_pi))
+            for id, (name, config) in enumerate(settings, 1):
+                created = request(path, CREATE, name=b" " + name + b" ", **config)
+                agent = created.agents[id - 1]
+                assert created.ok and created.id == created.selected == id and agent.running
+                assert agent.name == name and all(getattr(agent, key) == value for key, value in config.items())
+                assert context_of(created, id) == (0, 0)
                 until(lambda: request(path, GET, id).status == b"Ready", f"ready agent {id}")
-                prompt(path, id, b"First message", provider + b" turn 1: First message")
+                prompt(path, id, b"First message", config["provider"] + b" turn 1: First message")
+            expect_context(path, 1, 160, 200000)
+            expect_context(path, 2, 123, 300000)
+            expect_context(path, 3, 314, 1048576)
+            expect_context(path, 4, 123, 100000)
             assert b"permission" in request(path, GET, 3).transcript.lower()
             assert b"First message" in request(path, GET, 4).transcript
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
             wait_for(app, work / "build/chat-held", "ready")
+            rejected = request(path, EDIT, 1, name=b"Not applied", **pi)
+            assert not rejected.ok and b"working" in rejected.status
+            assert rejected.agents[0].name == b"Claude" and rejected.agents[0].busy
+            assert rejected.agents[0].provider == b"claude" and context_of(rejected, 1) == (160, 200000)
+            renamed = request(path, EDIT, 1, name=b" Working Claude ", **claude)
+            assert renamed.ok and renamed.id == renamed.selected == 4
+            assert renamed.agents[0].name == b"Working Claude" and renamed.agents[0].busy
             send(app, "register resize_window.c src/module.h\n")
             wait_for(app, app_log, "Test window resized")
             chat_source = work / "modules/agent/chat.c"
@@ -104,15 +142,47 @@ def test_chat(work, display):
             replacement.write_text(chat_source.read_text() + "\n// reload the UI\n")
             replacement.replace(chat_source)
             wait_for(app, app_log, "modules/agent/chat.c: Activated generation 2")
-            assert request(path, GET, 1).busy
+            assert request(path, GET, 1).agents[0].busy
             (work / "build/chat-release").touch()
             until(lambda: completed(path, 1, b"claude turn 2: Hold while UI reloads"), "reply after reload")
             for id, provider in ((2, b"pi"), (3, b"agy"), (4, b"pi")):
                 prompt(path, id, b"After UI reload", provider + b" turn 2: After UI reload")
 
-            transcript = request(path, GET, 2).transcript
-            assert b"First message" in transcript and b"After UI reload" in transcript
+            before = request(path, GET, 2)
+            assert b"First message" in before.transcript and b"After UI reload" in before.transcript
             assert request(path, LIST).selected == 2
+            expect_context(path, 1, 260, 200000)
+            expect_context(path, 2, 246, 300000)
+            expect_context(path, 3, 628, 1048576)
+            expect_context(path, 4, 246, 100000)
+
+            assert not request(path, EDIT, 2, name=b"Incomplete").ok
+            assert not request(path, EDIT, 2, name=b" ", **pi).ok
+            assert not request(path, EDIT, 2, name=b"Invalid config", **(pi | {"thinking": b"invalid"})).ok
+            assert not request(path, EDIT, AGENT_LIMIT, name=b"Unknown", **pi).ok
+            assert request(path, GET, 2).agents[1].name == b"Pi"
+            renamed = request(path, EDIT, name=b"Primary Pi", **pi)
+            assert renamed.ok and renamed.agents[1].name == b"Primary Pi"
+            assert renamed.transcript == before.transcript and context_of(renamed, 2) == (246, 300000)
+            prompt(path, 2, b"After rename", b"pi turn 3: After rename")
+            expect_context(path, 2, 369, 300000)
+
+            for config, message, expected in (
+                (other_pi, b"New model", (123, 100000)),
+                (other_pi | {"thinking": b"high"}, b"New thinking", (223, 100000)),
+                (agy, b"New harness", (314, 1048576)),
+            ):
+                before = request(path, GET, 2)
+                edited = request(path, EDIT, 2, name=b"Primary agent", **config)
+                summary = edited.agents[1]
+                assert edited.ok and edited.id == edited.selected == 2 and edited.count == 4
+                assert summary.name == b"Primary agent" and summary.running
+                assert all(getattr(summary, key) == value for key, value in config.items())
+                assert edited.transcript == before.transcript and context_of(edited, 2) == (0, 0)
+                until(lambda: request(path, GET, 2).status == b"Ready", "edited agent ready")
+                prompt(path, 2, message, config["provider"] + b" turn 1: " + message)
+                expect_context(path, 2, *expected)
+            expect_context(path, 4, 246, 100000)
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -150,7 +220,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: agent configuration, Iosevka, resize, and in-flight UI reload")
+    print("PASS: agent create/edit, context usage, Iosevka, resize, and in-flight UI reload")
 
 
 if __name__ == "__main__":

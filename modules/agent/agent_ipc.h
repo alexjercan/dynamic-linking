@@ -72,9 +72,10 @@ enum Agent_Command {
     AGENT_GET,
     AGENT_CREATE,
     AGENT_PROMPT,
-    AGENT_RENAME,
+    AGENT_EDIT,
 };
 
+/* CREATE and EDIT both require name, provider, model, and thinking. */
 typedef struct {
     uint32_t command, id;
     char provider[AGENT_PROVIDER_CAP];
@@ -86,6 +87,7 @@ typedef struct {
 
 typedef struct {
     uint32_t running, busy;
+    uint64_t context_used, context_capacity; // Token counts. Zero capacity means unknown usage.
     char name[AGENT_NAME_CAP];
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
