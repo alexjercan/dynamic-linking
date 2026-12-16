@@ -119,6 +119,16 @@ def test_chat(work, display):
                 assert context_of(created, id) == (0, 0)
                 until(lambda: request(path, GET, id).status == b"Ready", f"ready agent {id}")
                 prompt(path, id, b"First message", config["provider"] + b" turn 1: First message")
+            for id, title, output in (
+                (1, b"Read [Done]", b"Claude tool output"),
+                (2, b"read [Done]", b"Pi tool output"),
+                (3, b"Read files [Failed]", b"AGY tool output"),
+                (4, b"read [Done]", b"Pi tool output"),
+            ):
+                transcript = request(path, GET, id).transcript
+                assert transcript.count(b"\x1eTool: ") == 1
+                assert title in transcript and b"notes.txt" in transcript and output in transcript
+                assert transcript.index(b"\x1eTool: ") < transcript.index(b"\x1eAgent: ")
             expect_context(path, 1, 160, 200000)
             expect_context(path, 2, 123, 300000)
             expect_context(path, 3, 314, 1048576)
@@ -128,6 +138,8 @@ def test_chat(work, display):
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
             wait_for(app, work / "build/chat-held", "ready")
+            until(lambda: b"Read [Running]" in request(path, GET, 1).transcript, "live tool call")
+            request(path, GET, 4)  # Restore selection before editing an unselected agent.
             rejected = request(path, EDIT, 1, name=b"Not applied", **pi)
             assert not rejected.ok and b"working" in rejected.status
             assert rejected.agents[0].name == b"Claude" and rejected.agents[0].busy
@@ -145,6 +157,9 @@ def test_chat(work, display):
             assert request(path, GET, 1).agents[0].busy
             (work / "build/chat-release").touch()
             until(lambda: completed(path, 1, b"claude turn 2: Hold while UI reloads"), "reply after reload")
+            transcript = request(path, GET, 1).transcript
+            assert transcript.count(b"Read [Done]") == transcript.count(b"Claude tool output") == 2
+            assert b"[Running]" not in transcript
             for id, provider in ((2, b"pi"), (3, b"agy"), (4, b"pi")):
                 prompt(path, id, b"After UI reload", provider + b" turn 2: After UI reload")
 
@@ -220,7 +235,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: agent create/edit, context usage, Iosevka, resize, and in-flight UI reload")
+    print("PASS: agent create/edit, context usage, tool history, Iosevka, resize, and in-flight UI reload")
 
 
 if __name__ == "__main__":

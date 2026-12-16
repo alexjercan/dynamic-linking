@@ -134,6 +134,10 @@ static const Agent_Summary *selected_agent(void) {
 static bool sidebar_open = true;
 static int sidebar_top;
 static int scroll;
+static bool all_tools_open;
+static uint64_t tool_override;
+static const Color tool_fill = {0x1d, 0x2d, 0x23, 255};
+static const Color tool_accent = {0x9b, 0xd1, 0x9f, 255};
 static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
     SMALL_TEXT_SIZE, LABEL_SIZE, BASE_TEXT_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
@@ -365,7 +369,13 @@ static void accept_reply(Agent_Reply *reply, double now) {
     }
     reply->status[sizeof reply->status - 1] = '\0';
     reply->transcript[sizeof reply->transcript - 1] = '\0';
+    if (reply->transcript[0] && reply->transcript[0] != AGENT_RECORD_SEPARATOR) {
+        request_failed("Invalid transcript format. Restart Clanker with the rebuilt agent service.", now);
+        return;
+    }
     if (reply->id != view.id) {
+        all_tools_open = false;
+        tool_override = 0;
         if (voice_active(&voice)) {
             voice_cancel(&voice);
             notice = "Dictation stopped because the selected agent changed.";
@@ -822,25 +832,36 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
 }
 
 typedef struct {
-    Aids_String_Slice text;
+    Aids_String_Slice text, heading;
+    uint64_t tool_serial;
     bool user;
 } Chat_Message;
 
-// The service sends a bounded text tail, which can start inside a message.
 static Chat_Message next_message(const char **cursor) {
     const char *start = *cursor;
-    bool user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
-    if (user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
+    Chat_Message result = {0};
+    bool is_tool = strncmp(start, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1) == 0;
+    result.user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
+    if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
+    else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
     else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
         start += sizeof AGENT_TRANSCRIPT_ASSISTANT - 1;
-    }
-    const char *next_user = strstr(start, AGENT_TRANSCRIPT_USER);
-    const char *next_agent = strstr(start, AGENT_TRANSCRIPT_ASSISTANT);
-    const char *end = next_agent && (!next_user || next_agent < next_user) ? next_agent : next_user;
+    } else if (*start == AGENT_RECORD_SEPARATOR) ++start;
+    const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
     if (!end) end = start + strlen(start);
     *cursor = end;
-    if (!user && end > start && (*end || !selected_agent()->busy) && end[-1] == '\n') --end;
-    return (Chat_Message){{(unsigned char *)start, (size_t)(end - start)}, user};
+    if (is_tool) {
+        char *heading;
+        uint64_t serial = strtoull(start, &heading, 10);
+        const char *nl = memchr(heading, '\n', (size_t)(end - heading));
+        if (!serial || *heading != ' ' || !nl) return result;
+        ++heading;
+        result.tool_serial = serial;
+        result.heading = aids_string_slice_from_parts((const unsigned char *)heading, (size_t)(nl - heading));
+        start = nl + 1;
+    }
+    result.text = aids_string_slice_from_parts((const unsigned char *)start, (size_t)(end - start));
+    return result;
 }
 
 static size_t bubble_row(const char *text, size_t pos, size_t end, int columns) {
@@ -886,7 +907,7 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
         bool hover = !agent_editor.open && !under_toggle &&
                      handle_message_hover(message.text, box, top, bottom);
         over_message |= hover;
-        Color fill = message.user ? clanker_gruber.user : clanker_gruber.surface;
+        Color fill = message.tool_serial ? tool_fill : message.user ? clanker_gruber.user : clanker_gruber.surface;
         DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
         if (message.user) DrawRectangle(x, y, ui(3), height, clanker_gruber.user_accent);
         y += padding;
@@ -908,22 +929,58 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
     return height + ui(BUBBLE_GAP);
 }
 
+static void fitted_label(const char *text, int x, int cy, int width, int size, Color color);
+
+static bool tool_is_open(uint64_t serial) {
+    return all_tools_open != (tool_override == serial);
+}
+
+static int layout_transcript_row(Chat_Message message, int y, int top, int bottom, bool draw) {
+    if (!message.tool_serial) return layout_bubble(message, y, top, bottom, draw);
+    int padding = ui(BUBBLE_PADDING), gap = ui(BUBBLE_GAP);
+    int height = line_height + padding;
+    bool expanded = tool_is_open(message.tool_serial) && message.text.len;
+    if (draw && y + height > top && y < bottom) {
+        Rectangle box = {chat_margin, y, chat_width, height};
+        Vector2 mouse = GetMousePosition();
+        bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
+        bool hover = message.text.len && !agent_editor.open && !under_toggle &&
+                     mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+        over_message |= hover;
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
+        }
+        DrawRectangleRec(box, hover ? clanker_gruber.hover : tool_fill);
+        DrawRectangle(chat_margin, y, ui(3), height, tool_accent);
+        const char *indicator = !message.text.len ? "" : expanded ? "- " : "+ ";
+        char heading[AGENT_TOOL_HEADING_CAP + 8];
+        snprintf(heading, sizeof heading, "%sTool: %.*s", indicator, (int)message.heading.len, message.heading.str);
+        fitted_label(heading, chat_margin + padding, y + height / 2, chat_width - 2 * padding,
+                     SMALL_TEXT_SIZE, tool_accent);
+    }
+    return height + gap + (expanded ? layout_bubble(message, y + height + gap, top, bottom, draw) : 0);
+}
+
 static void draw_transcript(int top, int bottom) {
     if (bottom <= top || !view.transcript[0]) return;
+    if (!agent_editor.open && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
+        all_tools_open = !all_tools_open;
+        tool_override = 0;
+    }
     Rectangle area = {chat_margin, top, chat_width, bottom - top};
     if (!agent_editor.open && CheckCollisionPointRec(GetMousePosition(), area)) {
         scroll += (int)(GetMouseWheelMove() * ui(TRANSCRIPT_SCROLL_STEP));
     }
     int height = 0;
     for (const char *p = view.transcript; *p;) {
-        height += layout_bubble(next_message(&p), 0, top, bottom, false);
+        height += layout_transcript_row(next_message(&p), 0, top, bottom, false);
     }
     int max_scroll = height > bottom - top ? height - (bottom - top) : 0;
     scroll = clamp(scroll, 0, max_scroll);
     BeginScissorMode(chat_margin, top, chat_width, bottom - top);
     int y = top - max_scroll + scroll;
     for (const char *p = view.transcript; *p && y < bottom;) {
-        y += layout_bubble(next_message(&p), y, top, bottom, true);
+        y += layout_transcript_row(next_message(&p), y, top, bottom, true);
     }
     EndScissorMode();
 }

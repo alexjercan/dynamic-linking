@@ -103,13 +103,13 @@ int main(void) {
     assert(strcmp(text, "model name") == 0 && layout.count == 1 && editor.left > 0);
     frame(KEY_HOME, false, false, false);
     assert(editor.left == 0 && editor.caret == 0);
-    strcpy(view.transcript, "partial reply\n" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
-           AGENT_TRANSCRIPT_ASSISTANT "streaming");
+    strcpy(view.transcript, AGENT_TRANSCRIPT_ASSISTANT "earlier reply" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
+           AGENT_TRANSCRIPT_TOOL "1 Read [Done]\nOutput:\nuseful text" AGENT_TRANSCRIPT_ASSISTANT "streaming");
     view.id = 1;
     view.agents[0].busy = 1;
     const char *cursor = view.transcript;
     Chat_Message message = next_message(&cursor);
-    assert(!message.user && message.text.len == strlen("partial reply"));
+    assert(!message.user && message.text.len == strlen("earlier reply"));
     message = next_message(&cursor);
     assert(message.user && message.text.len == strlen("one\ncaf\xc3\xa9"));
     Rectangle bubble = {16, 20, 100, 50};
@@ -127,13 +127,24 @@ int main(void) {
     assert(copy_notice_until == COPY_NOTICE_SECONDS);
     chat_width = 100;
     assert(layout_bubble(message, 0, 0, 200, false) == 2 * line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP);
-    Chat_Message wide = {{(unsigned char *)"123456789", 9}, true};
+    Chat_Message wide = {.text = {(unsigned char *)"123456789", 9}, .user = true};
     int one_row = line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP;
     assert(layout_bubble(wide, 0, 0, 200, false) == one_row);
     chat_width = 84;
     assert(layout_bubble(wide, 0, 0, 200, false) == one_row + line_height);
     message = next_message(&cursor);
-    assert(!message.user && message.text.len == strlen("streaming") && !*cursor);
+    assert(message.tool_serial == 1 && message.heading.len == strlen("Read [Done]"));
+    assert(message.text.len == strlen("Output:\nuseful text"));
+    int collapsed = layout_transcript_row(message, 0, 0, 200, false);
+    tool_override = 1;
+    assert(layout_transcript_row(message, 0, 0, 200, false) > collapsed);
+    all_tools_open = true;
+    assert(layout_transcript_row(message, 0, 0, 200, false) == collapsed);
+    tool_override = 0;
+    assert(layout_transcript_row(message, 0, 0, 200, false) > collapsed);
+    all_tools_open = false;
+    message = next_message(&cursor);
+    assert(!message.user && !message.tool_serial && message.text.len == strlen("streaming") && !*cursor);
     assert(handle_message_hover(message.text, bubble, 30, 65));
     assert(strcmp(clipboard, "streaming") == 0);
     mouse_pressed = false;

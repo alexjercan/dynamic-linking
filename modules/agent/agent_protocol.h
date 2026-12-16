@@ -8,6 +8,13 @@ struct json_object;
 
 #define AGENT_ARGV_CAP 24
 
+typedef enum {
+    AGENT_TOOL_RUNNING,
+    AGENT_TOOL_COMPLETE,
+    AGENT_TOOL_FAILED,
+    AGENT_TOOL_UNFINISHED,
+} Agent_Tool_State;
+
 typedef struct {
     void *context;
     bool (*send)(void *, const char *json_line_without_newline);
@@ -16,6 +23,8 @@ typedef struct {
     void (*done)(void *);
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
+    void (*tool)(void *, const char *id, const char *name, Agent_Tool_State state,
+                 const char *input, const char *output);
 } Agent_Protocol_IO;
 
 /* Zero-initialize before start. Treat fields as private. */

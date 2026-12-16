@@ -1,22 +1,23 @@
 # Chat with Clanker
 
-From the repository root, enter the development shell, build, and run the
-loader:
+From the repository root, build and launch with the status bar and Agents:
 
 ```fish
-nix develop path:. --command fish
-make
-./build/clanker
+nix develop path:. --command make run
 ```
 
-The loader starts empty. Type this command into its terminal:
+`make run` sends both registration commands and closes the loader's command
+input. For an interactive command terminal, use `nix develop path:. --command
+fish`, run `make` and `./build/clanker`, then type the registration commands.
+The loader itself starts empty. To register only Agents, type:
 
 ```text
 register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h src/module.h src/command.h src/ui.h
 ```
 
 The chat module starts the native agent service. You do not need a second
-terminal or Python. Install and sign in to the CLIs you want to use.
+terminal or Python. Install and sign in to the CLIs you want to use. See the
+[agent settings and tools proposal](agent-settings.md) for future plans.
 
 ## Create an agent
 
@@ -44,14 +45,18 @@ does not substitute other values or auto-approve permission requests.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
 - Click a message to copy its text to the clipboard. Use Ctrl+V to paste it.
 - While an agent works, an animated **Thinking...** indicator appears above
-  the prompt.
+  the prompt. Green rows show tool names and status for Claude, Pi, and AGY.
+- Click a tool row to inspect the input and result the harness reported. Click
+  again to collapse it, or use Ctrl+O to expand or collapse all tool rows.
+  Tool calls stay in the bounded chat history after the turn ends. Long tool
+  details are truncated.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
   Use the wheel over the sidebar to scroll its list.
 - The line above the prompt shows the agent, status, model, thinking, provider,
   and harness. The line below shows context use in tokens and as a percentage.
   It shows `n/a` when the harness does not report context use and capacity.
-- Resize the window to change the text size and the visible transcript area.
+- Resize the window to change the visible transcript area.
 
 The chat uses the [Gruber Darker](https://github.com/blazkowolf/gruber-darker.nvim)
 color palette. The chat and loader use Iosevka Term Regular from v34.9.0, subset
@@ -86,6 +91,7 @@ nix develop path:. --command env TMPDIR=/tmp python3 tests/test_voice.py
 ```
 
 The editor test checks text editing, selection, the five-row limit, message
-layout, and status filtering. The Xvfb test uses mock CLIs. It checks creation settings, independent conversations,
-font loading, window resizing, and an in-flight reply across a UI reload.
+layout, tool row expansion, and status filtering. The Xvfb test uses mock CLIs.
+It checks creation settings, independent conversations, tool activity and
+history, font loading, window resizing, and an in-flight reply across a UI reload.
 The voice test checks the WAV upload and API error handling with a local mock.

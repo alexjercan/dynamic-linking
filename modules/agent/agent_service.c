@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -34,6 +35,10 @@
 #define LOCK_MODE 0600
 
 #define TRANSCRIPT_NO_TEXT "[No text]"
+#define TOOL_LIMIT 32
+#define TOOL_ID_CAP 256
+#define TOOL_DETAIL_CAP 2048
+#define TOOL_TRUNCATED "\n[Detail truncated]"
 #define TRANSCRIPT_INTERRUPTED "\n[Turn interrupted]"
 #define INVALID_AGENT_NAME "Enter a non-blank name on one line."
 #define INVALID_AGENT_CONFIG "Invalid agent configuration"
@@ -41,10 +46,20 @@
 extern char **environ;
 
 typedef struct {
+    uint64_t serial;
+    Agent_Tool_State state;
+    char id[TOOL_ID_CAP], name[AGENT_TOOL_NAME_CAP];
+    char input[TOOL_DETAIL_CAP], output[TOOL_DETAIL_CAP];
+} Tool_Call;
+
+typedef struct {
     Agent_Summary info;
     char status[AGENT_STATUS_CAP];
     char transcript[AGENT_TRANSCRIPT_CAP];
     char answer[AGENT_TRANSCRIPT_CAP];
+    Tool_Call tools[TOOL_LIMIT];
+    size_t tool_count;
+    uint64_t tool_serial;
     const char *cwd;
     Agent_Protocol protocol;
     pid_t pid;
@@ -101,6 +116,87 @@ static void answer(void *context, const char *text, bool append) {
     tail_append(a->answer, sizeof a->answer, text);
 }
 
+/* Keep only complete records so a trimmed tool result cannot appear as reply text. */
+static void append_record(char *dst, const char *prefix, const char *text) {
+    Aids_String_Slice body = aids_string_slice_from_cstr(text);
+    size_t prefix_len = strlen(prefix), old = strlen(dst);
+    size_t limit = AGENT_TRANSCRIPT_CAP - 1 - prefix_len;
+    if (body.len > limit) {
+        size_t skip = body.len - limit;
+        while ((body.str[skip] & 0xc0) == 0x80) ++skip;
+        body.str += skip;
+        body.len -= skip;
+    }
+    size_t need = prefix_len + body.len;
+    if (old + need >= AGENT_TRANSCRIPT_CAP) {
+        const char *keep = strchr(dst + old + need - (AGENT_TRANSCRIPT_CAP - 1), AGENT_RECORD_SEPARATOR);
+        old = keep ? strlen(keep) : 0;
+        if (old) memmove(dst, keep, old);
+    }
+    memcpy(dst + old, prefix, prefix_len);
+    old += prefix_len;
+    for (size_t i = 0; i < body.len; ++i) {
+        dst[old + i] = body.str[i] == AGENT_RECORD_SEPARATOR ? '?' : (char)body.str[i];
+    }
+    dst[old + body.len] = '\0';
+}
+
+static void copy_detail(char dst[TOOL_DETAIL_CAP], const char *text) {
+    size_t len = strlen(text);
+    if (len < TOOL_DETAIL_CAP) {
+        memcpy(dst, text, len + 1);
+        return;
+    }
+    len = TOOL_DETAIL_CAP - sizeof TOOL_TRUNCATED;
+    while (((unsigned char)text[len] & 0xc0) == 0x80) --len;
+    memcpy(dst, text, len);
+    memcpy(dst + len, TOOL_TRUNCATED, sizeof TOOL_TRUNCATED);
+}
+
+static void append_tool(char *transcript, const Tool_Call *call, bool busy) {
+    static const char *const states[] = {
+        [AGENT_TOOL_RUNNING] = "Running", [AGENT_TOOL_COMPLETE] = "Done",
+        [AGENT_TOOL_FAILED] = "Failed", [AGENT_TOOL_UNFINISHED] = "Unfinished",
+    };
+    Agent_Tool_State state = !busy && call->state == AGENT_TOOL_RUNNING ? AGENT_TOOL_UNFINISHED : call->state;
+    char body[AGENT_TOOL_HEADING_CAP + 2 * TOOL_DETAIL_CAP + 64];
+    snprintf(body, sizeof body, "%" PRIu64 " %s [%s]\n%s%s%s%s%s", call->serial, call->name,
+             states[state], call->input[0] ? "Input:\n" : "", call->input,
+             call->input[0] && call->output[0] ? "\n\n" : "", call->output[0] ? "Output:\n" : "", call->output);
+    append_record(transcript, AGENT_TRANSCRIPT_TOOL, body);
+}
+
+static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
+                        const char *input, const char *output) {
+    Agent *a = context;
+    if (!a->info.busy || strlen(id) >= TOOL_ID_CAP) return;
+    size_t index = 0;
+    while (index < a->tool_count && strcmp(a->tools[index].id, id)) ++index;
+    if (index == a->tool_count) {
+        if (!name || !*name) return;
+        if (index == TOOL_LIMIT) {
+            append_tool(a->transcript, &a->tools[0], false);
+            memmove(a->tools, a->tools + 1, (TOOL_LIMIT - 1) * sizeof a->tools[0]);
+            --index;
+        } else ++a->tool_count;
+        a->tools[index] = (Tool_Call){.serial = ++a->tool_serial};
+        memcpy(a->tools[index].id, id, strlen(id) + 1);
+    }
+    Tool_Call *call = &a->tools[index];
+    if (name && *name) {
+        size_t len = strlen(name);
+        if (len >= sizeof call->name) {
+            len = sizeof call->name - 1;
+            while (((unsigned char)name[len] & 0xc0) == 0x80) --len;
+        }
+        for (size_t i = 0; i < len; ++i) call->name[i] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
+        call->name[len] = '\0';
+    }
+    if (state != AGENT_TOOL_RUNNING) call->state = state;
+    if (input) copy_detail(call->input, input);
+    if (output) copy_detail(call->output, output);
+}
+
 static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
@@ -109,9 +205,9 @@ static void ready(void *context) {
 
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
-    tail_append(a->transcript, sizeof a->transcript,
-                a->answer[0] != '\0' ? a->answer : TRANSCRIPT_NO_TEXT);
-    tail_append(a->transcript, sizeof a->transcript, "\n");
+    for (size_t i = 0; i < a->tool_count; ++i) append_tool(a->transcript, &a->tools[i], false);
+    a->tool_count = 0;
+    append_record(a->transcript, AGENT_TRANSCRIPT_ASSISTANT, a->answer[0] ? a->answer : TRANSCRIPT_NO_TEXT);
     a->answer[0] = '\0';
     a->info.busy = 0;
 }
@@ -231,7 +327,7 @@ static void start_agent(Agent *a) {
     a->idle = 0;
     Agent_Protocol_IO io = { .context = a, .send = queue_json, .text = answer,
                              .ready = ready, .done = done, .error = protocol_error,
-                             .usage = context_usage };
+                             .usage = context_usage, .tool = record_tool };
     if (!agent_protocol_start(&a->protocol, a->info.provider, a->info.model,
                               a->info.thinking, a->cwd, io) && !a->failed) {
         protocol_error(a, "Could not initialize CLI protocol");
@@ -374,9 +470,7 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
             a->info.busy = 1;
             a->idle = 0;
             status(a, AGENT_STATUS_WORKING);
-            tail_append(a->transcript, sizeof a->transcript, AGENT_TRANSCRIPT_USER);
-            tail_append(a->transcript, sizeof a->transcript, r->prompt);
-            tail_append(a->transcript, sizeof a->transcript, AGENT_TRANSCRIPT_ASSISTANT);
+            append_record(a->transcript, AGENT_TRANSCRIPT_USER, r->prompt);
         }
     } else error = "Unknown command";
     items = (Agent **)agents->items;
@@ -389,7 +483,8 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
         reply->id = id;
         memcpy(reply->status, a->status, sizeof reply->status);
         memcpy(reply->transcript, a->transcript, sizeof reply->transcript);
-        tail_append(reply->transcript, sizeof reply->transcript, a->answer);
+        for (size_t i = 0; i < a->tool_count; ++i) append_tool(reply->transcript, &a->tools[i], true);
+        if (a->answer[0]) append_record(reply->transcript, AGENT_TRANSCRIPT_ASSISTANT, a->answer);
     }
     for (size_t i = 0; i < agents->count; ++i) reply->agents[i] = items[i]->info;
     reply->count = (uint32_t)agents->count;

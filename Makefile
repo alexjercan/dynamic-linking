@@ -10,13 +10,21 @@ AGENT_SRC = modules/agent/agent_service.c modules/agent/agent_protocol.c
 AGENT_HDR = modules/agent/agent_protocol.h modules/agent/agent_ipc.h
 LOADER_HDR = src/module.h src/command.h src/ui.h
 
-.PHONY: all test-chat-editor
+STATUS_MODULE = modules/status/status.c
+CHAT_MODULE = modules/agent/chat.c
+CHAT_HDR = modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h
+
+.PHONY: all run test-chat-editor
 all: build/clanker build/agent-service build/voice-transcribe
+
+run: all
+	printf '%s\n' 'register $(STATUS_MODULE) $(LOADER_HDR)' \
+	              'register $(CHAT_MODULE) $(CHAT_HDR) $(LOADER_HDR)' | ./build/clanker
 
 test-chat-editor: build/test-chat-editor
 	./build/test-chat-editor
 
-build/test-chat-editor: tests/fixtures/chat_editor.c modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h $(LOADER_HDR) vendor/aids.h Makefile
+build/test-chat-editor: tests/fixtures/chat_editor.c $(CHAT_MODULE) $(CHAT_HDR) $(LOADER_HDR) vendor/aids.h Makefile
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ $(RAYLIB_LIBS)
 

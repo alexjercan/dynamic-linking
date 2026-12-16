@@ -44,12 +44,22 @@
 #define KEY_MODEL "model"
 #define KEY_USAGE "usage"
 #define KEY_CONTEXT_WINDOW "contextWindow"
+#define KEY_NAME "name"
+#define KEY_TOOL_CALL_ID "toolCallId"
+#define KEY_ARGS "args"
+#define KEY_STATUS "status"
+#define TOOL_STATUS_COMPLETED "completed"
+#define TOOL_STATUS_FAILED "failed"
 #define TYPE_TEXT "text"
 #define ROLE_USER "user"
 #define ROLE_ASSISTANT "assistant"
 
 /* Claude Code stream-json. */
 #define CLAUDE_TYPE_USER "user"
+#define CLAUDE_TOOL_USE "tool_use"
+#define CLAUDE_TOOL_RESULT "tool_result"
+#define CLAUDE_KEY_TOOL_USE_ID "tool_use_id"
+#define CLAUDE_KEY_INPUT "input"
 #define CLAUDE_TYPE_STREAM_EVENT "stream_event"
 #define CLAUDE_TYPE_ASSISTANT "assistant"
 #define CLAUDE_TYPE_RESULT "result"
@@ -79,6 +89,11 @@
 #define PI_TYPE_MESSAGE_UPDATE "message_update"
 #define PI_TYPE_MESSAGE_END "message_end"
 #define PI_TYPE_AGENT_SETTLED "agent_settled"
+#define PI_TOOL_START "tool_execution_start"
+#define PI_TOOL_END "tool_execution_end"
+#define PI_KEY_TOOL_NAME "toolName"
+#define PI_KEY_TOOL_RESULT "result"
+#define PI_KEY_IS_ERROR "isError"
 #define PI_COMMAND_PROMPT "prompt"
 #define PI_COMMAND_SESSION_STATS "get_session_stats"
 #define PI_KEY_CONTEXT_USAGE "contextUsage"
@@ -132,6 +147,11 @@
 #define ACP_CONFIG_THINKING "thought_level"
 #define ACP_UPDATE_MESSAGE_CHUNK "agent_message_chunk"
 #define ACP_UPDATE_USAGE "usage_update"
+#define ACP_TOOL_CALL "tool_call"
+#define ACP_TOOL_UPDATE "tool_call_update"
+#define ACP_KEY_TITLE "title"
+#define ACP_KEY_RAW_INPUT "rawInput"
+#define ACP_KEY_RAW_OUTPUT "rawOutput"
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
 
@@ -244,6 +264,24 @@ static const char *str(Json *obj)
 static const char *field(Json *obj, const char *key)
 {
     return str(get(obj, key));
+}
+
+static Json *first_field(Json *obj, const char *first, const char *second)
+{
+    Json *value = get(obj, first);
+    return value ? value : get(obj, second);
+}
+
+static const char *tool_detail(Json *obj)
+{
+    const char *value = str(obj);
+    return value ? value : obj ? json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PRETTY) : NULL;
+}
+
+static void tool(Agent_Protocol *p, const char *id, const char *name, Agent_Tool_State state,
+                 Json *input, Json *output)
+{
+    if (present(id)) p->io.tool(p->io.context, id, name, state, tool_detail(input), tool_detail(output));
 }
 
 static bool read_count(Json *obj, const char *key, uint64_t *value)
@@ -385,7 +423,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, Agent_Protocol_IO io)
 {
-    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage) return false;
+    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage || !io.tool)
+        return false;
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || (backend == AGY && !present(cwd))) return false;
     p->backend = backend;
@@ -460,6 +499,23 @@ static void claude_record_usage(Agent_Protocol *p, Json *message)
     p->claude_used = used;
 }
 
+static void claude_tools(Agent_Protocol *p, Json *content, bool assistant)
+{
+    if (!json_object_is_type(content, json_type_array)) return;
+    for (size_t i = 0; i < json_object_array_length(content); ++i) {
+        Json *block = json_object_array_get_idx(content, i);
+        const char *type = field(block, KEY_TYPE);
+        if (assistant && eq(type, CLAUDE_TOOL_USE)) {
+            tool(p, field(block, KEY_ID), field(block, KEY_NAME), AGENT_TOOL_RUNNING,
+                 get(block, CLAUDE_KEY_INPUT), NULL);
+        } else if (!assistant && eq(type, CLAUDE_TOOL_RESULT)) {
+            Agent_Tool_State state = json_object_get_boolean(get(block, CLAUDE_KEY_IS_ERROR)) ?
+                                     AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
+            tool(p, field(block, CLAUDE_KEY_TOOL_USE_ID), NULL, state, NULL, get(block, KEY_CONTENT));
+        }
+    }
+}
+
 static void claude_line(Agent_Protocol *p, Json *frame)
 {
     if (p->phase != TURN) return;
@@ -475,8 +531,12 @@ static void claude_line(Agent_Protocol *p, Json *frame)
     } else if (eq(type, CLAUDE_TYPE_ASSISTANT)) {
         Json *message = get(frame, KEY_MESSAGE);
         if (!get(frame, CLAUDE_KEY_PARENT_TOOL)) claude_record_usage(p, message);
-        snapshot(p, get(message, KEY_CONTENT));
+        Json *content = get(message, KEY_CONTENT);
+        claude_tools(p, content, true);
+        snapshot(p, content);
         p->streaming_text = false;
+    } else if (eq(type, CLAUDE_TYPE_USER)) {
+        claude_tools(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT), false);
     } else if (eq(type, CLAUDE_TYPE_SYSTEM) && eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_COMPACT_BOUNDARY)) {
         claude_clear_usage(p);
         p->io.usage(p->io.context, 0, 0);
@@ -532,6 +592,14 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         if (eq(field(message, PI_KEY_STOP_REASON), PI_STOP_ERROR)) p->pi_error = json_object_get(message);
         else snapshot(p, get(message, KEY_CONTENT));
         p->streaming_text = false;
+    } else if (eq(type, PI_TOOL_START)) {
+        tool(p, field(frame, KEY_TOOL_CALL_ID), field(frame, PI_KEY_TOOL_NAME), AGENT_TOOL_RUNNING,
+             get(frame, KEY_ARGS), NULL);
+    } else if (eq(type, PI_TOOL_END)) {
+        Agent_Tool_State state = json_object_get_boolean(get(frame, PI_KEY_IS_ERROR)) ?
+                                 AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
+        tool(p, field(frame, KEY_TOOL_CALL_ID), field(frame, PI_KEY_TOOL_NAME), state,
+             NULL, get(frame, PI_KEY_TOOL_RESULT));
     } else if (eq(type, PI_TYPE_AGENT_SETTLED)) {
         if (p->pi_error) fail(p, error_text(field(p->pi_error, PI_KEY_ERROR_MESSAGE), NULL, "Pi turn failed"));
         else if (pi_request_usage(p)) done(p);
@@ -587,6 +655,14 @@ static void acp_line(Agent_Protocol *p, Json *frame)
             const char *kind = field(update, ACP_KEY_SESSION_UPDATE);
             if (eq(kind, ACP_UPDATE_USAGE)) {
                 context_usage(p, update, ACP_KEY_USED, ACP_KEY_SIZE);
+            } else if (p->phase == TURN && (eq(kind, ACP_TOOL_CALL) || eq(kind, ACP_TOOL_UPDATE))) {
+                const char *status = field(update, KEY_STATUS);
+                Agent_Tool_State state = eq(status, TOOL_STATUS_COMPLETED) ? AGENT_TOOL_COMPLETE :
+                                         eq(status, TOOL_STATUS_FAILED) ? AGENT_TOOL_FAILED : AGENT_TOOL_RUNNING;
+                Json *name = first_field(update, KEY_NAME, ACP_KEY_TITLE);
+                tool(p, field(update, KEY_TOOL_CALL_ID), str(name), state,
+                     first_field(update, ACP_KEY_RAW_INPUT, KEY_ARGS),
+                     first_field(update, ACP_KEY_RAW_OUTPUT, KEY_CONTENT));
             } else if (p->phase == TURN && eq(kind, ACP_UPDATE_MESSAGE_CHUNK)) {
                 Json *content = get(update, KEY_CONTENT);
                 if (eq(field(content, KEY_TYPE), TYPE_TEXT)) text(p, field(content, KEY_TEXT), true);

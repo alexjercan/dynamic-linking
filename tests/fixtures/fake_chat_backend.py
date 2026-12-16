@@ -29,6 +29,9 @@ for line in sys.stdin:
         assert sys.argv[sys.argv.index("--effort") + 1] == "max"
         assert request["type"] == "user"
         prompt = request["message"]["content"]
+        send(type="assistant", message={"content": [
+            {"type": "tool_use", "id": "claude-read", "name": "Read", "input": {"path": "notes.txt"}},
+        ]})
         if prompt == "Hold while UI reloads":
             Path("build/chat-held").write_text("ready")
             for _ in range(500):
@@ -37,6 +40,9 @@ for line in sys.stdin:
                 time.sleep(0.02)
             else:
                 raise AssertionError("Chat turn was not released")
+        send(type="user", message={"content": [
+            {"type": "tool_result", "tool_use_id": "claude-read", "content": "Claude tool output"},
+        ]})
         result = reply(prompt)
         send(type="assistant", message={
             "model": "claude-test-opus", "content": [{"type": "text", "text": result}],
@@ -67,6 +73,9 @@ for line in sys.stdin:
         assert request["type"] == "prompt"
         result = reply(request["message"])
         send(type="response", command="prompt", success=True)
+        send(type="tool_execution_start", toolCallId="pi-read", toolName="read", args={"path": "notes.txt"})
+        send(type="tool_execution_end", toolCallId="pi-read", toolName="read",
+             result={"content": [{"type": "text", "text": "Pi tool output"}]}, isError=False)
         send(type="message_end", message={
             "role": "assistant", "content": [{"type": "text", "text": result}],
         })
@@ -91,6 +100,15 @@ for line in sys.stdin:
                 assert response["id"] == "permission"
                 assert response["result"]["outcome"]["outcome"] == "cancelled"
                 text = reply(params["prompt"][0]["text"])
+                for update in (
+                    {"sessionUpdate": "tool_call", "toolCallId": "agy-read", "title": "Read files",
+                     "status": "in_progress", "rawInput": {"path": "notes.txt"}},
+                    {"sessionUpdate": "tool_call_update", "toolCallId": "agy-read",
+                     "status": "failed", "rawOutput": "AGY tool output"},
+                ):
+                    send(jsonrpc="2.0", method="session/update", params={
+                        "sessionId": "test-session", "update": update,
+                    })
                 send(jsonrpc="2.0", method="session/update", params={
                     "sessionId": "test-session",
                     "update": {"sessionUpdate": "agent_message_chunk",
