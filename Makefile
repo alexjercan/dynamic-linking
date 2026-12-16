@@ -2,15 +2,18 @@ CC = clang
 CFLAGS = -std=c17 -Wall -Wextra -Werror -O2
 RAYLIB_CFLAGS = $(shell pkg-config --cflags raylib)
 RAYLIB_LIBS = $(shell pkg-config --libs raylib)
-OUT = build/module.so
+JSON_CFLAGS = $(shell pkg-config --cflags json-c)
+JSON_LIBS = $(shell pkg-config --libs json-c)
+AGENT_SRC = modules/agent/agent_service.c modules/agent/agent_protocol.c
+AGENT_HDR = modules/agent/agent_protocol.h modules/agent/agent_ipc.h
 
-.PHONY: all module
-all: build/clanker
+.PHONY: all
+all: build/clanker build/agent-service
 
 build/clanker: main.c module.h vendor/aids.h Makefile
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) main.c -o $@ $(RAYLIB_LIBS) -ldl
 
-module: module.c module.h Makefile
+build/agent-service: $(AGENT_SRC) $(AGENT_HDR) vendor/aids.h Makefile
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) -fPIC -shared -Wl,-z,defs module.c -o "$(OUT)" $(RAYLIB_LIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(JSON_CFLAGS) $(LDFLAGS) $(AGENT_SRC) -o $@ $(JSON_LIBS)

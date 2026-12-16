@@ -40,7 +40,7 @@
             stdenv = pkgs.llvmPackages.stdenv;
           }) {
             nativeBuildInputs = [pkgs.pkg-config];
-            buildInputs = [pkgs.raylib];
+            buildInputs = [pkgs.raylib pkgs.json_c];
           };
       };
     };

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define CLANKER_ABI 1u
+#define CLANKER_ENTRY_SYMBOL "clanker_module"
 
 struct ClankerModule {
     uint32_t abi;

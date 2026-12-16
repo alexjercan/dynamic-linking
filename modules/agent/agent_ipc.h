@@ -1,0 +1,85 @@
+#ifndef CLANKER_AGENT_IPC_H
+#define CLANKER_AGENT_IPC_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Paths are relative to the loader's working directory. The chat module runs in
+ * the loader process, so every module generation computes the same directory
+ * from the loader PID. The service creates and removes that directory. */
+#define AGENT_SERVICE_PATH "build/agent-service"
+#define AGENT_DIR_FORMAT "build/agent.%ld"
+#define AGENT_SOCKET_NAME "agent.sock"
+#define AGENT_LOCK_NAME "agent.lock"
+#define AGENT_DIR_MODE 0700
+#define AGENT_PROVIDER_CAP 8
+#define AGENT_MODEL_CAP 128
+#define AGENT_THINKING_CAP 16
+#define AGENT_PROMPT_CAP 4097
+#define AGENT_TRANSCRIPT_CAP 24001
+#define AGENT_STATUS_CAP 160
+
+/* A request with this id targets the selected agent. */
+#define AGENT_SELECTED_ID 0u
+
+#define AGENT_PROVIDER_CLAUDE "claude"
+#define AGENT_PROVIDER_PI "pi"
+#define AGENT_PROVIDER_AGY "agy"
+
+#define AGENT_THINKING_OFF "off"
+#define AGENT_THINKING_MINIMAL "minimal"
+#define AGENT_THINKING_LOW "low"
+#define AGENT_THINKING_MEDIUM "medium"
+#define AGENT_THINKING_HIGH "high"
+#define AGENT_THINKING_XHIGH "xhigh"
+#define AGENT_THINKING_MAX "max"
+
+/* Accepted thinking levels per provider. The service and the chat UI share these lists. */
+#define AGENT_CLAUDE_THINKING_LEVELS \
+    AGENT_THINKING_LOW, AGENT_THINKING_MEDIUM, AGENT_THINKING_HIGH, AGENT_THINKING_XHIGH, \
+    AGENT_THINKING_MAX
+#define AGENT_PI_THINKING_LEVELS \
+    AGENT_THINKING_OFF, AGENT_THINKING_MINIMAL, AGENT_THINKING_LOW, AGENT_THINKING_MEDIUM, \
+    AGENT_THINKING_HIGH, AGENT_THINKING_XHIGH, AGENT_THINKING_MAX
+#define AGENT_AGY_THINKING_LEVELS \
+    AGENT_THINKING_LOW, AGENT_THINKING_MEDIUM, AGENT_THINKING_HIGH, AGENT_THINKING_XHIGH
+#define AGENT_THINKING_LEVEL_LIMIT 7
+
+/* Pi model IDs have the form provider/model. */
+#define AGENT_PI_MODEL_SEPARATOR '/'
+
+/* True if path is a real directory that this user owns, with no group or other access. */
+static inline bool agent_private_dir(const char *path)
+{
+    struct stat info;
+    return lstat(path, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == geteuid() &&
+           (info.st_mode & (S_IRWXG | S_IRWXO)) == 0;
+}
+
+enum Agent_Command {
+    AGENT_LIST = 1,
+    AGENT_GET,
+    AGENT_CREATE,
+    AGENT_PROMPT,
+};
+
+typedef struct {
+    uint32_t command, id;
+    char provider[AGENT_PROVIDER_CAP];
+    char model[AGENT_MODEL_CAP];
+    char thinking[AGENT_THINKING_CAP];
+    char prompt[AGENT_PROMPT_CAP];
+} Agent_Request;
+
+typedef struct {
+    uint32_t id, count, selected, running, busy, ok;
+    char provider[AGENT_PROVIDER_CAP];
+    char model[AGENT_MODEL_CAP];
+    char thinking[AGENT_THINKING_CAP];
+    char status[AGENT_STATUS_CAP];
+    char transcript[AGENT_TRANSCRIPT_CAP];
+} Agent_Reply;
+
+#endif

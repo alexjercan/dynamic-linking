@@ -1,0 +1,561 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "agent_protocol.h"
+#include "agent_ipc.h"
+
+#include <json-c/json.h>
+#include <limits.h>
+#include <string.h>
+
+/* CLI commands. */
+#define CLAUDE_BIN "claude"
+#define PI_BIN "pi"
+#define AGY_BIN "agy"
+
+/* CLI arguments. Claude's default permission mode denies tools that need approval. */
+#define CLAUDE_ARG_PRINT "--print"
+#define CLAUDE_ARG_VERBOSE "--verbose"
+#define CLAUDE_ARG_PERMISSION_MODE "--permission-mode"
+#define CLAUDE_PERMISSION_MODE "default"
+#define CLAUDE_ARG_INPUT_FORMAT "--input-format"
+#define CLAUDE_ARG_OUTPUT_FORMAT "--output-format"
+#define CLAUDE_STREAM_FORMAT "stream-json"
+#define CLAUDE_ARG_PARTIAL_MESSAGES "--include-partial-messages"
+#define CLAUDE_ARG_MODEL "--model"
+#define CLAUDE_ARG_EFFORT "--effort"
+#define PI_ARG_MODE "--mode"
+#define PI_MODE_RPC "rpc"
+#define PI_ARG_NO_EXTENSIONS "--no-extensions"
+#define PI_ARG_MODEL "--model"
+#define PI_ARG_THINKING "--thinking"
+#define AGY_COMMAND_ACP "acp"
+#define AGY_ARG_STDIO "--stdio"
+
+/* Shared JSON keys. */
+#define KEY_TYPE "type"
+#define KEY_TEXT "text"
+#define KEY_MESSAGE "message"
+#define KEY_CONTENT "content"
+#define KEY_ROLE "role"
+#define KEY_ERROR "error"
+#define TYPE_TEXT "text"
+#define ROLE_USER "user"
+#define ROLE_ASSISTANT "assistant"
+
+/* Claude Code stream-json. */
+#define CLAUDE_TYPE_USER "user"
+#define CLAUDE_TYPE_STREAM_EVENT "stream_event"
+#define CLAUDE_TYPE_ASSISTANT "assistant"
+#define CLAUDE_TYPE_RESULT "result"
+#define CLAUDE_EVENT_MESSAGE_START "message_start"
+#define CLAUDE_EVENT_BLOCK_DELTA "content_block_delta"
+#define CLAUDE_DELTA_TEXT "text_delta"
+#define CLAUDE_KEY_EVENT "event"
+#define CLAUDE_KEY_DELTA "delta"
+#define CLAUDE_KEY_PARENT_TOOL "parent_tool_use_id"
+#define CLAUDE_KEY_RESULT "result"
+#define CLAUDE_KEY_IS_ERROR "is_error"
+#define CLAUDE_KEY_SUBTYPE "subtype"
+#define CLAUDE_KEY_ERRORS "errors"
+#define CLAUDE_SUBTYPE_SUCCESS "success"
+
+/* Pi RPC. */
+#define PI_TYPE_PROMPT "prompt"
+#define PI_TYPE_RESPONSE "response"
+#define PI_TYPE_MESSAGE_START "message_start"
+#define PI_TYPE_MESSAGE_UPDATE "message_update"
+#define PI_TYPE_MESSAGE_END "message_end"
+#define PI_TYPE_AGENT_SETTLED "agent_settled"
+#define PI_COMMAND_PROMPT "prompt"
+#define PI_DELTA_TEXT "text_delta"
+#define PI_KEY_COMMAND "command"
+#define PI_KEY_SUCCESS "success"
+#define PI_KEY_DATA "data"
+#define PI_KEY_DISPOSITION "disposition"
+#define PI_KEY_EVENT "assistantMessageEvent"
+#define PI_KEY_DELTA "delta"
+#define PI_KEY_STOP_REASON "stopReason"
+#define PI_KEY_ERROR_MESSAGE "errorMessage"
+#define PI_DISPOSITION_HANDLED "handled"
+#define PI_STOP_ERROR "error"
+
+/* AGY ACP over JSON-RPC 2.0. */
+#define JSONRPC_KEY "jsonrpc"
+#define JSONRPC_VERSION "2.0"
+#define JSONRPC_KEY_ID "id"
+#define JSONRPC_KEY_METHOD "method"
+#define JSONRPC_KEY_PARAMS "params"
+#define JSONRPC_KEY_RESULT "result"
+#define JSONRPC_KEY_CODE "code"
+#define JSONRPC_METHOD_NOT_FOUND (-32601)
+#define ACP_VERSION 1
+#define ACP_METHOD_INITIALIZE "initialize"
+#define ACP_METHOD_NEW_SESSION "session/new"
+#define ACP_METHOD_SET_CONFIG "session/set_config_option"
+#define ACP_METHOD_PROMPT "session/prompt"
+#define ACP_METHOD_UPDATE "session/update"
+#define ACP_METHOD_PERMISSION "session/request_permission"
+#define ACP_KEY_PROTOCOL_VERSION "protocolVersion"
+#define ACP_KEY_CLIENT_CAPABILITIES "clientCapabilities"
+#define ACP_KEY_SESSION_ID "sessionId"
+#define ACP_KEY_CWD "cwd"
+#define ACP_KEY_MCP_SERVERS "mcpServers"
+#define ACP_KEY_CONFIG_ID "configId"
+#define ACP_KEY_VALUE "value"
+#define ACP_KEY_CONFIG_OPTIONS "configOptions"
+#define ACP_KEY_OPTION_ID "id"
+#define ACP_KEY_CURRENT_VALUE "currentValue"
+#define ACP_KEY_PROMPT "prompt"
+#define ACP_KEY_UPDATE "update"
+#define ACP_KEY_SESSION_UPDATE "sessionUpdate"
+#define ACP_KEY_OUTCOME "outcome"
+#define ACP_KEY_STOP_REASON "stopReason"
+#define ACP_CONFIG_MODEL "model"
+#define ACP_CONFIG_THINKING "thought_level"
+#define ACP_UPDATE_MESSAGE_CHUNK "agent_message_chunk"
+#define ACP_OUTCOME_CANCELLED "cancelled"
+#define ACP_STOP_END_TURN "end_turn"
+
+enum { CLAUDE = 1, PI, AGY };
+enum { INITIALIZE = 1, NEW_SESSION, SET_MODEL, SET_THINKING, IDLE, TURN, FAILED };
+
+typedef struct json_object Json;
+
+static bool eq(const char *a, const char *b)
+{
+    return a && b && strcmp(a, b) == 0;
+}
+
+static bool present(const char *value)
+{
+    return value && *value;
+}
+
+/* Use the first present error text from the backend, then the named description. */
+static const char *error_text(const char *first, const char *second, const char *description)
+{
+    return present(first) ? first : present(second) ? second : description;
+}
+
+static const struct {
+    const char *provider;
+    const char *levels[AGENT_THINKING_LEVEL_LIMIT];
+} backends[] = {
+    [CLAUDE] = {AGENT_PROVIDER_CLAUDE, {AGENT_CLAUDE_THINKING_LEVELS}},
+    [PI] = {AGENT_PROVIDER_PI, {AGENT_PI_THINKING_LEVELS}},
+    [AGY] = {AGENT_PROVIDER_AGY, {AGENT_AGY_THINKING_LEVELS}},
+};
+
+static unsigned backend_id(const char *provider)
+{
+    for (unsigned id = CLAUDE; id <= AGY; ++id) {
+        if (eq(provider, backends[id].provider)) return id;
+    }
+    return 0;
+}
+
+static bool valid_config(unsigned backend, const char *model, const char *thinking)
+{
+    if (!backend || !present(model) || !present(thinking)) return false;
+    for (size_t i = 0; i < AGENT_THINKING_LEVEL_LIMIT; ++i) {
+        if (eq(thinking, backends[backend].levels[i])) return true;
+    }
+    return false;
+}
+
+/* Copy a fixed argument list and its terminator into argv. */
+#define SET_ARGV(argv, ...)                                                         \
+    do {                                                                            \
+        char *items[] = {__VA_ARGS__, NULL};                                        \
+        _Static_assert(sizeof items / sizeof *items <= AGENT_ARGV_CAP, "argv cap"); \
+        memcpy((argv), items, sizeof items);                                        \
+    } while (0)
+
+bool agent_protocol_argv(const char *provider, const char *model,
+                         const char *thinking, char *argv[AGENT_ARGV_CAP])
+{
+    unsigned backend = backend_id(provider);
+    argv[0] = NULL;
+    if (!valid_config(backend, model, thinking)) return false;
+    char *m = (char *)model, *t = (char *)thinking;
+    switch (backend) {
+    case CLAUDE:
+        SET_ARGV(argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
+                 CLAUDE_ARG_PERMISSION_MODE, CLAUDE_PERMISSION_MODE,
+                 CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
+                 CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
+                 CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t);
+        return true;
+    case PI:
+        SET_ARGV(argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
+                 PI_ARG_MODEL, m, PI_ARG_THINKING, t);
+        return true;
+    case AGY:
+        // AGY receives model and thinking through ACP session config, not argv.
+        SET_ARGV(argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO);
+        return true;
+    }
+    return false;
+}
+
+static Json *get(Json *obj, const char *key)
+{
+    Json *value = NULL;
+    json_object_object_get_ex(obj, key, &value);
+    return value;
+}
+
+static const char *str(Json *obj)
+{
+    return json_object_is_type(obj, json_type_string) ? json_object_get_string(obj) : NULL;
+}
+
+static const char *field(Json *obj, const char *key)
+{
+    return str(get(obj, key));
+}
+
+static void put_string(Json *obj, const char *key, const char *value)
+{
+    json_object_object_add(obj, key, json_object_new_string(value));
+}
+
+static bool fail(Agent_Protocol *p, const char *message)
+{
+    p->phase = FAILED;
+    p->io.error(p->io.context, message);
+    return false;
+}
+
+/* Takes ownership of the frame. */
+static bool send_frame(Agent_Protocol *p, Json *frame)
+{
+    const char *line = frame ? json_object_to_json_string_ext(frame, JSON_C_TO_STRING_PLAIN) : NULL;
+    bool sent = line && p->io.send(p->io.context, line);
+    json_object_put(frame);
+    return sent || fail(p, "Could not send backend request");
+}
+
+static void ready(Agent_Protocol *p)
+{
+    p->phase = IDLE;
+    p->io.ready(p->io.context);
+}
+
+static void done(Agent_Protocol *p)
+{
+    p->phase = IDLE;
+    p->io.done(p->io.context);
+}
+
+static void text(Agent_Protocol *p, const char *value, bool append)
+{
+    if (present(value)) p->io.text(p->io.context, value, append);
+}
+
+/* Emit a complete assistant message, with only text blocks visible. */
+static void snapshot(Agent_Protocol *p, Json *content)
+{
+    if (!json_object_is_type(content, json_type_array)) {
+        fail(p, "Expected assistant message content blocks");
+        return;
+    }
+    bool append = false;
+    for (size_t i = 0; i < json_object_array_length(content); ++i) {
+        Json *block = json_object_array_get_idx(content, i);
+        const char *value = field(block, KEY_TEXT);
+        if (!eq(field(block, KEY_TYPE), TYPE_TEXT) || !present(value)) continue;
+        if (append) text(p, "\n", true);
+        text(p, value, append);
+        append = true;
+    }
+}
+
+static void delta(Agent_Protocol *p, const char *value)
+{
+    if (!present(value)) return;
+    text(p, value, p->streaming_text);
+    p->streaming_text = true;
+}
+
+static Json *acp_frame(void)
+{
+    Json *frame = json_object_new_object();
+    put_string(frame, JSONRPC_KEY, JSONRPC_VERSION);
+    return frame;
+}
+
+static bool acp_request(Agent_Protocol *p, unsigned phase, const char *method, Json *params)
+{
+    Json *frame = acp_frame();
+    p->phase = phase;
+    json_object_object_add(frame, JSONRPC_KEY_ID, json_object_new_int64(++p->request_id));
+    put_string(frame, JSONRPC_KEY_METHOD, method);
+    json_object_object_add(frame, JSONRPC_KEY_PARAMS, params);
+    return send_frame(p, frame);
+}
+
+static Json *session_params(Agent_Protocol *p)
+{
+    Json *params = json_object_new_object();
+    json_object_object_add(params, ACP_KEY_SESSION_ID, json_object_get(p->session_id));
+    return params;
+}
+
+static void acp_config(Agent_Protocol *p, unsigned phase, const char *id, const char *value)
+{
+    Json *params = session_params(p);
+    put_string(params, ACP_KEY_CONFIG_ID, id);
+    put_string(params, ACP_KEY_VALUE, value);
+    acp_request(p, phase, ACP_METHOD_SET_CONFIG, params);
+}
+
+bool agent_protocol_start(Agent_Protocol *p, const char *provider,
+                          const char *model, const char *thinking,
+                          const char *cwd, Agent_Protocol_IO io)
+{
+    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error) return false;
+    unsigned backend = backend_id(provider);
+    if (!valid_config(backend, model, thinking) || (backend == AGY && !present(cwd))) return false;
+    p->backend = backend;
+    p->io = io;
+    if (backend != AGY) {
+        ready(p);
+        return true;
+    }
+    p->model = model;
+    p->thinking = thinking;
+    p->cwd = cwd;
+    Json *params = json_object_new_object();
+    json_object_object_add(params, ACP_KEY_PROTOCOL_VERSION, json_object_new_int(ACP_VERSION));
+    json_object_object_add(params, ACP_KEY_CLIENT_CAPABILITIES, json_object_new_object());
+    return acp_request(p, INITIALIZE, ACP_METHOD_INITIALIZE, params);
+}
+
+bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
+{
+    if (p->phase != IDLE || !prompt) return false;
+    p->streaming_text = false;
+    p->denied_permission = false;
+    if (p->backend == AGY) {
+        Json *params = session_params(p);
+        Json *blocks = json_object_new_array();
+        Json *block = json_object_new_object();
+        put_string(block, KEY_TYPE, TYPE_TEXT);
+        put_string(block, KEY_TEXT, prompt);
+        json_object_array_add(blocks, block);
+        json_object_object_add(params, ACP_KEY_PROMPT, blocks);
+        return acp_request(p, TURN, ACP_METHOD_PROMPT, params);
+    }
+    Json *frame = json_object_new_object();
+    if (p->backend == CLAUDE) {
+        Json *message = json_object_new_object();
+        put_string(frame, KEY_TYPE, CLAUDE_TYPE_USER);
+        put_string(message, KEY_ROLE, ROLE_USER);
+        put_string(message, KEY_CONTENT, prompt);
+        json_object_object_add(frame, KEY_MESSAGE, message);
+        json_object_object_add(frame, CLAUDE_KEY_PARENT_TOOL, NULL);
+    } else {
+        put_string(frame, KEY_TYPE, PI_TYPE_PROMPT);
+        put_string(frame, KEY_MESSAGE, prompt);
+    }
+    p->phase = TURN;
+    return send_frame(p, frame);
+}
+
+static void claude_line(Agent_Protocol *p, Json *frame)
+{
+    if (p->phase != TURN) return;
+    const char *type = field(frame, KEY_TYPE);
+    if (eq(type, CLAUDE_TYPE_STREAM_EVENT)) {
+        Json *event = get(frame, CLAUDE_KEY_EVENT);
+        const char *event_type = field(event, KEY_TYPE);
+        if (eq(event_type, CLAUDE_EVENT_MESSAGE_START)) p->streaming_text = false;
+        if (eq(event_type, CLAUDE_EVENT_BLOCK_DELTA)) {
+            Json *update = get(event, CLAUDE_KEY_DELTA);
+            if (eq(field(update, KEY_TYPE), CLAUDE_DELTA_TEXT)) delta(p, field(update, KEY_TEXT));
+        }
+    } else if (eq(type, CLAUDE_TYPE_ASSISTANT)) {
+        snapshot(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT));
+        p->streaming_text = false;
+    } else if (eq(type, CLAUDE_TYPE_RESULT)) {
+        const char *result = field(frame, CLAUDE_KEY_RESULT);
+        if (json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR)) ||
+            !eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS)) {
+            Json *errors = get(frame, CLAUDE_KEY_ERRORS);
+            const char *first = json_object_is_type(errors, json_type_array)
+                              ? str(json_object_array_get_idx(errors, 0)) : str(errors);
+            fail(p, error_text(result, first, "Claude turn failed"));
+        } else {
+            text(p, result, false);
+            done(p);
+        }
+    }
+}
+
+static void pi_line(Agent_Protocol *p, Json *frame)
+{
+    if (p->phase != TURN) return;
+    const char *type = field(frame, KEY_TYPE);
+    Json *message = get(frame, KEY_MESSAGE);
+    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, PI_KEY_COMMAND), PI_COMMAND_PROMPT)) {
+        if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
+            fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
+        else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED))
+            done(p);
+    } else if (eq(type, PI_TYPE_MESSAGE_START) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
+        p->streaming_text = false;
+    } else if (eq(type, PI_TYPE_MESSAGE_UPDATE)) {
+        Json *update = get(frame, PI_KEY_EVENT);
+        if (eq(field(update, KEY_TYPE), PI_DELTA_TEXT)) delta(p, field(update, PI_KEY_DELTA));
+    } else if (eq(type, PI_TYPE_MESSAGE_END) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
+        json_object_put(p->pi_error);
+        p->pi_error = NULL;
+        if (eq(field(message, PI_KEY_STOP_REASON), PI_STOP_ERROR)) p->pi_error = json_object_get(message);
+        else snapshot(p, get(message, KEY_CONTENT));
+        p->streaming_text = false;
+    } else if (eq(type, PI_TYPE_AGENT_SETTLED)) {
+        if (p->pi_error) fail(p, error_text(field(p->pi_error, PI_KEY_ERROR_MESSAGE), NULL, "Pi turn failed"));
+        else done(p);
+    }
+}
+
+static bool config_applied(Json *result, const char *id, const char *value)
+{
+    Json *options = get(result, ACP_KEY_CONFIG_OPTIONS);
+    if (!json_object_is_type(options, json_type_array)) return false;
+    for (size_t i = 0; i < json_object_array_length(options); ++i) {
+        Json *option = json_object_array_get_idx(options, i);
+        if (eq(field(option, ACP_KEY_OPTION_ID), id) && eq(field(option, ACP_KEY_CURRENT_VALUE), value)) return true;
+    }
+    return false;
+}
+
+static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
+{
+    Json *reply = acp_frame();
+    Json *body = json_object_new_object();
+    json_object_object_add(reply, JSONRPC_KEY_ID, json_object_get(id));
+    if (eq(method, ACP_METHOD_PERMISSION)) {
+        if (p->phase == TURN) p->denied_permission = true;
+        Json *outcome = json_object_new_object();
+        put_string(outcome, ACP_KEY_OUTCOME, ACP_OUTCOME_CANCELLED);
+        json_object_object_add(body, ACP_KEY_OUTCOME, outcome);
+        json_object_object_add(reply, JSONRPC_KEY_RESULT, body);
+    } else {
+        json_object_object_add(body, JSONRPC_KEY_CODE, json_object_new_int(JSONRPC_METHOD_NOT_FOUND));
+        put_string(body, KEY_MESSAGE, "Method not supported");
+        json_object_object_add(reply, KEY_ERROR, body);
+    }
+    send_frame(p, reply);
+}
+
+static void acp_line(Agent_Protocol *p, Json *frame)
+{
+    if (!eq(field(frame, JSONRPC_KEY), JSONRPC_VERSION)) {
+        fail(p, "Invalid AGY ACP frame");
+        return;
+    }
+    Json *id = NULL;
+    bool has_id = json_object_object_get_ex(frame, JSONRPC_KEY_ID, &id);
+    const char *method = field(frame, JSONRPC_KEY_METHOD);
+    if (method) {
+        if (has_id) {
+            acp_server_request(p, method, id);
+        } else if (p->phase == TURN && eq(method, ACP_METHOD_UPDATE)) {
+            Json *params = get(frame, JSONRPC_KEY_PARAMS);
+            Json *update = get(params, ACP_KEY_UPDATE);
+            Json *content = get(update, KEY_CONTENT);
+            if (eq(field(params, ACP_KEY_SESSION_ID), str(p->session_id)) &&
+                eq(field(update, ACP_KEY_SESSION_UPDATE), ACP_UPDATE_MESSAGE_CHUNK) &&
+                eq(field(content, KEY_TYPE), TYPE_TEXT))
+                text(p, field(content, KEY_TEXT), true);
+        }
+        return;
+    }
+    // One request is in flight at a time, so any other response is a protocol error.
+    if (p->phase == IDLE || !json_object_is_type(id, json_type_int) ||
+        json_object_get_int64(id) != p->request_id) {
+        fail(p, "AGY sent a response with an unexpected id");
+        return;
+    }
+    Json *result = get(frame, JSONRPC_KEY_RESULT);
+    Json *error = get(frame, KEY_ERROR);
+    if (error || !json_object_is_type(result, json_type_object)) {
+        fail(p, error_text(field(error, KEY_MESSAGE), NULL, "Invalid or failed AGY ACP response"));
+        return;
+    }
+    switch (p->phase) {
+    case INITIALIZE: {
+        Json *version = get(result, ACP_KEY_PROTOCOL_VERSION);
+        if (!json_object_is_type(version, json_type_int) || json_object_get_int64(version) != ACP_VERSION) {
+            fail(p, "AGY did not negotiate ACP version 1");
+            break;
+        }
+        Json *params = json_object_new_object();
+        put_string(params, ACP_KEY_CWD, p->cwd);
+        json_object_object_add(params, ACP_KEY_MCP_SERVERS, json_object_new_array());
+        acp_request(p, NEW_SESSION, ACP_METHOD_NEW_SESSION, params);
+        break;
+    }
+    case NEW_SESSION:
+        if (!present(field(result, ACP_KEY_SESSION_ID))) {
+            fail(p, "AGY did not return a session ID");
+            break;
+        }
+        p->session_id = json_object_get(get(result, ACP_KEY_SESSION_ID));
+        acp_config(p, SET_MODEL, ACP_CONFIG_MODEL, p->model);
+        break;
+    case SET_MODEL:
+        if (!config_applied(result, ACP_CONFIG_MODEL, p->model)) fail(p, "AGY did not apply the model");
+        else acp_config(p, SET_THINKING, ACP_CONFIG_THINKING, p->thinking);
+        break;
+    case SET_THINKING:
+        if (!config_applied(result, ACP_CONFIG_THINKING, p->thinking)) fail(p, "AGY did not apply the thinking level");
+        else ready(p);
+        break;
+    case TURN: {
+        const char *reason = field(result, ACP_KEY_STOP_REASON);
+        if (!present(reason)) {
+            fail(p, "AGY did not return a stop reason");
+            break;
+        }
+        if (p->denied_permission) text(p, "\n[AGY requested permission; chat did not grant it.]", true);
+        if (!eq(reason, ACP_STOP_END_TURN)) {
+            text(p, "\n[AGY stopped: ", true);
+            text(p, reason, true);
+            text(p, "]", true);
+        }
+        done(p);
+        break;
+    }
+    }
+}
+
+void agent_protocol_line(Agent_Protocol *p, const char *line)
+{
+    if (!p->backend || p->phase == FAILED) return;
+    struct json_tokener *parser = json_tokener_new();
+    Json *frame = NULL;
+    if (parser && line && strlen(line) < (size_t)INT_MAX) {
+        json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+        frame = json_tokener_parse_ex(parser, line, (int)strlen(line));
+        if (json_tokener_get_error(parser) != json_tokener_success) {
+            json_object_put(frame);
+            frame = NULL;
+        }
+    }
+    if (parser) json_tokener_free(parser);
+    if (!json_object_is_type(frame, json_type_object)) fail(p, "Backend returned invalid JSON object");
+    else if (p->backend == CLAUDE) claude_line(p, frame);
+    else if (p->backend == PI) pi_line(p, frame);
+    else acp_line(p, frame);
+    json_object_put(frame);
+}
+
+void agent_protocol_free(Agent_Protocol *p)
+{
+    json_object_put(p->session_id);
+    json_object_put(p->pi_error);
+    *p = (Agent_Protocol){0};
+}

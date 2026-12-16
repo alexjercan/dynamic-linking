@@ -13,14 +13,22 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
 
 
+def copy_loader(work):
+    for name in ("Makefile", "main.c", "module.h", "vendor/aids.h"):
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+
+
 def wait_for(pid, log, message, start=0):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and pid.poll() is None:
-        text = log.read_text(errors="replace")
+        text = log.read_text(errors="replace") if log.exists() else ""
         if message in text[start:]:
             return text.index(message, start) + len(message)
         time.sleep(0.02)
-    raise AssertionError(f"Did not see {message!r}:\n{log.read_text(errors='replace')}")
+    text = log.read_text(errors="replace") if log.exists() else ""
+    raise AssertionError(f"Did not see {message!r}:\n{text}")
 
 
 def send(app, command):
@@ -60,7 +68,6 @@ def test_reload(work, display):
             )
             wait_for(app, log, "overlay.cpp: Activated generation 1")
             wait_for(app, log, "Overlay width: 44")
-            app.stdin.close()
 
             header.write_text("#error intentional test failure\n")
             failed_at = wait_for(app, log, "overlay.cpp: Build failed for generation 2")
@@ -69,7 +76,45 @@ def test_reload(work, display):
             header.write_text("#define TEST_SIZE 30\n")
             reloaded_at = wait_for(app, log, "overlay.cpp: Activated generation 3")
             wait_for(app, log, "Overlay width: 64", start=reloaded_at)
+            send(app, "reload overlay.cpp\n")
+            wait_for(app, log, "overlay.cpp: Activated generation 4")
+            send(app, "re-register overlay.cpp size.h -- no-such-clanker-cc {source} {output}\n")
+            error_at = wait_for(app, log, "Could not start no-such-clanker-cc")
+            send(app, "status\n")
+            wait_for(app, log, "overlay.cpp: could not start compiler (module running)", error_at)
+            wait_for(app, log, "Overlay width: 64", error_at)
+            send(app, "unregister overlay.cpp\nstatus\n")
+            stopped_at = wait_for(app, log, "overlay.cpp: Unregistered")
+            wait_for(app, log, "module.c: active (module running)", stopped_at)
+            assert "Overlay width:" not in log.read_text()[stopped_at:]
+
+            send(app, "register pending.c module.h\n")
+            wait_for(app, log, "pending.c: Waiting for pending.c")
+            (work / "pending.c").write_text("#error intentional first build failure\n")
+            wait_for(app, log, "pending.c: Build failed for generation 1")
+            shutil.copyfile(work / "module.c", work / "pending.c")
+            active_at = wait_for(app, log, "pending.c: Activated generation 2")
+            (work / "pending.c").rename(work / "pending.saved")
+            missing_at = wait_for(app, log, "pending.c: Waiting for pending.c", active_at)
+            send(app, "status\n")
+            wait_for(app, log, "pending.c: missing file (module running)", missing_at)
+            (work / "pending.saved").rename(work / "pending.c")
+            wait_for(app, log, "pending.c: Activated generation 3")
+
+            send(app, "register deferred.c -- sh deferred-cc.sh {source} {output}\n")
+            wait_for(app, log, "Deferred compiler started")
+            send(app, "unregister deferred.c\nregister deferred.c\n")
+            wait_for(app, log, "deferred.c: Unregistered")
+            wait_for(app, log, "deferred.c: Activated generation 1")
+            (work / "build/release-compiler").touch()
+            wait_for(app, log, "Deferred compiler exiting")
+            deadline = time.monotonic() + 3
+            while list((work / "build").glob("session.*/*.so")) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert not list((work / "build").glob("session.*/*.so"))
+            assert log.read_text().count("deferred.c: Activated generation") == 1
             assert log.read_text().count("module.c: Activated generation") == 1
+            app.stdin.close()
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -78,13 +123,12 @@ def test_reload(work, display):
 def main():
     with tempfile.TemporaryDirectory(prefix="clanker-test-") as temp:
         work = Path(temp)
-        for name in ("Makefile", "main.c", "module.c", "module.h"):
-            shutil.copyfile(ROOT / name, work / name)
-        (work / "vendor").mkdir()
-        shutil.copyfile(ROOT / "vendor/aids.h", work / "vendor/aids.h")
-        for name in ("overlay.cpp", "size.h", "width.c"):
+        copy_loader(work)
+        shutil.copyfile(FIXTURES / "plain_module.c", work / "module.c")
+        for name in ("overlay.cpp", "size.h", "width.c", "deferred-cc.sh"):
             shutil.copyfile(FIXTURES / name, work / name)
-        subprocess.run(["make"], cwd=work, check=True)
+        shutil.copyfile(work / "module.c", work / "deferred.c")
+        subprocess.run(["make", "build/clanker"], cwd=work, check=True)
         subprocess.run(
             ["cc", "-fPIC", "-c", "width.c", "-o", "build/width.o"],
             cwd=work, check=True,
@@ -108,7 +152,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: default C, custom C++ flags and library, and reload after failure")
+    print("PASS: C/C++ builds, reload, missing files, replacement, and unregister")
 
 
 if __name__ == "__main__":

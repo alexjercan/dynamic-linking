@@ -8,7 +8,8 @@ make
 ./build/clanker
 ```
 
-The app starts with no modules. Type this in the terminal where it runs:
+The app starts with no modules. To load your own `module.c`, type this in the
+terminal where the loader runs. For an included module, see [Chat](chat.md).
 
 ```text
 register module.c module.h
@@ -19,7 +20,18 @@ edit to any watched file to rebuild its module. If a build fails, the last
 working version stays active. Build diagnostics appear in the terminal.
 
 Register a different source to add another module. Active modules update in
-registration order. Registrations last until the app exits.
+registration order. Use the same source path in later commands:
+
+- `status`: List registrations and show whether each has a running module.
+- `reload module.c`: Rebuild with the current compiler and watch list.
+- `re-register module.c module.h`: Replace the watch list and build command.
+  This takes the same arguments as `register`.
+- `unregister module.c`: Stop updates immediately and discard any pending build
+  result. The source files are not changed.
+
+A failed first build or a missing file leaves the registration in place.
+Missing watched files delay builds until they return. A failed replacement
+leaves any working module active. Registrations are not saved across restarts.
 
 ## Custom compiler and flags
 

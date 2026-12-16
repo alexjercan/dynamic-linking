@@ -21,9 +21,36 @@
 #define SESSION_TEMPLATE "build/session.XXXXXX"
 #define COMMAND_MAX_LENGTH 4095
 #define COMMAND_CHUNK_SIZE 1024
-#define WINDOW_WIDTH 600
-#define WINDOW_HEIGHT 240
+#define WINDOW_WIDTH 960
+#define WINDOW_HEIGHT 640
+#define WINDOW_MIN_WIDTH 640
+#define WINDOW_MIN_HEIGHT 360
+#define WINDOW_STATUS_BOTTOM 26
 #define TARGET_FPS 60
+#define NULL_DEVICE "/dev/null"
+#define ARTIFACT_FORMAT "%s/%lu-%lu.so"
+
+/* Command syntax. */
+#define COMMAND_SEPARATORS " \t\r"
+#define COMMAND_REGISTER "register"
+#define COMMAND_REREGISTER "re-register"
+#define COMMAND_UNREGISTER "unregister"
+#define COMMAND_RELOAD "reload"
+#define COMMAND_STATUS "status"
+#define COMPILER_ARGS_SEPARATOR "--"
+#define SOURCE_PLACEHOLDER "{source}"
+#define OUTPUT_PLACEHOLDER "{output}"
+#define DEFAULT_COMPILER "cc"
+
+/* Target status values that the status command prints. */
+#define STATUS_PENDING "pending"
+#define STATUS_MISSING_FILE "missing file"
+#define STATUS_BUILDING "building"
+#define STATUS_COMPILER_FAILED "could not start compiler"
+#define STATUS_BUILD_FAILED "build failed"
+#define STATUS_LOAD_FAILED "load failed"
+#define STATUS_ABI_REJECTED "ABI rejected"
+#define STATUS_ACTIVE "active"
 
 extern char **environ;
 
@@ -46,9 +73,12 @@ typedef struct {
     char *compiler;
     Aids_Array args; // char *
     char artifact[PATH_MAX];
+    unsigned long id;
     unsigned long generation;
     pid_t builder;
     boolean dirty;
+    boolean removed;
+    const char *status;
     void *handle;
     const struct ClankerModule *module;
 } Target;
@@ -56,6 +86,7 @@ typedef struct {
 typedef struct {
     char directory[sizeof SESSION_TEMPLATE];
     Aids_Array targets; // Target
+    unsigned long next_id;
 } Registry;
 
 typedef struct {
@@ -105,7 +136,7 @@ static pid_t run_command(char *const args[]) {
     if (err == 0) {
         // The compiler must not consume commands from the host's stdin.
         err = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO,
-                                               "/dev/null", O_RDONLY, 0);
+                                               NULL_DEVICE, O_RDONLY, 0);
         if (err == 0) {
             err = posix_spawnp(&child, args[0], &actions, NULL, args, environ);
         }
@@ -118,22 +149,28 @@ static pid_t run_command(char *const args[]) {
     return child;
 }
 
-static void start_build(Registry *registry, unsigned long index) {
-    Target *target = &((Target *)registry->targets.items)[index];
+static void start_build(const Registry *registry, Target *target) {
     target->dirty = false;
-    snprintf(target->artifact, sizeof target->artifact, "%s/%lu-%lu.so",
-             registry->directory, index + 1, ++target->generation);
+    Watched_File *files = (Watched_File *)target->files.items;
+    for (unsigned long i = 0; i < target->files.count; ++i) {
+        if (files[i].stamp.st_mode == 0) {
+            target->status = STATUS_MISSING_FILE;
+            aids_log(AIDS_WARNING, "%s: Waiting for %s", target->source, files[i].path);
+            return;
+        }
+    }
+    snprintf(target->artifact, sizeof target->artifact, ARTIFACT_FORMAT,
+             registry->directory, target->id, ++target->generation);
 
     Aids_Array argv;
     aids_array_init(&argv, sizeof(char *));
     array_append(&argv, &target->compiler);
     char **args = (char **)target->args.items;
-    Watched_File *files = (Watched_File *)target->files.items;
     for (unsigned long i = 0; i < target->args.count; ++i) {
         char *arg = args[i];
-        if (strcmp(arg, "{source}") == 0) {
+        if (strcmp(arg, SOURCE_PLACEHOLDER) == 0) {
             arg = files[0].path;
-        } else if (strcmp(arg, "{output}") == 0) {
+        } else if (strcmp(arg, OUTPUT_PLACEHOLDER) == 0) {
             arg = target->artifact;
         }
         array_append(&argv, &arg);
@@ -141,18 +178,21 @@ static void start_build(Registry *registry, unsigned long index) {
     char *end = NULL;
     array_append(&argv, &end);
     target->builder = run_command((char **)argv.items);
+    target->status = target->builder > 0 ? STATUS_BUILDING : STATUS_COMPILER_FAILED;
     aids_array_free(&argv);
 }
 
 static void activate(Target *target) {
     void *handle = dlopen(target->artifact, RTLD_NOW | RTLD_LOCAL);
     if (handle == NULL) {
+        target->status = STATUS_LOAD_FAILED;
         aids_log(AIDS_ERROR, "%s: Could not load module: %s", target->source, dlerror());
         return;
     }
-    ClankerEntry entry = (ClankerEntry)dlsym(handle, "clanker_module");
+    ClankerEntry entry = (ClankerEntry)dlsym(handle, CLANKER_ENTRY_SYMBOL);
     const struct ClankerModule *candidate = entry != NULL ? entry() : NULL;
     if (candidate == NULL || candidate->abi != CLANKER_ABI || candidate->update == NULL) {
+        target->status = STATUS_ABI_REJECTED;
         aids_log(AIDS_ERROR, "%s: Missing or incompatible module interface", target->source);
         dlclose(handle);
         return;
@@ -163,6 +203,7 @@ static void activate(Target *target) {
     }
     target->handle = handle;
     target->module = candidate;
+    target->status = STATUS_ACTIVE;
     aids_log(AIDS_INFO, "%s: Activated generation %lu", target->source, target->generation);
 }
 
@@ -174,8 +215,9 @@ static void finish_build(Target *target) {
     }
     target->builder = 0;
     // If a file changed during this build, discard it and build again.
-    if (!target->dirty) {
+    if (!target->removed && !target->dirty) {
         if (finished < 0 || !WIFEXITED(result) || WEXITSTATUS(result) != 0) {
+            target->status = STATUS_BUILD_FAILED;
             aids_log(AIDS_ERROR, "%s: Build failed for generation %lu",
                      target->source, target->generation);
         } else {
@@ -186,22 +228,56 @@ static void finish_build(Target *target) {
     unlink(target->artifact);
 }
 
+static void free_recipe(Target *target) {
+    Watched_File *files = (Watched_File *)target->files.items;
+    for (unsigned long i = 0; i < target->files.count; ++i) {
+        free(files[i].path);
+    }
+    char **args = (char **)target->args.items;
+    for (unsigned long i = 0; i < target->args.count; ++i) {
+        free(args[i]);
+    }
+    aids_array_free(&target->files);
+    aids_array_free(&target->args);
+    free(target->compiler);
+}
+
 static void poll_builds(Registry *registry) {
     Target *targets = (Target *)registry->targets.items;
-    for (unsigned long i = 0; i < registry->targets.count; ++i) {
+    for (unsigned long i = 0; i < registry->targets.count;) {
         Target *target = &targets[i];
-        poll_files(target);
+        if (!target->removed) {
+            poll_files(target);
+        }
         if (target->builder > 0) {
             finish_build(target);
         }
-        if (target->builder <= 0 && target->dirty) {
-            start_build(registry, i);
+        if (target->builder <= 0 && target->removed) {
+            free_recipe(target);
+            --registry->targets.count;
+            memmove(target, target + 1, (registry->targets.count - i) * sizeof *target);
+            continue;
         }
+        if (target->builder <= 0 && target->dirty) {
+            start_build(registry, target);
+        }
+        ++i;
     }
 }
 
+static Target *find_target(Registry *registry, const char *source) {
+    Target *targets = (Target *)registry->targets.items;
+    for (unsigned long i = 0; i < registry->targets.count; ++i) {
+        if (!targets[i].removed && strcmp(targets[i].source, source) == 0) {
+            return &targets[i];
+        }
+    }
+    return NULL;
+}
+
 // The transport supplies a spec; the registry owns a copy after this call.
-static Aids_Result register_target(Registry *registry, const Target_Spec *spec) {
+static Aids_Result register_target(Registry *registry, const Target_Spec *spec,
+                                   boolean replace) {
     if (spec->file_count == 0 || spec->compiler == NULL || spec->compiler[0] == '\0') {
         aids_log(AIDS_ERROR, "Invalid target specification");
         return AIDS_ERR;
@@ -213,23 +289,24 @@ static Aids_Result register_target(Registry *registry, const Target_Spec *spec) 
     }
     unsigned long sources = 0, outputs = 0;
     for (unsigned long i = 0; i < spec->arg_count; ++i) {
-        sources += strcmp(spec->args[i], "{source}") == 0;
-        outputs += strcmp(spec->args[i], "{output}") == 0;
+        sources += strcmp(spec->args[i], SOURCE_PLACEHOLDER) == 0;
+        outputs += strcmp(spec->args[i], OUTPUT_PLACEHOLDER) == 0;
     }
     if (sources != 1 || outputs != 1) {
-        aids_log(AIDS_ERROR, "Compiler arguments need one {source} and one {output}");
+        aids_log(AIDS_ERROR, "Compiler arguments need one %s and one %s",
+                 SOURCE_PLACEHOLDER, OUTPUT_PLACEHOLDER);
         return AIDS_ERR;
     }
 
-    const Target *targets = (const Target *)registry->targets.items;
-    for (unsigned long i = 0; i < registry->targets.count; ++i) {
-        if (strcmp(targets[i].source, source) == 0) {
-            aids_log(AIDS_ERROR, "%s: Already registered", source);
-            return AIDS_ERR;
-        }
+    Target *current = find_target(registry, source);
+    if (replace != (current != NULL)) {
+        aids_log(AIDS_ERROR, "%s: %s", source,
+                 replace ? "Not registered" : "Already registered");
+        return AIDS_ERR;
     }
 
-    Target target = {.compiler = copy_string(spec->compiler), .dirty = true};
+    Target target = {.compiler = copy_string(spec->compiler), .dirty = true,
+                     .status = STATUS_PENDING};
     aids_array_init(&target.files, sizeof(Watched_File));
     aids_array_init(&target.args, sizeof(char *));
     for (unsigned long i = 0; i < spec->file_count; ++i) {
@@ -241,24 +318,83 @@ static Aids_Result register_target(Registry *registry, const Target_Spec *spec) 
         array_append(&target.args, &arg);
     }
     target.source = ((Watched_File *)target.files.items)[0].path;
-    array_append(&registry->targets, &target);
-    aids_log(AIDS_INFO, "%s: Registered", source);
+    if (replace) {
+        // Keep the loaded module and any in-flight build until the frame loop reaps it.
+        free_recipe(current);
+        current->files = target.files;
+        current->args = target.args;
+        current->compiler = target.compiler;
+        current->source = target.source;
+        current->dirty = true;
+        current->status = STATUS_PENDING;
+    } else {
+        target.id = ++registry->next_id;
+        array_append(&registry->targets, &target);
+    }
+    aids_log(AIDS_INFO, "%s: %s", source, replace ? "Re-registered" : "Registered");
     return AIDS_OK;
 }
 
+static const char *const default_args[] = {
+    "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
+    "-Wl,-z,defs", "-x", "c", SOURCE_PLACEHOLDER, "-o", OUTPUT_PLACEHOLDER, "-lraylib",
+};
+
 static void dispatch_command(Registry *registry, char *line) {
-    static const char *const default_args[] = {
-        "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
-        "-Wl,-z,defs", "-x", "c", "{source}", "-o", "{output}", "-lraylib",
-    };
-    const char *separators = " \t\r";
+    const char *separators = COMMAND_SEPARATORS;
     char *save;
     char *verb = strtok_r(line, separators, &save);
     if (verb == NULL) {
         return;
     }
-    if (strcmp(verb, "register") != 0) {
-        aids_log(AIDS_ERROR, "Expected: register source [watch ...] [-- compiler args ...]");
+    if (strcmp(verb, COMMAND_STATUS) == 0) {
+        if (strtok_r(NULL, separators, &save) != NULL) {
+            aids_log(AIDS_ERROR, "Usage: %s", COMMAND_STATUS);
+            return;
+        }
+        Target *targets = (Target *)registry->targets.items;
+        unsigned long count = 0;
+        for (unsigned long i = 0; i < registry->targets.count; ++i) {
+            Target *target = &targets[i];
+            if (!target->removed) {
+                ++count;
+                aids_log(AIDS_INFO, "%s: %s%s", target->source, target->status,
+                         target->module != NULL ? " (module running)" : "");
+            }
+        }
+        if (count == 0) {
+            aids_log(AIDS_INFO, "No registered modules");
+        }
+        return;
+    }
+    if (strcmp(verb, COMMAND_RELOAD) == 0 || strcmp(verb, COMMAND_UNREGISTER) == 0) {
+        const char *source = strtok_r(NULL, separators, &save);
+        if (source == NULL || strtok_r(NULL, separators, &save) != NULL) {
+            aids_log(AIDS_ERROR, "Usage: %s source", verb);
+            return;
+        }
+        Target *target = find_target(registry, source);
+        if (target == NULL) {
+            aids_log(AIDS_ERROR, "%s: Not registered", source);
+        } else if (strcmp(verb, COMMAND_RELOAD) == 0) {
+            target->dirty = true;
+            target->status = STATUS_PENDING;
+            aids_log(AIDS_INFO, "%s: Reload queued", source);
+        } else {
+            if (target->handle != NULL) {
+                dlclose(target->handle);
+                target->handle = NULL;
+                target->module = NULL;
+            }
+            target->removed = true;
+            aids_log(AIDS_INFO, "%s: Unregistered", source);
+        }
+        return;
+    }
+    boolean replace = strcmp(verb, COMMAND_REREGISTER) == 0;
+    if (!replace && strcmp(verb, COMMAND_REGISTER) != 0) {
+        aids_log(AIDS_ERROR, "Expected %s, %s, %s, %s, or %s", COMMAND_REGISTER,
+                 COMMAND_REREGISTER, COMMAND_UNREGISTER, COMMAND_RELOAD, COMMAND_STATUS);
         return;
     }
 
@@ -266,14 +402,14 @@ static void dispatch_command(Registry *registry, char *line) {
     aids_array_init(&files, sizeof(const char *));
     aids_array_init(&args, sizeof(const char *));
     const char *token = strtok_r(NULL, separators, &save);
-    while (token != NULL && strcmp(token, "--") != 0) {
+    while (token != NULL && strcmp(token, COMPILER_ARGS_SEPARATOR) != 0) {
         array_append(&files, &token);
         token = strtok_r(NULL, separators, &save);
     }
     Target_Spec spec = {
         .files = (const char *const *)files.items,
         .file_count = files.count,
-        .compiler = "cc",
+        .compiler = DEFAULT_COMPILER,
         .args = default_args,
         .arg_count = sizeof default_args / sizeof default_args[0],
     };
@@ -285,7 +421,7 @@ static void dispatch_command(Registry *registry, char *line) {
         spec.args = (const char *const *)args.items;
         spec.arg_count = args.count;
     }
-    register_target(registry, &spec);
+    register_target(registry, &spec, replace);
     aids_array_free(&args);
     aids_array_free(&files);
 }
@@ -339,17 +475,7 @@ static void close_registry(Registry *registry) {
             }
             unlink(target->artifact);
         }
-        Watched_File *files = (Watched_File *)target->files.items;
-        for (unsigned long j = 0; j < target->files.count; ++j) {
-            free(files[j].path);
-        }
-        char **args = (char **)target->args.items;
-        for (unsigned long j = 0; j < target->args.count; ++j) {
-            free(args[j]);
-        }
-        aids_array_free(&target->files);
-        aids_array_free(&target->args);
-        free(target->compiler);
+        free_recipe(target);
     }
     aids_array_free(&registry->targets);
     rmdir(registry->directory);
@@ -365,7 +491,9 @@ int main(void) {
     aids_array_init(&registry.targets, sizeof(Target));
     aids_string_builder_init(&input.line);
 
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Clanker");
+    SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);
     aids_log(AIDS_INFO, "Ready: type register source [watch ...] [-- compiler args ...]");
     while (!WindowShouldClose()) {
@@ -374,18 +502,19 @@ int main(void) {
         BeginDrawing();
         ClearBackground(RAYWHITE);
         float delta_seconds = GetFrameTime();
-        unsigned long active = 0;
+        unsigned long active = 0, registered = 0;
         const Target *targets = (const Target *)registry.targets.items;
         for (unsigned long i = 0; i < registry.targets.count; ++i) {
+            registered += !targets[i].removed;
             const struct ClankerModule *module = targets[i].module;
             if (module != NULL) {
                 module->update(delta_seconds);
                 ++active;
             }
         }
-        DrawText(registry.targets.count == 0 ? "Register a module from the terminal" :
-                 TextFormat("Modules active: %lu / %lu", active, registry.targets.count),
-                 24, 200, 18, DARKGRAY);
+        DrawText(registered == 0 ? "Register a module from the terminal" :
+                 TextFormat("Modules active: %lu / %lu", active, registered),
+                 24, GetScreenHeight() - WINDOW_STATUS_BOTTOM, 18, DARKGRAY);
         EndDrawing();
     }
     aids_string_builder_free(&input.line);
