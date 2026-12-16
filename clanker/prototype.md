@@ -3,13 +3,24 @@
 From the repository root:
 
 ```fish
-nix develop path:. --command fish
+nix develop --command fish
 make
 ./build/clanker
 ```
 
-The app starts with no modules. To load your own `module.c`, type this in the
-terminal where the loader runs. For an included module, see [Chat](chat.md).
+The app starts with no modules. Click **Add module** on the empty screen or
+**+** in the status bar to select a trusted `.c` file. The picker starts in the
+working directory and uses the default compiler. It watches the selected source
+and `module.h`. Use the terminal for custom compiler flags or more watched files.
+Module frame updates pause while the picker is open. Builds continue.
+
+The status bar stays visible. Its dot turns green when a module is running.
+Hover over **Modules active** to see registered sources and their build states.
+The picker and status bar are part of the loader, so edits to them still require
+rebuilding and restarting Clanker. The modules themselves still hot reload.
+
+To register from the terminal instead, type the command below in the terminal
+where the loader runs. For an included module, see [Chat](chat.md).
 
 ```text
 register module.c module.h
@@ -58,5 +69,11 @@ compiler commands and modules from trusted callers: both can run local code.
 With Python 3 and Xvfb available, run this from the repository root:
 
 ```fish
-nix develop path:. --command python3 tests/test_reload.py
+nix develop --command python3 tests/test_reload.py
+```
+
+With `xdotool` also available, test the two add buttons:
+
+```fish
+nix develop --command python3 tests/test_loader_ui.py
 ```

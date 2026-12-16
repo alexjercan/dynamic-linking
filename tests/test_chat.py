@@ -73,12 +73,12 @@ def test_chat(work, display):
     ) as app:
         path = None
         try:
-            wait_for(app, app_log, "Ready:")
+            font_loaded = wait_for(app, app_log, "Ready:")
             assert not list((work / "build").glob("**/agent.sock"))
-            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h module.h\n")
+            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h module.h ui.h\n")
             wait_for(app, app_log, "modules/agent/chat.c: Activated generation 1")
             path, = until(lambda: list((work / "build").glob("**/agent.sock")), "service socket")
-            wait_for(app, app_log, "Iosevka-Chat.ttf")
+            wait_for(app, app_log, "Iosevka-Term.ttf", start=font_loaded)
             assert request(path, LIST).count == 0
             assert not request(path, CREATE, provider=b"pi", thinking=b"low").ok
             assert not request(path, CREATE, provider=b"agy", model=b"gemini-4-neon", thinking=b"max").ok
@@ -99,7 +99,9 @@ def test_chat(work, display):
             send(app, "register resize_window.c module.h\n")
             wait_for(app, app_log, "Test window resized")
             chat_source = work / "modules/agent/chat.c"
-            chat_source.write_text(chat_source.read_text() + "\n// reload the UI\n")
+            replacement = chat_source.with_suffix(".tmp")
+            replacement.write_text(chat_source.read_text() + "\n// reload the UI\n")
+            replacement.replace(chat_source)
             wait_for(app, app_log, "modules/agent/chat.c: Activated generation 2")
             assert request(path, GET, 1).busy
             (work / "build/chat-release").touch()

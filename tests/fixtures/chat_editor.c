@@ -1,0 +1,104 @@
+#define GetClipboardText test_get_clipboard
+#define SetClipboardText test_set_clipboard
+#define GetCharPressed test_get_char
+#define IsKeyDown test_key_down
+#define IsKeyPressed test_key_pressed
+#define IsKeyPressedRepeat test_key_repeat
+#define GetMousePosition test_get_mouse
+#define IsMouseButtonDown test_mouse_down
+#define IsMouseButtonPressed test_mouse_pressed
+#define GetMouseWheelMove test_get_wheel
+#include "../../modules/agent/chat.c"
+
+#include <assert.h>
+
+static char clipboard[AGENT_PROMPT_CAP];
+static int key, typed;
+static bool ctrl, shift, mouse_down, mouse_pressed;
+static Vector2 mouse;
+static float wheel;
+
+const char *test_get_clipboard(void) { return clipboard; }
+void test_set_clipboard(const char *text) { strcpy(clipboard, text); }
+int test_get_char(void) { int cp = typed; typed = 0; return cp; }
+bool test_key_down(int code) { return (code == KEY_LEFT_CONTROL && ctrl) || (code == KEY_LEFT_SHIFT && shift); }
+bool test_key_pressed(int code) { return code == key; }
+bool test_key_repeat(int code) { (void)code; return false; }
+Vector2 test_get_mouse(void) { return mouse; }
+bool test_mouse_down(int button) { return button == MOUSE_BUTTON_LEFT && mouse_down; }
+bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mouse_pressed; }
+float test_get_wheel(void) { return wheel; }
+
+static char text[AGENT_PROMPT_CAP];
+static Editor editor = {.focused = true};
+static Text_Layout layout;
+static const int bottom = 300;
+
+static void frame(int pressed, bool control, bool extend, bool multiline) {
+    key = pressed;
+    ctrl = control;
+    shift = extend;
+    update_field(&editor, text, sizeof text, &layout, bottom, 63, true, multiline);
+}
+
+int main(void) {
+    ui_scale = 1;
+    cell_width = 8;
+    line_height = 24;
+    animation_step = 0.1f;
+    strcpy(text, "one caf\xc3\xa9 cat");
+    frame(KEY_END, true, false, true);
+    frame(KEY_LEFT, true, false, true);
+    assert(strcmp(text + editor.caret, "cat") == 0);
+    frame(KEY_LEFT, true, true, true);
+    frame(KEY_C, true, false, true);
+    assert(strcmp(clipboard, "caf\xc3\xa9 ") == 0);
+    frame(KEY_END, true, false, true);
+    frame(KEY_BACKSPACE, true, false, true);
+    assert(strcmp(text, "one caf\xc3\xa9 ") == 0);
+    frame(KEY_BACKSPACE, false, false, true);
+    frame(KEY_BACKSPACE, false, false, true);
+    assert(strcmp(text, "one caf") == 0);
+    frame(KEY_A, true, false, true);
+    frame(KEY_V, true, false, true);
+    assert(strcmp(text, "caf\xc3\xa9 ") == 0);
+    frame(KEY_ENTER, false, true, true);
+    assert(layout.count == 2 && layout.rect.height == FIELD_HEIGHT + line_height);
+
+    strcpy(clipboard, "1234567890\r\nb\nc\nd\ne\nf");
+    frame(KEY_A, true, false, true);
+    frame(KEY_V, true, false, true);
+    assert(strcmp(text, "1234567890\nb\nc\nd\ne\nf") == 0);
+    assert(layout.count == 7 && layout.visible == PROMPT_MAX_ROWS);
+    assert(layout.rect.y + layout.rect.height == bottom && editor.top == 2);
+    mouse = (Vector2){20, bottom - 10};
+    wheel = 1;
+    frame(0, false, false, true);
+    assert(editor.top == 1);
+    wheel = 0;
+    frame(KEY_HOME, true, false, true);
+    assert(editor.caret == 0 && editor.top == 0);
+
+    mouse = (Vector2){FIELD_PADDING + 8, layout.rect.y + 10};
+    mouse_down = mouse_pressed = true;
+    frame(0, false, false, true);
+    assert(editor.caret == 1 && editor.anchor == 1);
+    mouse_pressed = false;
+    mouse.x += 16;
+    frame(0, false, false, true);
+    assert(editor.caret == 3 && editor.anchor == 1);
+    mouse_down = false;
+    typed = '!';
+    frame(0, false, false, true);
+    assert(strncmp(text, "1!456", 5) == 0);
+    frame(KEY_A, true, false, true);
+    frame(KEY_DELETE, false, false, true);
+    assert(!*text && layout.rect.height == FIELD_HEIGHT);
+
+    strcpy(clipboard, "model\r\nname");
+    frame(KEY_V, true, false, false);
+    assert(strcmp(text, "model name") == 0 && layout.count == 1 && editor.left > 0);
+    frame(KEY_HOME, false, false, false);
+    assert(editor.left == 0 && editor.caret == 0);
+    puts("PASS: chat editor keys, clipboard, mouse selection, and five-row layout");
+}

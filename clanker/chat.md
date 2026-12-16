@@ -12,7 +12,7 @@ make
 The loader starts empty. Type this command into its terminal:
 
 ```text
-register modules/agent/chat.c modules/agent/agent_ipc.h module.h
+register modules/agent/chat.c modules/agent/agent_ipc.h module.h ui.h
 ```
 
 The chat module starts the native agent service. You do not need a second
@@ -32,13 +32,18 @@ substitute other values. Clanker does not auto-approve permission requests.
 
 ## Talk to agents
 
-- Enter sends the prompt. The mouse wheel scrolls the transcript.
+- Enter sends the prompt. Shift+Enter adds a line break.
+- The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
+  to scroll longer drafts. Use the wheel outside it to scroll the transcript.
+- Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
+  and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
+- Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
 - Tab and Shift+Tab select the next and previous agent.
 - Resize the window to change the text size and the visible transcript area.
 
-The chat uses Iosevka Regular from the v34.9.0 release, subset to Latin text,
-common punctuation, arrows, and box drawing. Its SIL Open Font License is in
-[`modules/agent/assets/`](../modules/agent/assets/).
+The chat and loader use Iosevka Term Regular from v34.9.0, subset to Latin
+text, common punctuation, arrows, and box drawing. Its SIL Open Font License
+is in [`assets/`](../assets/).
 
 Save changes to `modules/agent/chat.c` to reload the UI. The service keeps running
 agents and their displayed transcripts alive, even during a reply. Unsent drafts
@@ -50,8 +55,10 @@ its displayed transcripts. Pi still saves session files in its usual location.
 With Python 3 and Xvfb available, run:
 
 ```fish
+nix develop path:. --command make test-chat-editor
 nix develop path:. --command python3 tests/test_chat.py
 ```
 
-The test uses mock CLIs. It checks creation settings, independent conversations,
+The editor test checks text editing, selection, and the five-row limit. The
+Xvfb test uses mock CLIs. It checks creation settings, independent conversations,
 font loading, window resizing, and an in-flight reply across a UI reload.

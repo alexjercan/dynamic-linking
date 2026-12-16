@@ -7,10 +7,17 @@ JSON_LIBS = $(shell pkg-config --libs json-c)
 AGENT_SRC = modules/agent/agent_service.c modules/agent/agent_protocol.c
 AGENT_HDR = modules/agent/agent_protocol.h modules/agent/agent_ipc.h
 
-.PHONY: all
+.PHONY: all test-chat-editor
 all: build/clanker build/agent-service
 
-build/clanker: main.c module.h vendor/aids.h Makefile
+test-chat-editor: build/test-chat-editor
+	./build/test-chat-editor
+
+build/test-chat-editor: tests/fixtures/chat_editor.c modules/agent/chat.c modules/agent/agent_ipc.h module.h ui.h vendor/aids.h Makefile
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ $(RAYLIB_LIBS)
+
+build/clanker: main.c module.h ui.h vendor/aids.h Makefile
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) main.c -o $@ $(RAYLIB_LIBS) -ldl
 

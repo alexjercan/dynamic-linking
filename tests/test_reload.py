@@ -14,7 +14,8 @@ FIXTURES = Path(__file__).resolve().with_name("fixtures")
 
 
 def copy_loader(work):
-    for name in ("Makefile", "main.c", "module.h", "vendor/aids.h"):
+    for name in ("Makefile", "main.c", "module.h", "ui.h", "vendor/aids.h",
+                 "assets/Iosevka-Term.ttf"):
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)

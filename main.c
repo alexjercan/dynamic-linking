@@ -17,6 +17,7 @@
 #define AIDS_IMPLEMENTATION
 #include "vendor/aids.h"
 #include "module.h"
+#include "ui.h"
 
 #define SESSION_TEMPLATE "build/session.XXXXXX"
 #define COMMAND_MAX_LENGTH 4095
@@ -25,7 +26,15 @@
 #define WINDOW_HEIGHT 640
 #define WINDOW_MIN_WIDTH 640
 #define WINDOW_MIN_HEIGHT 360
-#define WINDOW_STATUS_BOTTOM 26
+#define STATUS_TEXT_SIZE 16
+#define UI_MARGIN 16
+#define PICKER_TOP 104
+#define UI_ROW_HEIGHT 28
+#define EMPTY_BUTTON_WIDTH 188
+#define EMPTY_BUTTON_HEIGHT 36
+#define SOURCE_EXTENSION ".c"
+#define MODULE_ABI_HEADER "module.h"
+#define DIRECTORY_SUFFIX "/"
 #define TARGET_FPS 60
 #define NULL_DEVICE "/dev/null"
 #define ARTIFACT_FORMAT "%s/%lu-%lu.so"
@@ -50,6 +59,7 @@
 #define STATUS_BUILD_FAILED "build failed"
 #define STATUS_LOAD_FAILED "load failed"
 #define STATUS_ABI_REJECTED "ABI rejected"
+#define PICKER_DUPLICATE "Module already registered."
 #define STATUS_ACTIVE "active"
 
 extern char **environ;
@@ -481,9 +491,175 @@ static void close_registry(Registry *registry) {
     rmdir(registry->directory);
 }
 
+typedef struct {
+    char *directory;
+    const char *notice;
+    FilePathList files;
+    unsigned int count, selected, first;
+} Module_Picker;
+
+static void ui_text(Font font, const char *text, int x, int y, int size, Color color) {
+    DrawTextEx(font, text, (Vector2){x, y}, size, 0, color);
+}
+
+static bool ui_hover(Rectangle rect) {
+    return CheckCollisionPointRec(GetMousePosition(), rect);
+}
+
+static bool ui_button(Font font, Rectangle rect, const char *label) {
+    bool hover = ui_hover(rect);
+    DrawRectangleRec(rect, hover ? (Color){59, 87, 116, 255} : (Color){42, 63, 85, 255});
+    int width = (int)MeasureTextEx(font, label, STATUS_TEXT_SIZE, 0).x;
+    ui_text(font, label, (int)(rect.x + (rect.width - width) / 2),
+            (int)(rect.y + (rect.height - STATUS_TEXT_SIZE) / 2), STATUS_TEXT_SIZE, WHITE);
+    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+static void picker_close(Module_Picker *picker) {
+    if (picker->directory == NULL) return;
+    UnloadDirectoryFiles(picker->files);
+    free(picker->directory);
+    *picker = (Module_Picker){0};
+    SetExitKey(KEY_ESCAPE);
+}
+
+static int compare_paths(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static void picker_open(Module_Picker *picker, const char *directory) {
+    char *path = copy_string(directory);
+    picker_close(picker);
+    picker->directory = path;
+    picker->files = LoadDirectoryFiles(path);
+    for (unsigned int i = 0; i < picker->files.count; ++i) {
+        char **paths = picker->files.paths;
+        if (DirectoryExists(paths[i]) || IsFileExtension(paths[i], SOURCE_EXTENSION)) {
+            char *entry = paths[i];
+            paths[i] = paths[picker->count];
+            paths[picker->count++] = entry;
+        }
+    }
+    if (picker->count > 1) {
+        qsort(picker->files.paths, picker->count, sizeof *picker->files.paths, compare_paths);
+    }
+    SetExitKey(KEY_NULL);
+}
+
+static void picker_choose(Module_Picker *picker, Registry *registry, const char *path) {
+    if (DirectoryExists(path)) {
+        picker_open(picker, path);
+        return;
+    }
+    const char *cwd = GetWorkingDirectory();
+    size_t length = strlen(cwd);
+    const char *source = strncmp(path, cwd, length) == 0 && path[length] == '/'
+                         ? path + length + 1 : path;
+    if (source[0] == '-' || source[0] == '@') source = path;
+    if (find_target(registry, source) != NULL) {
+        picker->notice = PICKER_DUPLICATE;
+        return;
+    }
+    const char *files[] = {source, MODULE_ABI_HEADER};
+    const Target_Spec spec = {
+        .files = files,
+        .file_count = sizeof files / sizeof files[0],
+        .compiler = DEFAULT_COMPILER,
+        .args = default_args,
+        .arg_count = sizeof default_args / sizeof default_args[0],
+    };
+    if (register_target(registry, &spec, false) == AIDS_OK) picker_close(picker);
+}
+
+static void draw_picker(Font font, Module_Picker *picker, Registry *registry) {
+    int width = GetScreenWidth() - 2 * UI_MARGIN;
+    int rows = (GetScreenHeight() - CLANKER_STATUS_HEIGHT - PICKER_TOP) / UI_ROW_HEIGHT;
+    ui_text(font, "Add a C module", UI_MARGIN, UI_MARGIN, 24, DARKGRAY);
+    if (ui_button(font, (Rectangle){GetScreenWidth() - UI_MARGIN - 88, UI_MARGIN, 88, 30},
+                  "Cancel") || IsKeyPressed(KEY_ESCAPE)) {
+        picker_close(picker);
+        return;
+    }
+    if (ui_button(font, (Rectangle){UI_MARGIN, 56, 76, 30}, "Up") ||
+        IsKeyPressed(KEY_BACKSPACE)) {
+        const char *parent = GetPrevDirectoryPath(picker->directory);
+        if (DirectoryExists(parent)) picker_open(picker, parent);
+        return;
+    }
+    BeginScissorMode(UI_MARGIN + 88, 56, width - 88, 30);
+    ui_text(font, picker->notice != NULL ? picker->notice : picker->directory,
+            UI_MARGIN + 88, 63, STATUS_TEXT_SIZE, picker->notice != NULL ? MAROON : DARKGRAY);
+    EndScissorMode();
+    if (picker->count == 0) {
+        ui_text(font, "No C sources or folders here.", UI_MARGIN, PICKER_TOP,
+                STATUS_TEXT_SIZE, DARKGRAY);
+        return;
+    }
+    if (IsKeyPressed(KEY_ENTER)) {
+        picker_choose(picker, registry, picker->files.paths[picker->selected]);
+        return;
+    }
+    if (IsKeyPressed(KEY_UP) && picker->selected > 0) --picker->selected;
+    if (IsKeyPressed(KEY_DOWN) && picker->selected + 1 < picker->count) ++picker->selected;
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_DOWN)) {
+        if (picker->selected < picker->first) picker->first = picker->selected;
+        if (picker->selected >= picker->first + (unsigned int)rows) {
+            picker->first = picker->selected - (unsigned int)rows + 1;
+        }
+    }
+    int first = (int)picker->first - (int)GetMouseWheelMove();
+    int max_first = picker->count > (unsigned int)rows ? (int)picker->count - rows : 0;
+    picker->first = first < 0 ? 0u : (unsigned int)(first > max_first ? max_first : first);
+    for (int row = 0; row < rows && picker->first + (unsigned int)row < picker->count; ++row) {
+        unsigned int i = picker->first + (unsigned int)row;
+        const char *path = picker->files.paths[i];
+        Rectangle box = {UI_MARGIN, PICKER_TOP + row * UI_ROW_HEIGHT, width, UI_ROW_HEIGHT};
+        bool hover = ui_hover(box);
+        if (hover || i == picker->selected) DrawRectangleRec(box, (Color){219, 231, 242, 255});
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            picker_choose(picker, registry, path);
+            return;
+        }
+        BeginScissorMode((int)box.x, (int)box.y, width, UI_ROW_HEIGHT);
+        ui_text(font, TextFormat("%s%s", GetFileName(path),
+                                DirectoryExists(path) ? DIRECTORY_SUFFIX : ""),
+                UI_MARGIN + 8, (int)box.y + 6, STATUS_TEXT_SIZE, DARKGRAY);
+        EndScissorMode();
+    }
+}
+
+static void draw_module_status(Font font, const Registry *registry, unsigned long active,
+                               unsigned long total, Rectangle status) {
+    if (!ui_hover(status)) return;
+    int rows = (int)(status.y - UI_MARGIN) / UI_ROW_HEIGHT - 1;
+    if (total < (unsigned long)rows) rows = (int)total;
+    int top = (int)status.y - (rows + 1) * UI_ROW_HEIGHT;
+    int width = GetScreenWidth() - 2 * UI_MARGIN;
+    DrawRectangle(UI_MARGIN, top, width, (rows + 1) * UI_ROW_HEIGHT, (Color){38, 48, 61, 255});
+    ui_text(font, total == 0 ? "No modules registered" :
+            TextFormat("%lu active / %lu registered", active, total),
+            UI_MARGIN + 10, top + 6, STATUS_TEXT_SIZE, WHITE);
+    BeginScissorMode(UI_MARGIN + 10, top + UI_ROW_HEIGHT, width - 20, rows * UI_ROW_HEIGHT);
+    const Target *targets = (const Target *)registry->targets.items;
+    int row = 0;
+    for (unsigned long i = 0; i < registry->targets.count && row < rows; ++i) {
+        if (targets[i].removed) continue;
+        ++row;
+        bool last = row == rows && total > (unsigned long)rows;
+        ui_text(font, last ? TextFormat("... %lu more (see terminal status)", total - row + 1) :
+                TextFormat("%s - %s%s", targets[i].source, targets[i].status,
+                           targets[i].module != NULL && strcmp(targets[i].status, STATUS_ACTIVE) != 0
+                           ? " (still running)" : ""),
+                UI_MARGIN + 10, top + row * UI_ROW_HEIGHT + 6, STATUS_TEXT_SIZE, WHITE);
+    }
+    EndScissorMode();
+}
+
 int main(void) {
     Registry registry = {.directory = SESSION_TEMPLATE};
     Command_Input input = {0};
+    Module_Picker picker = {0};
+    Font font;
     if (mkdtemp(registry.directory) == NULL) {
         aids_log(AIDS_ERROR, "Could not create session directory: %s", strerror(errno));
         return EXIT_FAILURE;
@@ -495,6 +671,12 @@ int main(void) {
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Clanker");
     SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);
+    if (!clanker_load_ui_font(&font)) {
+        aids_string_builder_free(&input.line);
+        close_registry(&registry);
+        CloseWindow();
+        return EXIT_FAILURE;
+    }
     aids_log(AIDS_INFO, "Ready: type register source [watch ...] [-- compiler args ...]");
     while (!WindowShouldClose()) {
         poll_commands(&registry, &input);
@@ -504,21 +686,51 @@ int main(void) {
         float delta_seconds = GetFrameTime();
         unsigned long active = 0, registered = 0;
         const Target *targets = (const Target *)registry.targets.items;
+        int width = GetScreenWidth(), bar_y = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
+        Rectangle plus = {width - CLANKER_STATUS_HEIGHT - 4, bar_y + 2,
+                          CLANKER_STATUS_HEIGHT, CLANKER_STATUS_HEIGHT - 4};
+        bool plus_clicked = ui_hover(plus) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        if (plus_clicked) {
+            if (picker.directory == NULL) picker_open(&picker, GetWorkingDirectory());
+            else picker_close(&picker);
+        }
         for (unsigned long i = 0; i < registry.targets.count; ++i) {
             registered += !targets[i].removed;
             const struct ClankerModule *module = targets[i].module;
             if (module != NULL) {
-                module->update(delta_seconds);
+                if (picker.directory == NULL && !plus_clicked) module->update(delta_seconds);
                 ++active;
             }
         }
-        DrawText(registered == 0 ? "Register a module from the terminal" :
-                 TextFormat("Modules active: %lu / %lu", active, registered),
-                 24, GetScreenHeight() - WINDOW_STATUS_BOTTOM, 18, DARKGRAY);
+        if (picker.directory != NULL) {
+            if (!plus_clicked) draw_picker(font, &picker, &registry);
+        } else if (registered == 0) {
+            const char *label = "No modules loaded";
+            int title_size = 30;
+            int title_width = (int)MeasureTextEx(font, label, title_size, 0).x;
+            int center = bar_y / 2;
+            ui_text(font, label, (width - title_width) / 2, center - 48, title_size, DARKGRAY);
+            Rectangle add = {(width - EMPTY_BUTTON_WIDTH) / 2, center,
+                             EMPTY_BUTTON_WIDTH, EMPTY_BUTTON_HEIGHT};
+            if (ui_button(font, add, "+ Add module")) picker_open(&picker, GetWorkingDirectory());
+        }
+        DrawRectangle(0, bar_y, width, CLANKER_STATUS_HEIGHT, (Color){28, 37, 49, 255});
+        const char *label = TextFormat("Modules active: %lu", active);
+        int label_width = (int)MeasureTextEx(font, label, STATUS_TEXT_SIZE, 0).x;
+        DrawCircle(UI_MARGIN, bar_y + CLANKER_STATUS_HEIGHT / 2, 4,
+                   active > 0 ? (Color){93, 220, 147, 255} : (Color){145, 159, 174, 255});
+        ui_text(font, label, UI_MARGIN + 12, bar_y + 6, STATUS_TEXT_SIZE, WHITE);
+        ui_button(font, plus, "+");
+        if (picker.directory == NULL) {
+            Rectangle status = {0, bar_y, label_width + UI_MARGIN * 2, CLANKER_STATUS_HEIGHT};
+            draw_module_status(font, &registry, active, registered, status);
+        }
         EndDrawing();
     }
+    picker_close(&picker);
     aids_string_builder_free(&input.line);
     close_registry(&registry);
+    UnloadFont(font);
     CloseWindow();
     return EXIT_SUCCESS;
 }

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "../../module.h"
+#include "../../ui.h"
 #include "agent_ipc.h"
 #include "../../vendor/aids.h"
 
@@ -21,7 +22,7 @@
 
 #define CHAT_MARGIN 16
 #define TRANSCRIPT_TOP 72
-#define FOOTER_SPACE 34
+#define FOOTER_GAP 6
 #define FIELD_HEIGHT 30
 #define STATUS_GAP 6
 #define BUTTON_GAP 8
@@ -31,8 +32,6 @@
 #define BASE_WINDOW_WIDTH 960.0f
 #define MIN_UI_SCALE 0.8f
 #define MAX_UI_SCALE 1.4f
-#define FONT_ATLAS_SIZE 36
-#define FONT_PATH "modules/agent/assets/Iosevka-Chat.ttf"
 #define REFRESH_SECONDS 0.25
 #define RETRY_SECONDS 1.0
 #define REQUEST_SECONDS 3.0
@@ -50,6 +49,7 @@ static Agent_Reply view;
 static bool connected;
 static const char *transport_notice;
 static const char *notice;
+static const char text_limit_notice[] = "Text field is full.";
 static char action_status[AGENT_STATUS_CAP];
 static char transport_detail[AGENT_STATUS_CAP];
 static double next_refresh, next_spawn;
@@ -71,7 +71,7 @@ static char draft[AGENT_PROMPT_CAP];
 static char model[AGENT_MODEL_CAP];
 typedef struct {
     size_t caret, anchor;
-    int top, left;
+    int top, left, columns;
     bool focused, dragging, row_end;
     float highlight;
     double blink_start;
@@ -92,19 +92,7 @@ static bool over_field;
 static bool load_chat_font(void) {
     if (tried_font) return font_ready;
     tried_font = true;
-    // These are the Unicode ranges included in the vendored Iosevka face.
-    static const int ranges[][2] = {{0x20, 0x24f}, {0x2000, 0x206f},
-                                    {0x2190, 0x21ff}, {0x2500, 0x259f}};
-    int codepoints[(0x24f - 0x20 + 1) + (0x206f - 0x2000 + 1) +
-                   (0x21ff - 0x2190 + 1) + (0x259f - 0x2500 + 1)];
-    int count = 0;
-    for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; ++i) {
-        for (int cp = ranges[i][0]; cp <= ranges[i][1]; ++cp) codepoints[count++] = cp;
-    }
-    chat_font = LoadFontEx(FONT_PATH, FONT_ATLAS_SIZE, codepoints, count);
-    font_ready = IsFontValid(chat_font) && chat_font.texture.id != GetFontDefault().texture.id;
-    if (font_ready) SetTextureFilter(chat_font.texture, TEXTURE_FILTER_BILINEAR);
-    else TraceLog(LOG_ERROR, "Could not load the chat font: %s", FONT_PATH);
+    font_ready = clanker_load_ui_font(&chat_font);
     return font_ready;
 }
 
@@ -334,43 +322,340 @@ static bool queue_action(enum Agent_Command command, uint32_t id) {
     return true;
 }
 
-static bool button(Rectangle rect, const char *text, bool enabled) {
-    DrawRectangleRec(rect, enabled ? MAROON : LIGHTGRAY);
+enum Button_Id { PREV, NEXT, NEW, CANCEL, PROVIDER_BUTTON, THINKING_BUTTON, CREATE, SEND,
+                 BUTTON_COUNT };
+
+static float approach(float value, float target) {
+    float distance = target - value;
+    if (distance > animation_step) return value + animation_step;
+    if (distance < -animation_step) return value - animation_step;
+    return target;
+}
+
+static bool button(enum Button_Id id, Rectangle rect, const char *text, bool enabled,
+                   bool shortcut) {
+    static float hover[BUTTON_COUNT], press[BUTTON_COUNT];
+    bool inside = enabled && CheckCollisionPointRec(GetMousePosition(), rect);
+    bool clicked = enabled && (shortcut || (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)));
+    hover[id] = approach(hover[id], inside);
+    press[id] = clicked ? 1.0f : approach(press[id], inside && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
+    Color fill = ColorLerp(MAROON, (Color){222, 72, 96, 255}, hover[id]);
+    fill = ColorLerp(fill, (Color){116, 22, 49, 255}, press[id]);
+    rect.y += ui(2) * press[id];
+    DrawRectangleRec(rect, enabled ? fill : LIGHTGRAY);
     int width = (int)MeasureTextEx(chat_font, text, text_size, 0).x;
     draw_text(text, (int)rect.x + ((int)rect.width - width) / 2,
               (int)rect.y + ((int)rect.height - text_size) / 2, enabled ? WHITE : GRAY);
-    return enabled && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-           CheckCollisionPointRec(GetMousePosition(), rect);
+    return clicked;
 }
 
-static void edit_text(char *text, size_t capacity, bool enabled) {
-    size_t length = strlen(text);
-    for (int cp = GetCharPressed(); cp != 0; cp = GetCharPressed()) {
-        if (!enabled || cp < 32 || cp == 127) continue;
+static int clamp(int value, int low, int high) {
+    return value < low ? low : value > high ? high : value;
+}
+
+static size_t next_char(const char *text, size_t pos) {
+    if (!text[pos]) return pos;
+    int bytes;
+    GetCodepointNext(text + pos, &bytes);
+    return pos + (size_t)bytes;
+}
+
+static size_t prev_char(const char *text, size_t pos) {
+    if (pos > 0) {
+        do { --pos; } while (pos > 0 && ((unsigned char)text[pos] & 0xc0) == 0x80);
+    }
+    return pos;
+}
+
+enum Word_Class { SPACE, WORD, PUNCTUATION };
+
+static enum Word_Class word_class(const char *text, size_t pos) {
+    int bytes;
+    int cp = GetCodepointNext(text + pos, &bytes);
+    if (cp == ' ' || cp == '\n' || cp == '\t' || cp == 0xa0 ||
+        (cp >= 0x2000 && cp <= 0x200a)) return SPACE;
+    if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+        (cp >= '0' && cp <= '9') || cp == '_' || cp >= 0x80) return WORD;
+    return PUNCTUATION;
+}
+
+static size_t word_left(const char *text, size_t pos) {
+    while (pos && word_class(text, prev_char(text, pos)) == SPACE) pos = prev_char(text, pos);
+    if (pos) {
+        enum Word_Class kind = word_class(text, prev_char(text, pos));
+        do { pos = prev_char(text, pos); }
+        while (pos && word_class(text, prev_char(text, pos)) == kind);
+    }
+    return pos;
+}
+
+static size_t word_right(const char *text, size_t pos) {
+    if (text[pos]) {
+        enum Word_Class kind = word_class(text, pos);
+        while (text[pos] && word_class(text, pos) == kind) pos = next_char(text, pos);
+        while (text[pos] && word_class(text, pos) == SPACE) pos = next_char(text, pos);
+    }
+    return pos;
+}
+
+static size_t selection_start(const Editor *e) { return e->caret < e->anchor ? e->caret : e->anchor; }
+static size_t selection_end(const Editor *e) { return e->caret > e->anchor ? e->caret : e->anchor; }
+
+static bool replace_selection(Editor *e, char *text, size_t capacity, Aids_String_Slice insert) {
+    size_t start = selection_start(e), end = selection_end(e), length = strlen(text);
+    if (insert.len >= capacity - (length - (end - start))) {
+        notice = text_limit_notice;
+        return false;
+    }
+    if (notice == text_limit_notice) notice = NULL;
+    memmove(text + start + insert.len, text + end, length - end + 1);
+    if (insert.len) memcpy(text + start, insert.str, insert.len);
+    e->caret = e->anchor = start + insert.len;
+    e->row_end = false;
+    return true;
+}
+
+static void paste(Editor *e, char *text, size_t capacity, bool multiline) {
+    const char *clipboard = GetClipboardText();
+    if (!clipboard) return;
+    // Normalize line endings and keep only complete UTF-8 codepoints.
+    unsigned char buffer[AGENT_PROMPT_CAP];
+    size_t available = capacity - 1 - strlen(text) + selection_end(e) - selection_start(e);
+    size_t length = 0;
+    for (const char *p = clipboard; *p;) {
         int bytes;
-        const char *utf8 = CodepointToUTF8(cp, &bytes);
-        if ((size_t)bytes < capacity - length) {
-            memcpy(text + length, utf8, (size_t)bytes);
+        int cp = GetCodepointNext(p, &bytes);
+        if (cp == '\r' || cp == '\n' || cp == '\t') {
+            if (length == available) {
+                notice = text_limit_notice;
+                return;
+            }
+            buffer[length++] = multiline && cp != '\t' ? '\n' : ' ';
+            if (cp == '\r' && p[1] == '\n') ++p;
+        } else if (cp >= 32 && cp != 127 && (cp != '?' || *p == '?')) {
+            if ((size_t)bytes > available - length) {
+                notice = text_limit_notice;
+                return;
+            }
+            memcpy(buffer + length, p, (size_t)bytes);
             length += (size_t)bytes;
-            text[length] = '\0';
+        }
+        p += bytes;
+    }
+    if (length) replace_selection(e, text, capacity, (Aids_String_Slice){buffer, length});
+}
+
+typedef struct { size_t start, end; } Text_Row;
+typedef struct {
+    Text_Row rows[AGENT_PROMPT_CAP];
+    int count, columns, visible;
+    Rectangle rect;
+} Text_Layout;
+
+static void layout_field(Text_Layout *l, const char *text, int y, int width, bool multiline) {
+    l->columns = clamp((width - 2 * ui(FIELD_PADDING) - ui(2)) / cell_width, 1, AGENT_PROMPT_CAP);
+    size_t start = 0, end = 0;
+    l->count = 0;
+    for (int col = 0;;) {
+        if (!text[end] || text[end] == '\n' || (multiline && col == l->columns)) {
+            l->rows[l->count++] = (Text_Row){start, end};
+            if (!text[end]) break;
+            if (text[end] == '\n') ++end;
+            start = end;
+            col = 0;
+        } else {
+            end = next_char(text, end);
+            ++col;
         }
     }
-    if (enabled && length > 0 && (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE))) {
-        do {
-            --length;
-        } while (length > 0 && ((unsigned char)text[length] & 0xC0) == 0x80);
-        text[length] = '\0';
-    }
+    l->visible = clamp(l->count, 1, multiline ? PROMPT_MAX_ROWS : 1);
+    int height = ui(FIELD_HEIGHT) + (l->visible - 1) * line_height;
+    l->rect = (Rectangle){chat_margin, multiline ? y - height : y, width, height};
 }
 
-static void text_field(int y, int width, const char *text, const char *placeholder) {
-    int height = ui(FIELD_HEIGHT), padding = ui(6);
-    DrawRectangle(chat_margin, y, width, height, LIGHTGRAY);
-    BeginScissorMode(chat_margin + padding, y, width - 2 * padding, height);
-    int excess = (int)MeasureTextEx(chat_font, text, text_size, 0).x - (width - 2 * padding);
-    draw_text(*text ? text : placeholder, chat_margin + padding - (excess > 0 ? excess : 0),
-              y + (height - text_size) / 2, *text ? BLACK : DARKGRAY);
+static int caret_row(const Text_Layout *l, const Editor *e) {
+    // A soft wrap shares one byte offset between the end of one row and the next start.
+    int row = 0;
+    while (row + 1 < l->count && l->rows[row + 1].start <= e->caret) {
+        if (e->row_end && l->rows[row].end == e->caret) break;
+        ++row;
+    }
+    return row;
+}
+
+static int column_at(const char *text, size_t start, size_t end) {
+    int col = 0;
+    for (; start < end; start = next_char(text, start)) ++col;
+    return col;
+}
+
+static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
+    e->caret = row.start;
+    for (int i = 0; i < col && e->caret < row.end; ++i) e->caret = next_char(text, e->caret);
+    e->row_end = e->caret == row.end;
+}
+
+static bool shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
+static bool key_step(int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); }
+
+static bool edit_keys(Editor *e, char *text, size_t capacity, const Text_Layout *l, bool multiline) {
+    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    bool shift = shift_down(), changed = true;
+    size_t start = selection_start(e), end = selection_end(e);
+    int row = caret_row(l, e);
+    if (ctrl && IsKeyPressed(KEY_A)) {
+        e->anchor = 0;
+        e->caret = strlen(text);
+        e->row_end = false;
+    } else if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X))) {
+        if (start != end) {
+            char selection[AGENT_PROMPT_CAP];
+            memcpy(selection, text + start, end - start);
+            selection[end - start] = '\0';
+            SetClipboardText(selection);
+            if (IsKeyPressed(KEY_X)) replace_selection(e, text, capacity, (Aids_String_Slice){0});
+            else changed = false;
+        }
+    } else if (ctrl && IsKeyPressed(KEY_V)) {
+        paste(e, text, capacity, multiline);
+    } else if (key_step(KEY_LEFT) || key_step(KEY_RIGHT)) {
+        bool left = key_step(KEY_LEFT);
+        if (!shift && start != end) e->caret = left ? start : end;
+        else if (left) e->caret = ctrl ? word_left(text, e->caret) : prev_char(text, e->caret);
+        else e->caret = ctrl ? word_right(text, e->caret) : next_char(text, e->caret);
+        e->row_end = false;
+        if (!shift) e->anchor = e->caret;
+    } else if (key_step(KEY_HOME) || key_step(KEY_END) ||
+               (multiline && (key_step(KEY_UP) || key_step(KEY_DOWN)))) {
+        if (key_step(KEY_HOME)) {
+            e->caret = ctrl ? 0 : l->rows[row].start;
+            e->row_end = false;
+        } else if (key_step(KEY_END)) {
+            e->caret = ctrl ? strlen(text) : l->rows[row].end;
+            e->row_end = true;
+        } else {
+            int col = column_at(text, l->rows[row].start, e->caret);
+            int target = clamp(row + (key_step(KEY_UP) ? -1 : 1), 0, l->count - 1);
+            if (target != row) point_caret(e, text, l->rows[target], col);
+        }
+        if (!shift) e->anchor = e->caret;
+    } else if (key_step(KEY_BACKSPACE) || key_step(KEY_DELETE)) {
+        if (start == end) {
+            if (key_step(KEY_BACKSPACE)) e->anchor = ctrl ? word_left(text, start) : prev_char(text, start);
+            else e->anchor = ctrl ? word_right(text, end) : next_char(text, end);
+        }
+        replace_selection(e, text, capacity, (Aids_String_Slice){0});
+    } else if (multiline && shift && key_step(KEY_ENTER)) {
+        unsigned char newline = '\n';
+        replace_selection(e, text, capacity, (Aids_String_Slice){&newline, 1});
+    } else {
+        changed = false;
+    }
+    for (int cp = GetCharPressed(); cp; cp = GetCharPressed()) {
+        if (ctrl || cp < 32 || cp == 127) continue;
+        int bytes;
+        const char *utf8 = CodepointToUTF8(cp, &bytes);
+        changed |= replace_selection(e, text, capacity, (Aids_String_Slice){
+            (unsigned char *)utf8, (size_t)bytes});
+    }
+    return changed;
+}
+
+static bool update_field(Editor *e, char *text, size_t capacity, Text_Layout *l,
+                         int y, int width, bool enabled, bool multiline) {
+    layout_field(l, text, y, width, multiline);
+    Vector2 mouse = GetMousePosition();
+    bool hover = enabled && CheckCollisionPointRec(mouse, l->rect);
+    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (pressed) e->focused = e->dragging = hover;
+    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
+    int old_caret_row = caret_row(l, e);
+    int max_top = l->count - l->visible;
+    float wheel = hover && multiline ? GetMouseWheelMove() : 0;
+    if (wheel) e->top += wheel > 0 ? -1 : 1;
+    if (e->dragging && !pressed) {
+        if (mouse.y < l->rect.y) --e->top;
+        if (mouse.y >= l->rect.y + l->rect.height) ++e->top;
+    }
+    e->top = clamp(e->top, 0, max_top);
+    bool reveal = e->columns != l->columns;
+    e->columns = l->columns;
+    if (e->dragging) {
+        e->blink_start = GetTime();
+        float x = mouse.x - l->rect.x - ui(FIELD_PADDING);
+        float y_in = mouse.y - l->rect.y - (ui(FIELD_HEIGHT) - line_height) / 2;
+        int row = e->top + clamp((int)(y_in / line_height), 0, l->visible - 1);
+        if (!multiline && !pressed) {
+            if (x < 0 && e->left > 0) --e->left;
+            if (x >= l->columns * cell_width) ++e->left;
+        }
+        int col = e->left + clamp((int)(x / cell_width + 0.5f), 0, l->columns);
+        size_t before = e->caret;
+        point_caret(e, text, l->rows[row], col);
+        if (pressed && !shift_down()) e->anchor = e->caret;
+        reveal |= pressed || before != e->caret;
+    }
+    if (enabled && e->focused) {
+        if (edit_keys(e, text, capacity, l, multiline)) {
+            layout_field(l, text, y, width, multiline);
+            reveal = true;
+        }
+    } else {
+        while (GetCharPressed()) {}
+    }
+    int row = caret_row(l, e), col = column_at(text, l->rows[row].start, e->caret);
+    if (reveal || row != old_caret_row) {
+        if (row < e->top) e->top = row;
+        if (row >= e->top + l->visible) e->top = row - l->visible + 1;
+        e->blink_start = GetTime();
+    }
+    e->top = clamp(e->top, 0, l->count - l->visible);
+    e->left = multiline ? 0 : clamp(e->left, clamp(col - l->columns, 0, col), col);
+    e->highlight = approach(e->highlight, enabled && e->focused ? 1.0f : hover ? 0.45f : 0.0f);
+    over_field = enabled && CheckCollisionPointRec(mouse, l->rect);
+    return hover && wheel != 0;
+}
+
+static void text_field(const Editor *e, const Text_Layout *l, const char *text,
+                       const char *placeholder, bool enabled) {
+    Rectangle r = l->rect;
+    DrawRectangleRec(r, ColorLerp(LIGHTGRAY, (Color){250, 245, 248, 255}, e->highlight));
+    DrawRectangleLinesEx(r, 1 + e->highlight, ColorLerp(GRAY, MAROON, e->highlight));
+    int x = (int)r.x + ui(FIELD_PADDING), y = (int)r.y + (ui(FIELD_HEIGHT) - text_size) / 2;
+    BeginScissorMode(x, (int)r.y, (int)r.width - 2 * ui(FIELD_PADDING), (int)r.height);
+    if (!*text) draw_text(placeholder, x, y, DARKGRAY);
+    size_t start = selection_start(e), end = selection_end(e);
+    Color selection = ColorLerp(GRAY, (Color){215, 159, 181, 255}, e->highlight);
+    int cursor_row = caret_row(l, e);
+    double elapsed = GetTime() - e->blink_start;
+    bool show_caret = enabled && e->focused &&
+        elapsed - (long)(elapsed / CARET_PERIOD) * CARET_PERIOD < CARET_PERIOD / 2;
+    for (int row = e->top; row < e->top + l->visible; ++row, y += line_height) {
+        Text_Row line = l->rows[row];
+        int px = x - e->left * cell_width;
+        for (size_t pos = line.start; pos < line.end; px += cell_width) {
+            int bytes;
+            int cp = GetCodepointNext(text + pos, &bytes);
+            if (pos >= start && pos < end) DrawRectangle(px, y - 1, cell_width, line_height, selection);
+            DrawTextCodepoint(chat_font, cp, (Vector2){px, y}, text_size, BLACK);
+            pos += (size_t)bytes;
+        }
+        if (text[line.end] == '\n' && line.end >= start && line.end < end) {
+            DrawRectangle(px, y - 1, cell_width, line_height, selection);
+        }
+        if (show_caret && row == cursor_row) {
+            int col = column_at(text, line.start, e->caret) - e->left;
+            DrawRectangle(x + col * cell_width, y - 1, ui(2), text_size + 2, MAROON);
+        }
+    }
     EndScissorMode();
+    if (l->count > l->visible) {
+        float track = r.height - 4;
+        float thumb = track * l->visible / l->count;
+        if (thumb < ui(8)) thumb = ui(8);
+        float offset = (track - thumb) * e->top / (l->count - l->visible);
+        DrawRectangleRec((Rectangle){r.x + r.width - ui(4), r.y + 2 + offset, ui(2), thumb}, MAROON);
+    }
 }
 
 static const char *next_row(const char *text, int y, bool draw) {
@@ -386,13 +671,14 @@ static const char *next_row(const char *text, int y, bool draw) {
     return *text == '\n' ? text + 1 : text;
 }
 
-static void draw_transcript(void) {
+static void draw_transcript(bool scroll_transcript) {
+    if (transcript_rows <= 0) return;
     if (!view.transcript[0]) {
         draw_text(view.id ? "No transcript yet." : "Choose New to create an agent.",
                   chat_margin, transcript_top, DARKGRAY);
         return;
     }
-    scroll += (int)GetMouseWheelMove();
+    if (scroll_transcript) scroll += (int)GetMouseWheelMove();
     int rows = 0;
     for (const char *p = view.transcript; *p; p = next_row(p, 0, false)) ++rows;
     int max_scroll = rows > transcript_rows ? rows - transcript_rows : 0;
@@ -420,33 +706,39 @@ static void draw_create(void) {
     bool editable = !action_pending();
     Rectangle cancel_box = control(0, 10, 112);
     cancel_box.x = GetScreenWidth() - chat_margin - cancel_box.width;
-    bool cancel = button(cancel_box, "Cancel F2", editable);
-    if (editable && (cancel || IsKeyPressed(KEY_F2))) {
+    if (button(CANCEL, cancel_box, "Cancel F2", editable, IsKeyPressed(KEY_F2))) {
         creating = false;
+        draft_edit.focused = true;
+        draft_edit.blink_start = GetTime();
         notice = NULL;
         return;
     }
     draw_text("New agent", chat_margin, ui(15), DARKGRAY);
-    bool change_provider = button(control(CHAT_MARGIN, 50, 206),
-                                  TextFormat("Provider: %s  F3", providers[provider].name), editable);
-    if (editable && (change_provider || IsKeyPressed(KEY_F3))) {
+    bool change_provider = button(PROVIDER_BUTTON, control(CHAT_MARGIN, 50, 206),
+        TextFormat("Provider: %s  F3", providers[provider].name), editable, IsKeyPressed(KEY_F3));
+    if (change_provider) {
         provider = (provider + 1) % (sizeof providers / sizeof providers[0]);
         thinking = 0;
         model[0] = '\0';
+        model_edit = (Editor){.focused = true, .blink_start = GetTime()};
         notice = NULL;
     }
-    bool change_thinking = button(control(230, 50, 206),
-                                  TextFormat("Thinking: %s  F4", providers[provider].levels[thinking]),
-                                  editable);
-    if (editable && (change_thinking || IsKeyPressed(KEY_F4))) {
+    bool change_thinking = button(THINKING_BUTTON, control(230, 50, 206),
+        TextFormat("Thinking: %s  F4", providers[provider].levels[thinking]), editable, IsKeyPressed(KEY_F4));
+    if (change_thinking) {
         thinking = (thinking + 1) % providers[provider].count;
         notice = NULL;
     }
-    edit_text(model, sizeof model, editable);
+    Text_Layout layout;
+    update_field(&model_edit, model, sizeof model, &layout, ui(122), chat_width, editable, false);
+    if (change_provider || change_thinking) {
+        model_edit.focused = true;
+        model_edit.blink_start = GetTime();
+    }
     draw_text("Model", chat_margin, ui(96), DARKGRAY);
-    text_field(ui(122), chat_width, model, providers[provider].model_hint);
-    bool create = button(control(CHAT_MARGIN, 164, 132), "Create Enter", editable && connected);
-    if (editable && connected && (create || IsKeyPressed(KEY_ENTER))) {
+    text_field(&model_edit, &layout, model, providers[provider].model_hint, editable);
+    if (button(CREATE, control(CHAT_MARGIN, 164, 132), "Create Enter", editable && connected,
+               IsKeyPressed(KEY_ENTER))) {
         bool slash_model = providers[provider].slash_model;
         const char *slash = strchr(model, AGENT_PI_MODEL_SEPARATOR);
         if (model[0] == '\0' || strpbrk(model, MODEL_FORBIDDEN_CHARS) != NULL ||
@@ -466,20 +758,21 @@ static void draw_chat(void) {
     bool editable = !action_pending();
     bool ready = editable && connected;
     bool cycle = ready && view.count > 1;
-    bool prev = button(control(CHAT_MARGIN, 10, 62), "Prev", cycle);
-    bool next = button(control(86, 10, 62), "Next", cycle);
-    bool add = button(control(156, 10, 94), "New F2", editable);
+    bool tab = IsKeyPressed(KEY_TAB), shift = shift_down();
+    bool prev = button(PREV, control(CHAT_MARGIN, 10, 62), "Prev", cycle, tab && shift);
+    bool next = button(NEXT, control(86, 10, 62), "Next", cycle, tab && !shift);
+    bool add = button(NEW, control(156, 10, 94), "New F2", editable, IsKeyPressed(KEY_F2));
     draw_text(TextFormat("Agent %u / %u", (unsigned)view.id, (unsigned)view.count),
               ui(268), ui(15), DARKGRAY);
-    if (editable && (add || IsKeyPressed(KEY_F2))) {
+    if (add) {
         creating = true;
         model[0] = '\0';
+        model_edit = (Editor){.focused = true, .blink_start = GetTime()};
         notice = NULL;
         return;
     }
-    if (cycle && (prev || next || IsKeyPressed(KEY_TAB))) {
-        bool backwards = prev || (!next && (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)));
-        uint32_t id = backwards ? (view.id > 1 ? view.id - 1 : view.count) :
+    if (prev || next) {
+        uint32_t id = prev ? (view.id > 1 ? view.id - 1 : view.count) :
                                   (view.id < view.count ? view.id + 1 : 1);
         queue_action(AGENT_GET, id);
     }
@@ -491,31 +784,39 @@ static void draw_chat(void) {
                   chat_margin, info_y, DARKGRAY);
     }
     EndScissorMode();
-    draw_transcript();
-    edit_text(draft, sizeof draft, view.id && !action_pending());
-    bool can_send = ready && view.id && view.running && !view.busy && draft[0] != '\0';
     int send_width = ui(SEND_WIDTH);
     int field_width = chat_width - send_width - ui(BUTTON_GAP);
-    Rectangle send_box = {GetScreenWidth() - chat_margin - send_width, prompt_y,
+    int prompt_bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT - FOOTER_GAP;
+    bool draft_enabled = view.id && !action_pending();
+    Text_Layout layout;
+    bool draft_wheel = update_field(&draft_edit, draft, sizeof draft, &layout, prompt_bottom,
+                                    field_width, draft_enabled, true);
+    status_y = (int)layout.rect.y - line_height - ui(STATUS_GAP);
+    transcript_rows = (status_y - transcript_top) / line_height;
+    draw_transcript(!draft_wheel);
+    bool can_send = ready && draft_enabled && view.running && !view.busy && draft[0] != '\0';
+    Rectangle send_box = {GetScreenWidth() - chat_margin - send_width, prompt_bottom - ui(FIELD_HEIGHT),
                           send_width, ui(FIELD_HEIGHT)};
-    bool send_prompt = button(send_box, "Send Enter", can_send);
-    if (can_send && (send_prompt || IsKeyPressed(KEY_ENTER)) && queue_action(AGENT_PROMPT, view.id)) {
+    if (button(SEND, send_box, "Send Enter", can_send, !shift && IsKeyPressed(KEY_ENTER)) &&
+        queue_action(AGENT_PROMPT, view.id)) {
         memcpy(queued.prompt, draft, strlen(draft) + 1);
     }
-    draw_status(status_y, "Tab: select agent   Wheel: scroll transcript");
-    text_field(prompt_y, field_width, draft, !view.id ? "Create an agent first" :
-               !view.running ? "Agent is not running" : "Type a prompt");
+    draw_status(status_y, "Shift+Enter: new line   Tab: select agent");
+    text_field(&draft_edit, &layout, draft, !view.id ? "Create an agent first" :
+               !view.running ? "Agent is not running" : "Type a prompt", draft_enabled);
 }
 
 static void update(float delta_seconds) {
-    (void)delta_seconds;
     if (!load_chat_font()) return;
+    animation_step = delta_seconds * CONTROL_FADE_RATE;
+    over_field = false;
     layout_chat();
     double now = GetTime();
     reap_service();
     pump_request(now);
     if (creating) draw_create();
     else draw_chat();
+    SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM : MOUSE_CURSOR_DEFAULT);
     if (ipc.fd < 0) {
         if (queued.command != 0) {
             open_request(&queued, now);
