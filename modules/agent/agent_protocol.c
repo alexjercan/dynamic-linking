@@ -47,6 +47,13 @@
 #define KEY_NAME "name"
 #define KEY_TOOL_CALL_ID "toolCallId"
 #define KEY_ARGS "args"
+#define KEY_DESCRIPTION "description"
+#define KEY_COMMAND "command"
+#define KEY_PATH "path"
+#define KEY_FILE_PATH "file_path"
+#define KEY_QUERY "query"
+#define KEY_PATTERN "pattern"
+#define KEY_URL "url"
 #define KEY_STATUS "status"
 #define TOOL_STATUS_COMPLETED "completed"
 #define TOOL_STATUS_FAILED "failed"
@@ -100,7 +107,6 @@
 #define PI_KEY_TOKENS "tokens"
 #define PI_REQUEST_ID_CAP 21
 #define PI_DELTA_TEXT "text_delta"
-#define PI_KEY_COMMAND "command"
 #define PI_KEY_SUCCESS "success"
 #define PI_KEY_DATA "data"
 #define PI_KEY_DISPOSITION "disposition"
@@ -278,10 +284,25 @@ static const char *tool_detail(Json *obj)
     return value ? value : obj ? json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PRETTY) : NULL;
 }
 
+static const char *tool_preview(Json *input)
+{
+    static const char *const keys[] = {
+        KEY_DESCRIPTION, KEY_COMMAND, KEY_FILE_PATH, KEY_PATH, KEY_QUERY, KEY_PATTERN, KEY_URL,
+    };
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
+        const char *value = field(input, keys[i]);
+        if (!value) continue;
+        value += strspn(value, " \t\r\n");
+        if (*value) return value;
+    }
+    return NULL;
+}
+
 static void tool(Agent_Protocol *p, const char *id, const char *name, Agent_Tool_State state,
                  Json *input, Json *output)
 {
-    if (present(id)) p->io.tool(p->io.context, id, name, state, tool_detail(input), tool_detail(output));
+    if (present(id)) p->io.tool(p->io.context, id, name, state, tool_preview(input),
+                               tool_detail(input), tool_detail(output));
 }
 
 static bool read_count(Json *obj, const char *key, uint64_t *value)
@@ -564,7 +585,7 @@ static void claude_line(Agent_Protocol *p, Json *frame)
 static void pi_line(Agent_Protocol *p, Json *frame)
 {
     const char *type = field(frame, KEY_TYPE);
-    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, PI_KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
+    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
         char id[PI_REQUEST_ID_CAP];
         pi_request_id(p, id);
         if (eq(field(frame, KEY_ID), id)) {
@@ -576,7 +597,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
     }
     if (p->phase != TURN) return;
     Json *message = get(frame, KEY_MESSAGE);
-    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, PI_KEY_COMMAND), PI_COMMAND_PROMPT)) {
+    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_PROMPT)) {
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
             fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
         else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED) &&

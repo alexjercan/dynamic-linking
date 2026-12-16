@@ -24,7 +24,7 @@ typedef struct {
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
     void (*tool)(void *, const char *id, const char *name, Agent_Tool_State state,
-                 const char *input, const char *output);
+                 const char *preview, const char *input, const char *output);
 } Agent_Protocol_IO;
 
 /* Zero-initialize before start. Treat fields as private. */

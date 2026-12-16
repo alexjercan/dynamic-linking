@@ -48,7 +48,7 @@ extern char **environ;
 typedef struct {
     uint64_t serial;
     Agent_Tool_State state;
-    char id[TOOL_ID_CAP], name[AGENT_TOOL_NAME_CAP];
+    char id[TOOL_ID_CAP], name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
     char input[TOOL_DETAIL_CAP], output[TOOL_DETAIL_CAP];
 } Tool_Call;
 
@@ -153,21 +153,35 @@ static void copy_detail(char dst[TOOL_DETAIL_CAP], const char *text) {
     memcpy(dst + len, TOOL_TRUNCATED, sizeof TOOL_TRUNCATED);
 }
 
+static void copy_preview(char dst[AGENT_TOOL_PREVIEW_CAP], const char *text) {
+    static const char ellipsis[] = "...";
+    size_t len = strcspn(text, "\r\n");
+    while (len && (text[len - 1] == ' ' || text[len - 1] == '\t')) --len;
+    bool clipped = len >= AGENT_TOOL_PREVIEW_CAP;
+    if (clipped) {
+        len = AGENT_TOOL_PREVIEW_CAP - sizeof ellipsis;
+        while (((unsigned char)text[len] & 0xc0) == 0x80) --len;
+    }
+    for (size_t i = 0; i < len; ++i) dst[i] = (unsigned char)text[i] < ' ' ? ' ' : text[i];
+    if (clipped) memcpy(dst + len, ellipsis, sizeof ellipsis);
+    else dst[len] = '\0';
+}
+
 static void append_tool(char *transcript, const Tool_Call *call, bool busy) {
     static const char *const states[] = {
-        [AGENT_TOOL_RUNNING] = "Running", [AGENT_TOOL_COMPLETE] = "Done",
-        [AGENT_TOOL_FAILED] = "Failed", [AGENT_TOOL_UNFINISHED] = "Unfinished",
+        [AGENT_TOOL_RUNNING] = " [Running]", [AGENT_TOOL_COMPLETE] = " [Done]",
+        [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = " [Unfinished]",
     };
     Agent_Tool_State state = !busy && call->state == AGENT_TOOL_RUNNING ? AGENT_TOOL_UNFINISHED : call->state;
-    char body[AGENT_TOOL_HEADING_CAP + 2 * TOOL_DETAIL_CAP + 64];
-    snprintf(body, sizeof body, "%" PRIu64 " %s [%s]\n%s%s%s%s%s", call->serial, call->name,
-             states[state], call->input[0] ? "Input:\n" : "", call->input,
+    char body[AGENT_TOOL_HEADING_CAP + AGENT_TOOL_PREVIEW_CAP + 2 * TOOL_DETAIL_CAP + 64];
+    snprintf(body, sizeof body, "%" PRIu64 " %s%s\n%s\n%s%s%s%s%s", call->serial, call->name,
+             states[state], call->preview, call->input[0] ? "Input:\n" : "", call->input,
              call->input[0] && call->output[0] ? "\n\n" : "", call->output[0] ? "Output:\n" : "", call->output);
     append_record(transcript, AGENT_TRANSCRIPT_TOOL, body);
 }
 
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
-                        const char *input, const char *output) {
+                        const char *preview, const char *input, const char *output) {
     Agent *a = context;
     if (!a->info.busy || strlen(id) >= TOOL_ID_CAP) return;
     size_t index = 0;
@@ -193,6 +207,7 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
         call->name[len] = '\0';
     }
     if (state != AGENT_TOOL_RUNNING) call->state = state;
+    if (preview) copy_preview(call->preview, preview);
     if (input) copy_detail(call->input, input);
     if (output) copy_detail(call->output, output);
 }

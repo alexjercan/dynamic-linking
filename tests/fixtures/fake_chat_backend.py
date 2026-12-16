@@ -73,8 +73,9 @@ for line in sys.stdin:
         assert request["type"] == "prompt"
         result = reply(request["message"])
         send(type="response", command="prompt", success=True)
-        send(type="tool_execution_start", toolCallId="pi-read", toolName="read", args={"path": "notes.txt"})
-        send(type="tool_execution_end", toolCallId="pi-read", toolName="read",
+        send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
+             args={"command": "head notes.txt\nprintf 'done\\n'"})
+        send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",
              result={"content": [{"type": "text", "text": "Pi tool output"}]}, isError=False)
         send(type="message_end", message={
             "role": "assistant", "content": [{"type": "text", "text": result}],

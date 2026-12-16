@@ -104,7 +104,7 @@ int main(void) {
     frame(KEY_HOME, false, false, false);
     assert(editor.left == 0 && editor.caret == 0);
     strcpy(view.transcript, AGENT_TRANSCRIPT_ASSISTANT "earlier reply" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
-           AGENT_TRANSCRIPT_TOOL "1 Read [Done]\nOutput:\nuseful text" AGENT_TRANSCRIPT_ASSISTANT "streaming");
+           AGENT_TRANSCRIPT_TOOL "1 Read [Failed]\nnotes.txt\nOutput:\nuseful text" AGENT_TRANSCRIPT_ASSISTANT "streaming");
     view.id = 1;
     view.agents[0].busy = 1;
     const char *cursor = view.transcript;
@@ -133,7 +133,8 @@ int main(void) {
     chat_width = 84;
     assert(layout_bubble(wide, 0, 0, 200, false) == one_row + line_height);
     message = next_message(&cursor);
-    assert(message.tool_serial == 1 && message.heading.len == strlen("Read [Done]"));
+    assert(message.tool_serial == 1 && message.tool_failed && message.heading.len == strlen("Read [Failed]"));
+    assert(message.preview.len == strlen("notes.txt") && memcmp(message.preview.str, "notes.txt", message.preview.len) == 0);
     assert(message.text.len == strlen("Output:\nuseful text"));
     int collapsed = layout_transcript_row(message, 0, 0, 200, false);
     tool_override = 1;

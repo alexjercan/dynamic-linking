@@ -138,6 +138,8 @@ static bool all_tools_open;
 static uint64_t tool_override;
 static const Color tool_fill = {0x1d, 0x2d, 0x23, 255};
 static const Color tool_accent = {0x9b, 0xd1, 0x9f, 255};
+static const Color failed_tool_fill = {0x38, 0x22, 0x24, 255};
+static const Color error_color = {0xf4, 0x38, 0x41, 255};
 static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
     SMALL_TEXT_SIZE, LABEL_SIZE, BASE_TEXT_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
@@ -832,9 +834,9 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
 }
 
 typedef struct {
-    Aids_String_Slice text, heading;
+    Aids_String_Slice text, heading, preview;
     uint64_t tool_serial;
-    bool user;
+    bool user, tool_failed;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -856,9 +858,17 @@ static Chat_Message next_message(const char **cursor) {
         const char *nl = memchr(heading, '\n', (size_t)(end - heading));
         if (!serial || *heading != ' ' || !nl) return result;
         ++heading;
+        const char *preview = nl + 1;
+        const char *details = memchr(preview, '\n', (size_t)(end - preview));
+        if (!details) return result;
+        size_t heading_len = (size_t)(nl - heading);
+        size_t failed_len = sizeof AGENT_TOOL_FAILED_LABEL - 1;
         result.tool_serial = serial;
-        result.heading = aids_string_slice_from_parts((const unsigned char *)heading, (size_t)(nl - heading));
-        start = nl + 1;
+        result.tool_failed = heading_len >= failed_len &&
+                             memcmp(nl - failed_len, AGENT_TOOL_FAILED_LABEL, failed_len) == 0;
+        result.heading = aids_string_slice_from_parts((const unsigned char *)heading, heading_len);
+        result.preview = aids_string_slice_from_parts((const unsigned char *)preview, (size_t)(details - preview));
+        start = details + 1;
     }
     result.text = aids_string_slice_from_parts((const unsigned char *)start, (size_t)(end - start));
     return result;
@@ -907,7 +917,8 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
         bool hover = !agent_editor.open && !under_toggle &&
                      handle_message_hover(message.text, box, top, bottom);
         over_message |= hover;
-        Color fill = message.tool_serial ? tool_fill : message.user ? clanker_gruber.user : clanker_gruber.surface;
+        Color fill = message.tool_serial ? (message.tool_failed ? failed_tool_fill : tool_fill) :
+                     message.user ? clanker_gruber.user : clanker_gruber.surface;
         DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
         if (message.user) DrawRectangle(x, y, ui(3), height, clanker_gruber.user_accent);
         y += padding;
@@ -950,13 +961,17 @@ static int layout_transcript_row(Chat_Message message, int y, int top, int botto
         if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
         }
-        DrawRectangleRec(box, hover ? clanker_gruber.hover : tool_fill);
-        DrawRectangle(chat_margin, y, ui(3), height, tool_accent);
+        Color fill = message.tool_failed ? failed_tool_fill : tool_fill;
+        Color accent = message.tool_failed ? error_color : tool_accent;
+        DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
+        DrawRectangle(chat_margin, y, ui(3), height, accent);
         const char *indicator = !message.text.len ? "" : expanded ? "- " : "+ ";
-        char heading[AGENT_TOOL_HEADING_CAP + 8];
-        snprintf(heading, sizeof heading, "%sTool: %.*s", indicator, (int)message.heading.len, message.heading.str);
+        char heading[AGENT_TOOL_HEADING_CAP + AGENT_TOOL_PREVIEW_CAP + 8];
+        snprintf(heading, sizeof heading, "%sTool: %.*s%s%.*s", indicator,
+                 (int)message.heading.len, message.heading.str, message.preview.len ? ": " : "",
+                 (int)message.preview.len, message.preview.str);
         fitted_label(heading, chat_margin + padding, y + height / 2, chat_width - 2 * padding,
-                     SMALL_TEXT_SIZE, tool_accent);
+                     SMALL_TEXT_SIZE, accent);
     }
     return height + gap + (expanded ? layout_bubble(message, y + height + gap, top, bottom, draw) : 0);
 }
@@ -1309,8 +1324,6 @@ static void draw_editor(int bottom, bool accept_input) {
 
 // State colors from the reference that are not in the shared palette.
 static const Color working_color = {0x73, 0xc9, 0x36, 255};
-static const Color error_color = {0xf4, 0x38, 0x41, 255};
-
 typedef struct { const char *label; Color color; } Activity;
 
 static Activity agent_activity(const Agent_Summary *agent) {

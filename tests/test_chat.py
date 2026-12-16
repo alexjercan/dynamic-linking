@@ -119,15 +119,16 @@ def test_chat(work, display):
                 assert context_of(created, id) == (0, 0)
                 until(lambda: request(path, GET, id).status == b"Ready", f"ready agent {id}")
                 prompt(path, id, b"First message", config["provider"] + b" turn 1: First message")
-            for id, title, output in (
-                (1, b"Read [Done]", b"Claude tool output"),
-                (2, b"read [Done]", b"Pi tool output"),
-                (3, b"Read files [Failed]", b"AGY tool output"),
-                (4, b"read [Done]", b"Pi tool output"),
+            for id, title, preview, output in (
+                (1, b"Read [Done]", b"notes.txt", b"Claude tool output"),
+                (2, b"bash [Done]", b"head notes.txt", b"Pi tool output"),
+                (3, b"Read files [Failed]", b"notes.txt", b"AGY tool output"),
+                (4, b"bash [Done]", b"head notes.txt", b"Pi tool output"),
             ):
                 transcript = request(path, GET, id).transcript
                 assert transcript.count(b"\x1eTool: ") == 1
-                assert title in transcript and b"notes.txt" in transcript and output in transcript
+                assert title + b"\n" + preview + b"\nInput:\n" in transcript
+                assert output in transcript
                 assert transcript.index(b"\x1eTool: ") < transcript.index(b"\x1eAgent: ")
             expect_context(path, 1, 160, 200000)
             expect_context(path, 2, 123, 300000)
@@ -138,7 +139,7 @@ def test_chat(work, display):
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
             wait_for(app, work / "build/chat-held", "ready")
-            until(lambda: b"Read [Running]" in request(path, GET, 1).transcript, "live tool call")
+            until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
             request(path, GET, 4)  # Restore selection before editing an unselected agent.
             rejected = request(path, EDIT, 1, name=b"Not applied", **pi)
             assert not rejected.ok and b"working" in rejected.status

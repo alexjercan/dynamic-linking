@@ -31,9 +31,12 @@
 #define AGENT_RECORD_PREFIX "\x1e"
 #define AGENT_TRANSCRIPT_USER AGENT_RECORD_PREFIX "You: "
 #define AGENT_TRANSCRIPT_ASSISTANT AGENT_RECORD_PREFIX "Agent: "
+/* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
 #define AGENT_TOOL_NAME_CAP 96
 #define AGENT_TOOL_HEADING_CAP (AGENT_TOOL_NAME_CAP + 32)
+#define AGENT_TOOL_PREVIEW_CAP 81
+#define AGENT_TOOL_FAILED_LABEL " [Failed]"
 
 /* A request with this id targets the selected agent. */
 #define AGENT_SELECTED_ID 0u

@@ -45,7 +45,10 @@ does not substitute other values or auto-approve permission requests.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
 - Click a message to copy its text to the clipboard. Use Ctrl+V to paste it.
 - While an agent works, an animated **Thinking...** indicator appears above
-  the prompt. Green rows show tool names and status for Claude, Pi, and AGY.
+  the prompt. Tool rows show the name, status, and a short preview from the
+  tool input, such as a description, the first line of a command, or a file
+  path. Clanker does not call a model to make the preview. Rows are green
+  unless the harness reports a failure, in which case they are red.
 - Click a tool row to inspect the input and result the harness reported. Click
   again to collapse it, or use Ctrl+O to expand or collapse all tool rows.
   Tool calls stay in the bounded chat history after the turn ends. Long tool
