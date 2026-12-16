@@ -51,6 +51,10 @@ def test_ui(work, display):
             send(app, f"register {STATUS} module.h ui.h\n")
             active = wait_for(app, log, f"{STATUS}: Activated generation 1")
             wait_for(app, log, "Iosevka-Term.ttf", start=active)
+            click(910, 625)  # Former command button position.
+            subprocess.run(["xdotool", "type", "--delay", "25", f"unregister {STATUS}"],
+                           env=env, check=True, timeout=5)
+            key("Return")
             click(940, 625)  # Status-bar plus button.
             click(100, 146)  # Second C source.
             wait_for(app, log, "01 second module.c: Activated generation 1")
@@ -58,24 +62,15 @@ def test_ui(work, display):
             source.write_text(source.read_text() + "\n// reload\n")
             wait_for(app, log, "00 first module.c: Activated generation 2")
 
-            def command(line):
-                click(910, 625)  # Status-bar command button.
-                subprocess.run(["xdotool", "type", "--delay", "25", line],
-                               env=env, check=True, timeout=5)
-                key("Return")
-
-            click(910, 625)
-            key("Escape")  # Dismiss the command box before opening it again.
-            command("register third.c module.h")
-            wait_for(app, log, "third.c: Activated generation 1")
-            command("status")
+            send(app, "status\n")
             wait_for(app, log, "01 second module.c: active (module running)")
             status_source = work / STATUS
             status_source.write_text(status_source.read_text() + "\n// reload the status UI\n")
             reloaded = wait_for(app, log, f"{STATUS}: Activated generation 2")
             wait_for(app, log, "Iosevka-Term.ttf", start=reloaded)
-            command(f"unregister {STATUS}")
-            wait_for(app, log, f"{STATUS}: Unregistered")
+            assert f"{STATUS}: Unregistered" not in log.read_text()
+            send(app, f"unregister {STATUS}\n")
+            wait_for(app, log, f"{STATUS}: Unregistered", start=reloaded)
             assert app.poll() is None
         finally:
             if app.poll() is None:
@@ -89,7 +84,7 @@ def main():
         copy_loader(work)
         (work / STATUS).parent.mkdir(parents=True)
         shutil.copyfile(ROOT / STATUS, work / STATUS)
-        for name in ("00 first module.c", "01 second module.c", "third.c"):
+        for name in ("00 first module.c", "01 second module.c"):
             shutil.copyfile(FIXTURES / "plain_module.c", work / name)
         subprocess.run(["make", "build/clanker"], cwd=work, check=True)
         with subprocess.Popen(
@@ -106,7 +101,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: pickers, status commands, and status plugin hot reload and self-unregister")
+    print("PASS: pickers, no status-bar command input, and status plugin hot reload and unregister")
 
 
 if __name__ == "__main__":

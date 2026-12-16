@@ -53,18 +53,6 @@
 extern char **environ;
 
 // Palette: https://github.com/blazkowolf/gruber-darker.nvim
-static const Color chat_bg          = {0x18, 0x18, 0x18, 255}; // bg
-static const Color chat_panel       = {0x10, 0x10, 0x10, 255}; // bg-1
-static const Color chat_surface     = {0x28, 0x28, 0x28, 255}; // bg+1
-static const Color chat_hover       = {0x45, 0x3d, 0x41, 255}; // bg+2
-static const Color chat_border      = {0x56, 0x5f, 0x73, 255}; // niagara-1
-static const Color chat_text        = {0xe4, 0xe4, 0xe4, 255}; // fg
-static const Color chat_muted       = {0x95, 0xa9, 0x9f, 255}; // quartz
-static const Color chat_disabled    = {0x96, 0xa6, 0xc8, 255}; // niagara
-static const Color chat_accent      = {0xff, 0xdd, 0x33, 255}; // yellow
-static const Color chat_user        = {0x30, 0x35, 0x40, 255}; // niagara-2
-static const Color chat_user_accent = {0x9e, 0x95, 0xc7, 255}; // wisteria
-static const Color chat_selected    = {0x52, 0x49, 0x4e, 255}; // bg+4
 
 // The service owns the agents, selection, and transcripts. This state is disposable.
 static Agent_Reply view;
@@ -371,22 +359,23 @@ static bool button(enum Button_Id id, Rectangle rect, const char *text, bool ena
     bool clicked = enabled && (shortcut || (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)));
     hover[id] = approach(hover[id], inside);
     press[id] = clicked ? 1.0f : approach(press[id], inside && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
-    Color fill = ColorLerp(chat_surface, chat_hover, hover[id]);
-    fill = ColorLerp(fill, chat_selected, press[id]);
+    Color fill = ColorLerp(clanker_gruber.surface, clanker_gruber.hover, hover[id]);
+    fill = ColorLerp(fill, clanker_gruber.selected, press[id]);
     rect.y += ui(2) * press[id];
-    DrawRectangleRec(rect, enabled ? fill : chat_panel);
+    DrawRectangleRec(rect, enabled ? fill : clanker_gruber.panel);
     if (id == SIDEBAR) {
         int width = ui(MENU_ICON_WIDTH), height = ui(2);
         int x = (int)(rect.x + (rect.width - width) / 2);
         int center_y = (int)(rect.y + (rect.height - height) / 2);
         for (int line = -1; line <= 1; ++line) {
             DrawRectangle(x, center_y + line * ui(MENU_ICON_SPACING), width, height,
-                          sidebar_open ? chat_accent : chat_text);
+                          sidebar_open ? clanker_gruber.accent : clanker_gruber.text);
         }
     } else {
         int width = (int)MeasureTextEx(chat_font, text, text_size, 0).x;
         draw_text(text, (int)rect.x + ((int)rect.width - width) / 2,
-                  (int)rect.y + ((int)rect.height - text_size) / 2, enabled ? chat_text : chat_disabled);
+                  (int)rect.y + ((int)rect.height - text_size) / 2,
+                  enabled ? clanker_gruber.text : clanker_gruber.disabled);
     }
     return clicked;
 }
@@ -715,13 +704,14 @@ static void update_field(Editor *e, char *text, size_t capacity, Text_Layout *l,
 static void text_field(const Editor *e, const Text_Layout *l, const char *text,
                        const char *placeholder, bool enabled) {
     Rectangle r = l->rect;
-    DrawRectangleRec(r, ColorLerp(chat_panel, chat_surface, e->highlight));
-    DrawRectangleLinesEx(r, 1 + e->highlight, ColorLerp(chat_border, chat_accent, e->highlight));
+    DrawRectangleRec(r, ColorLerp(clanker_gruber.panel, clanker_gruber.surface, e->highlight));
+    DrawRectangleLinesEx(r, 1 + e->highlight,
+                         ColorLerp(clanker_gruber.border, clanker_gruber.accent, e->highlight));
     int x = (int)r.x + ui(FIELD_PADDING), y = (int)r.y + (ui(FIELD_HEIGHT) - text_size) / 2;
     BeginScissorMode(x, (int)r.y, (int)r.width - 2 * ui(FIELD_PADDING), (int)r.height);
-    if (!*text) draw_text(placeholder, x, y, enabled ? chat_muted : chat_disabled);
+    if (!*text) draw_text(placeholder, x, y, enabled ? clanker_gruber.muted : clanker_gruber.disabled);
     size_t start = selection_start(e), end = selection_end(e);
-    Color selection = ColorLerp(chat_hover, chat_selected, e->highlight);
+    Color selection = ColorLerp(clanker_gruber.hover, clanker_gruber.selected, e->highlight);
     int cursor_row = caret_row(l, e);
     double elapsed = GetTime() - e->blink_start;
     bool show_caret = enabled && e->focused &&
@@ -733,7 +723,8 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
             int bytes;
             int cp = GetCodepointNext(text + pos, &bytes);
             if (pos >= start && pos < end) DrawRectangle(px, y - 1, cell_width, line_height, selection);
-            DrawTextCodepoint(chat_font, cp, (Vector2){px, y}, text_size, enabled ? chat_text : chat_muted);
+            DrawTextCodepoint(chat_font, cp, (Vector2){px, y}, text_size,
+                              enabled ? clanker_gruber.text : clanker_gruber.muted);
             pos += (size_t)bytes;
         }
         if (text[line.end] == '\n' && line.end >= start && line.end < end) {
@@ -741,7 +732,7 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
         }
         if (show_caret && row == cursor_row) {
             int col = column_at(text, line.start, e->caret) - e->left;
-            DrawRectangle(x + col * cell_width, y - 1, ui(2), text_size + 2, chat_accent);
+            DrawRectangle(x + col * cell_width, y - 1, ui(2), text_size + 2, clanker_gruber.accent);
         }
     }
     EndScissorMode();
@@ -750,7 +741,8 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
         float thumb = track * l->visible / l->count;
         if (thumb < ui(8)) thumb = ui(8);
         float offset = (track - thumb) * e->top / (l->count - l->visible);
-        DrawRectangleRec((Rectangle){r.x + r.width - ui(4), r.y + 2 + offset, ui(2), thumb}, chat_accent);
+        DrawRectangleRec((Rectangle){r.x + r.width - ui(4), r.y + 2 + offset, ui(2), thumb},
+                         clanker_gruber.accent);
     }
 }
 
@@ -796,8 +788,8 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
     int height = rows * line_height + 2 * padding;
     if (draw && y + height > top && y < bottom) {
         int x = chat_margin;
-        DrawRectangle(x, y, chat_width, height, message.user ? chat_user : chat_surface);
-        if (message.user) DrawRectangle(x, y, ui(3), height, chat_user_accent);
+        DrawRectangle(x, y, chat_width, height, message.user ? clanker_gruber.user : clanker_gruber.surface);
+        if (message.user) DrawRectangle(x, y, ui(3), height, clanker_gruber.user_accent);
         y += padding;
         for (size_t pos = 0; pos < message.text.len && y < bottom; y += line_height) {
             size_t end = bubble_row(text, pos, message.text.len, columns);
@@ -806,7 +798,7 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
                 for (; pos < end; px += cell_width) {
                     int bytes;
                     int cp = GetCodepointNext(text + pos, &bytes);
-                    if (cp >= 32) DrawTextCodepoint(chat_font, cp, (Vector2){px, y}, text_size, chat_text);
+                    if (cp >= 32) DrawTextCodepoint(chat_font, cp, (Vector2){px, y}, text_size, clanker_gruber.text);
                     pos += (size_t)bytes;
                 }
             }
@@ -849,7 +841,7 @@ static const char *status_message(void) {
 
 static void draw_status(int y, const char *status) {
     BeginScissorMode(chat_margin, y, chat_width, line_height);
-    draw_text(status, chat_margin, y, chat_muted);
+    draw_text(status, chat_margin, y, clanker_gruber.muted);
     EndScissorMode();
 }
 
@@ -864,7 +856,7 @@ static void draw_create(void) {
         notice = NULL;
         return;
     }
-    draw_text("New agent", chat_margin, ui(15), chat_text);
+    draw_text("New agent", chat_margin, ui(15), clanker_gruber.text);
     bool change_provider = button(PROVIDER_BUTTON, control(CHAT_MARGIN, 50, 206),
         TextFormat("Provider: %s  F3", providers[provider].name), editable, IsKeyPressed(KEY_F3));
     if (change_provider) {
@@ -886,7 +878,7 @@ static void draw_create(void) {
         model_edit.focused = true;
         model_edit.blink_start = GetTime();
     }
-    draw_text("Model", chat_margin, ui(96), chat_text);
+    draw_text("Model", chat_margin, ui(96), clanker_gruber.text);
     text_field(&model_edit, &layout, model, providers[provider].model_hint, editable);
     if (button(CREATE, control(CHAT_MARGIN, 164, 132), "Create Enter", editable && connected,
                IsKeyPressed(KEY_ENTER))) {
@@ -912,7 +904,7 @@ static bool draw_sidebar(int top, int bottom, bool editable) {
     int x = chat_margin + chat_width + padding;
     int width = sidebar_width - padding;
     Rectangle panel = {x, top, width, bottom - top};
-    DrawRectangleRec(panel, chat_panel);
+    DrawRectangleRec(panel, clanker_gruber.panel);
     Rectangle add = {x + padding, top + padding, width - 2 * padding, ui(FIELD_HEIGHT)};
     if (button(NEW, add, "New Agent", editable, false)) return true;
 
@@ -928,10 +920,11 @@ static bool draw_sidebar(int top, int bottom, bool editable) {
         Rectangle row = {add.x, list_y + i * stride, add.width, add.height};
         bool selected = id == view.id;
         bool hover = connected && editable && CheckCollisionPointRec(mouse, row);
-        Color fill = selected ? chat_selected : hover ? chat_hover : chat_surface;
+        Color fill = selected ? clanker_gruber.selected : hover ? clanker_gruber.hover : clanker_gruber.surface;
         DrawRectangleRec(row, fill);
         draw_text(TextFormat("Agent %u", (unsigned)id), (int)row.x + padding,
-                  (int)row.y + ((int)row.height - text_size) / 2, selected ? chat_accent : chat_text);
+                  (int)row.y + ((int)row.height - text_size) / 2,
+                  selected ? clanker_gruber.accent : clanker_gruber.text);
         if (hover && !selected && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) queue_action(AGENT_GET, id);
     }
     return false;
@@ -944,12 +937,12 @@ static void draw_footer(int y, int size) {
     if (model_width > 0) {
         BeginScissorMode(chat_margin, y, model_width, size);
         DrawTextEx(chat_font, TextFormat("%s  %s", view.provider, view.model),
-                   (Vector2){chat_margin, y}, size, 0, chat_muted);
+                   (Vector2){chat_margin, y}, size, 0, clanker_gruber.muted);
         EndScissorMode();
     }
     int detail_x = model_width > 0 ? chat_margin + model_width + ui(STATUS_GAP) : chat_margin;
     BeginScissorMode(chat_margin, y, chat_width, size);
-    DrawTextEx(chat_font, details, (Vector2){detail_x, y}, size, 0, chat_muted);
+    DrawTextEx(chat_font, details, (Vector2){detail_x, y}, size, 0, clanker_gruber.muted);
     EndScissorMode();
 }
 
@@ -1004,7 +997,7 @@ static void draw_chat(void) {
 
 static void update(float delta_seconds) {
     if (!load_chat_font()) return;
-    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight() - CLANKER_STATUS_HEIGHT, chat_bg);
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight() - CLANKER_STATUS_HEIGHT, clanker_gruber.bg);
     animation_step = delta_seconds * CONTROL_FADE_RATE;
     over_field = false;
     layout_chat();
