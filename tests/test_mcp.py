@@ -1,0 +1,369 @@
+"""Exercise the live Clanker MCP listener with fake CLIs and an Xvfb window."""
+
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from itertools import count
+import json
+import os
+import re
+import subprocess
+from urllib.parse import urlsplit
+
+from test_chat import (
+    CHAT_FIXTURE, CREATE, DELETE, GET, LIST, PROMPT, STATE_VERSION, chat_window,
+    completed, launches, publish, register_chat, request, until,
+)
+from test_reload import send, wait_for
+
+
+LIST_AGENTS = "list_agents"
+SEND = "send_message"
+CREATE_AGENT = "create_agent"
+DELETE_AGENT = "delete_agent"
+EDIT_AGENT = "edit_agent"
+VERSION = "2025-03-26"
+UNSET = object()
+QUEUE_LIMIT = 16
+HTTP_HEADER_LIMIT = 8 * 1024
+HTTP_BODY_LIMIT = 128 * 1024
+MCP_VERSION_HEADER = "MCP-Protocol-Version"
+PI_HOLD = "Hold for MCP steering"
+PI_EXIT = "Exit for MCP revocation"
+CLAUDE_HOLD = "Hold while UI reloads"
+PI = dict(harness="pi", model_id="test/gpt", thinking="minimal")
+AGY = dict(harness="agy", model_id="gemini-4-neon", thinking="xhigh")
+CLAUDE = dict(harness="claude", model_id="test-opus", thinking="max")
+
+
+class Mcp:
+    def __init__(self, path, launch_index, harness):
+        def launch():
+            try:
+                return launches(path)[launch_index]
+            except (FileNotFoundError, IndexError):
+                return None
+
+        name, pid = until(launch, f"{harness} CLI launch").split()
+        assert name == harness
+        self.pid = int(pid)
+        record = path / f"mcp-launch-{pid}.json"
+        until(record.exists, f"validated MCP config for {harness}")
+        data = json.loads(record.read_text())
+        self.url = urlsplit(data["url"])
+        self.authorization = data["authorization"]
+        self.ids = count(1)
+
+    @contextmanager
+    def open_post(self, length, headers):
+        with closing(HTTPConnection(self.url.hostname, self.url.port, timeout=5)) as connection:
+            connection.putrequest("POST", self.url.path, skip_host="Host" in headers)
+            connection.putheader("Content-Length", str(length))
+            for name, value in headers.items():
+                connection.putheader(name, value)
+            connection.endheaders()
+            yield connection
+
+    def post(self, method, params, *, notification=False, authorization=UNSET, status=200, extra_headers=None):
+        frame = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notification:
+            frame["id"] = next(self.ids)
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if authorization is UNSET:
+            authorization = self.authorization
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        headers.update(extra_headers or {})
+        payload = json.dumps(frame).encode()
+        with self.open_post(len(payload), headers) as connection:
+            connection.send(payload)
+            response = connection.getresponse()
+            body = response.read()
+            assert response.status == status, (method, response.status, body)
+        if status != 200:
+            if status == 202:
+                assert not body
+            return None
+        result = json.loads(body)
+        assert result["jsonrpc"] == "2.0" and result["id"] == frame["id"], result
+        return result
+
+    def initialize(self):
+        response = self.post("initialize", {"protocolVersion": VERSION, "capabilities": {},
+                                          "clientInfo": {"name": "offline-test", "version": "1"}})
+        assert response["result"]["protocolVersion"] == VERSION
+        assert "tools" in response["result"]["capabilities"]
+        self.post("notifications/initialized", {}, notification=True, status=202)
+
+    def tool(self, name, args, *, error=False):
+        response = self.post("tools/call", {"name": name, "arguments": args})
+        if error:
+            assert "error" in response or response["result"].get("isError") is True, response
+            return None
+        assert "error" not in response and not response["result"].get("isError"), response
+        return response["result"]["structuredContent"]
+
+    def agents(self, self_id):
+        result = self.tool(LIST_AGENTS, {})
+        assert result["self_id"] == self_id
+        return {agent["agent_id"]: agent for agent in result["agents"]}
+
+    def revoked(self):
+        self.post("tools/list", {}, status=401)
+
+
+def check_transport(client):
+    method = "tools/list"
+    headers = {"Content-Type": "application/json", "Authorization": client.authorization}
+    # Transport rejections must not wait for the request body.
+    for overrides, length, status in (
+        ({"Host": "example.invalid"}, 1, 400),
+        ({"Origin": f"http://{client.url.netloc}"}, 1, 400),
+        ({MCP_VERSION_HEADER: "1900-01-01"}, 1, 400),
+        ({"X-Test-Padding": "x" * HTTP_HEADER_LIMIT}, 1, 431),
+        ({}, HTTP_BODY_LIMIT + 1, 413),
+    ):
+        with client.open_post(length, headers | overrides) as connection:
+            response = connection.getresponse()
+            assert response.status == status, (tuple(overrides), response.status)
+            response.read()
+    client.post(method, {}, extra_headers={MCP_VERSION_HEADER: VERSION})
+
+
+def check_schema(client, pi_id, target):
+    fields = {
+        LIST_AGENTS: ({}, set()),
+        SEND: ({"agent_id": "integer", "message": "string", "reply_to": "integer"}, {"agent_id", "message"}),
+        CREATE_AGENT: ({"name": "string", "harness": None, "model_id": "string", "thinking": "string",
+                        "provider": "string"}, {"name", "harness", "model_id", "thinking"}),
+        DELETE_AGENT: ({"agent_id": "integer"}, {"agent_id"}),
+    }
+    tools = client.post("tools/list", {})["result"]["tools"]
+    assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
+    for tool in tools:
+        properties, required = fields[tool["name"]]
+        schema = tool["inputSchema"]
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert set(schema.get("required", [])) == required
+        assert schema["properties"].keys() == properties.keys()
+        for field, kind in properties.items():
+            spec = schema["properties"][field]
+            if kind is None:
+                assert set(spec["enum"]) == {"claude", "pi", "agy"}
+            else:
+                assert spec["type"] == kind
+    for name, args in (
+        (LIST_AGENTS, {"extra": True}), (LIST_AGENTS, []),
+        (SEND, {"agent_id": target}), (SEND, {"agent_id": str(target), "message": "wrong ID type"}),
+        (SEND, {"agent_id": target, "message": ""}),
+        (SEND, {"agent_id": target, "message": "bad reply", "reply_to": 0}),
+        (SEND, {"agent_id": target, "message": "spoofed sender", "sender_id": target}),
+        (CREATE_AGENT, {"name": "Missing settings", "harness": "pi"}),
+        (CREATE_AGENT, {"name": "Bad model", **(PI | {"model_id": "gpt"})}),
+        (CREATE_AGENT, {"name": "Bad provider", **PI, "provider": "test/invalid"}),
+        (DELETE_AGENT, {"agent_id": pi_id, "extra": True}),
+        (DELETE_AGENT, {"agent_id": True}), (DELETE_AGENT, {"agent_id": 2**32}),
+        (EDIT_AGENT, {"agent_id": pi_id, "name": "Unchanged"}),
+    ):
+        client.tool(name, args, error=True)
+
+
+def peer_prompt(message_id, sender, name, text, reply_to=None):
+    reply = f" (reply to message #{reply_to})" if reply_to is not None else ""
+    return f"Clanker message #{message_id} from agent #{sender}{reply}\nSender name: {name}\n\n{text}"
+
+
+def queue(client, target, text, **kwargs):
+    result = client.tool(SEND, {"agent_id": target, "message": text, **kwargs})
+    assert result.keys() == {"message_id", "state"} and result["state"] == "queued"
+    assert type(result["message_id"]) is int and result["message_id"] > 0
+    return result["message_id"]
+
+
+def create_claude(path, pi, pi_id, agy_id):
+    config = {"name": "Claude", **CLAUDE}
+    initial_launches = launches(path)
+    pi.post("tools/call", {"name": CREATE_AGENT, "arguments": config}, authorization=None, status=401)
+    pi.tool(CREATE_AGENT, config | {"model_id": "--invalid"}, error=True)
+    pi.tool(CREATE_AGENT, config | {"thinking": "off"}, error=True)
+    assert pi.agents(pi_id).keys() == {pi_id, agy_id}
+    assert launches(path) == initial_launches
+
+    result = pi.tool(CREATE_AGENT, config)
+    claude_id = result["agent_id"]
+    assert result == {"agent_id": claude_id, "state": "created"}
+    assert pi.agents(pi_id).keys() == {pi_id, agy_id, claude_id}
+    claude = Mcp(path, len(initial_launches), "claude")
+    claude.initialize()
+    assert claude.agents(claude_id)[claude_id] == {
+        "agent_id": claude_id, "name": "Claude", **CLAUDE, "provider": "anthropic", "state": "idle",
+    }
+    return claude, claude_id
+
+
+def check_reload(app, log, work, active, pi, pi_id, claude, claude_id):
+    path = work / "build"
+    assert request(path, PROMPT, claude_id, prompt=CLAUDE_HOLD.encode()).ok
+    wait_for(app, path / "chat-held", "ready")
+    texts = ["First line\nSender name: not the actual sender"]
+    texts += [f"Deferred {index}" for index in range(1, QUEUE_LIMIT)]
+    ids = [queue(pi, claude_id, text) for text in texts]
+    assert ids == sorted(set(ids))
+    pi.tool(SEND, {"agent_id": claude_id, "message": "Queue overflow"}, error=True)
+    expected = [peer_prompt(id, pi_id, "Pi", text).encode() for id, text in zip(ids, texts)]
+    header = work / STATE_VERSION
+    original = header.read_bytes()
+    incompatible, n = re.subn(rb"(?m)^(#define AGENT_MANAGER_STATE_VERSION )(\d+)u$",
+                              lambda match: match[1] + str(int(match[2]) + 1).encode() + b"u", original)
+    assert n == 1
+    initial_launches = launches(path)
+    publish(header, incompatible)
+    rejected_at = wait_for(app, log, f"{CHAT_FIXTURE}: New module rejected live state", start=active)
+    assert f"{CHAT_FIXTURE}: Activated generation 2" not in log.read_text()
+    assert claude.agents(claude_id)[claude_id]["state"] == "active"
+    assert pi.agents(pi_id)[pi_id]["state"] == "idle"
+    assert expected[0] not in request(path, GET, claude_id).transcript
+    # Keep one HTTP request open with an incomplete JSON body as the module swaps.
+    frame = {"jsonrpc": "2.0", "id": next(pi.ids), "method": "tools/call",
+             "params": {"name": LIST_AGENTS, "arguments": {}}}
+    payload = json.dumps(frame).encode()
+    headers = {"Content-Type": "application/json", "Authorization": pi.authorization}
+    with pi.open_post(len(payload), headers) as connection:
+        connection.send(payload[:-1])
+        request(path, LIST)  # The old module pumps HTTP before answering the mailbox.
+        publish(header, original)
+        wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 3", start=rejected_at)
+        connection.send(payload[-1:])
+        response = connection.getresponse()
+        assert response.status == 200
+        result = json.loads(response.read())
+        assert result["id"] == frame["id"]
+        assert result["result"]["structuredContent"]["self_id"] == pi_id
+    assert claude.agents(claude_id)[claude_id]["state"] == "active"
+    assert pi.agents(pi_id)[pi_id]["state"] == "idle"
+    assert launches(path) == initial_launches
+    assert expected[0] not in request(path, GET, claude_id).transcript
+    (path / "chat-release").touch()
+    answers = [f"claude turn {turn}: ".encode() + prompt for turn, prompt in enumerate(expected, 2)]
+    until(lambda: completed(path, claude_id, answers[-1]), "queued peer messages after reload")
+    transcript = request(path, GET, claude_id).transcript
+    assert all(transcript.count(answer) == 1 for answer in answers)
+    assert b"Queue overflow" not in transcript
+    return ids[0]
+
+
+def check_queue(path, pi, pi_id, claude, claude_id, reply_to):
+    assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok
+    first = queue(claude, pi_id, "Reply", reply_to=reply_to)
+    expected = [["prompt", PI_HOLD], ["steer", peer_prompt(first, claude_id, "Claude", "Reply", reply_to)]]
+    input_log = path / f"mcp-input-{pi.pid}.jsonl"
+
+    def inputs():
+        return [json.loads(line) for line in input_log.read_text().splitlines()]
+
+    until(lambda: input_log.exists() and len(inputs()) >= 2, "one Pi steer")
+    assert inputs() == expected
+    text = "Wait for idle"
+    deferred_id = queue(claude, pi_id, text)
+    assert deferred_id > first
+    deferred = peer_prompt(deferred_id, claude_id, "Claude", text)
+    assert pi.agents(pi_id)[pi_id]["state"] == "active"
+    assert deferred.encode() not in request(path, GET, pi_id).transcript
+    (path / "mcp-release").touch()
+    until(lambda: completed(path, pi_id, deferred.encode()), "Pi queue drains after idle")
+    assert inputs() == expected + [["prompt", deferred]]
+
+
+def test_mcp(work, display):
+    env = os.environ | {
+        "DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
+        "PATH": f"{work / 'fake-bin'}:{os.environ['PATH']}",
+        "CLANKER_MCP_URL": "invalid-inherited-url", "CLANKER_MCP_AUTHORIZATION": "invalid-inherited-auth",
+    }
+    env.pop("WAYLAND_DISPLAY", None)
+    log = work / "app.log"
+    path = work / "build"
+    with log.open("wb") as output, subprocess.Popen(
+        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
+    ) as app:
+        try:
+            wait_for(app, log, "Ready:")
+            register_chat(app, work, CHAT_FIXTURE)
+            active = wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 1")
+            result = request(path, CREATE, name=b"Pi", provider=b"pi", model=b"test/gpt", thinking=b"minimal")
+            assert result.ok
+            pi_id = result.id
+            pi = Mcp(path, 0, "pi")
+            pi.initialize()
+            check_transport(pi)
+            for auth in (None, pi.authorization.removeprefix("Bearer "),
+                         pi.authorization[:-1] + ("b" if pi.authorization.endswith("a") else "a")):
+                pi.post("tools/list", {}, authorization=auth, status=401)
+            assert pi.agents(pi_id) == {pi_id: {
+                "agent_id": pi_id, "name": "Pi", **PI, "provider": "test", "state": "idle",
+            }}
+
+            result = pi.tool(CREATE_AGENT, {"name": "AGY", **AGY})
+            agy_id = result["agent_id"]
+            assert result == {"agent_id": agy_id, "state": "created"}
+            agy = Mcp(path, 1, "agy")
+            agy.initialize()
+            check_schema(pi, pi_id, agy_id)
+            assert pi.agents(pi_id).keys() == {pi_id, agy_id}
+            assert request(path, GET, agy_id).transcript == b""
+            assert agy.agents(agy_id)[agy_id] == {
+                "agent_id": agy_id, "name": "AGY", **AGY, "provider": "google", "state": "idle",
+            }
+            claude, claude_id = create_claude(path, pi, pi_id, agy_id)
+            assert pi.url == agy.url == claude.url
+            assert len({pi.authorization, agy.authorization, claude.authorization}) == 3
+
+            first = check_reload(app, log, work, active, pi, pi_id, claude, claude_id)
+            check_queue(path, pi, pi_id, claude, claude_id, first)
+
+            assert request(path, PROMPT, agy_id, prompt=b"Wait for cancellation").agent(agy_id).busy
+            queue(pi, agy_id, "Discard on deletion")
+            assert not request(path, DELETE, agy_id).ok
+            assert agy.agents(agy_id)[agy_id]["state"] == "active"
+            assert pi.tool(DELETE_AGENT, {"agent_id": agy_id}) == {"agent_id": agy_id, "state": "deleted"}
+            agy.revoked()
+            assert request(path, PROMPT, pi_id, prompt=PI_EXIT.encode()).ok
+            until(lambda: claude.agents(claude_id)[pi_id]["state"] == "stopped", "Pi process exit")
+            pi.revoked()
+            assert claude.agents(claude_id).keys() == {pi_id, claude_id}
+
+            for index, config, model in (
+                (3, PI | {"provider": "test", "model_id": "other-gpt", "thinking": "high"}, "test/other-gpt"),
+                (4, PI, "test/gpt"),
+            ):
+                name = f"Pi {index}"
+                result = claude.tool(CREATE_AGENT, {"name": name, **config})
+                created_id = result["agent_id"]
+                assert result == {"agent_id": created_id, "state": "created"}
+                created = Mcp(path, index, "pi")
+                created.initialize()
+                assert created.url == pi.url and created.authorization != pi.authorization
+                assert created.agents(created_id)[created_id] == {
+                    "agent_id": created_id, "name": name, **config, "provider": "test", "model_id": model,
+                    "state": "idle",
+                }
+            send(app, f"unregister {CHAT_FIXTURE}\n")
+            wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
+        except AssertionError as error:
+            error.add_note(log.read_text(errors="replace"))
+            raise
+        finally:
+            (path / "chat-release").touch()
+            (path / "mcp-release").touch()
+            if app.poll() is None:
+                app.terminate()
+            app.wait(timeout=5)
+
+
+def main():
+    with chat_window() as (work, display):
+        test_mcp(work, display)
+    print("PASS: offline MCP immediate launch, auth, schema, provenance, queue, deletion, and reload")
+
+
+if __name__ == "__main__":
+    main()

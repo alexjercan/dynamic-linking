@@ -30,6 +30,10 @@ struct ClankerModule {
     void (*update)(float delta_seconds);
     /* Return true while the overlay is modal. */
     bool (*overlay)(const struct ClankerHost *host);
+    /* Optional trio. Failed adoption leaves the old state owned and unchanged. */
+    void *(*reload_state)(uint32_t *version);
+    bool (*adopt_state)(void *state, uint32_t version);
+    void (*release_state)(void);
 };
 
 #ifdef __cplusplus

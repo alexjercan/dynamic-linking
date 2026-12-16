@@ -46,12 +46,13 @@
           }) {
             nativeBuildInputs = [
               pkgs.pkg-config
+              pkgs.xdotool
               pkgs.llm-agents.codex
               pkgs.llm-agents.claude-code
               pkgs.llm-agents.antigravity-cli
               pkgs.llm-agents.pi
             ];
-            buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl];
+            buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.llhttp];
           };
       };
     };

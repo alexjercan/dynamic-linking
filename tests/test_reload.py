@@ -59,6 +59,21 @@ def test_reload(work, display):
             send(app, " src/module.h\n")
             wait_for(app, log, "module.c: Activated generation 1")
 
+            state_version = work / "state_version.h"
+            state_version.write_text("#define STATE_VERSION 1u\n")
+            send(app, "register handoff.c state_version.h src/module.h\n")
+            wait_for(app, log, "State version 1 advanced to 2")
+            state_version.write_text("#define STATE_VERSION 2u\n")
+            rejected_at = wait_for(app, log, "handoff.c: New module rejected live state")
+            wait_for(app, log, "State version 1 advanced to", rejected_at)
+            state_version.write_text("#define STATE_VERSION 1u\n")
+            adopted_at = wait_for(app, log, "Adopted counter ", rejected_at)
+            assert int(log.read_text()[adopted_at:].splitlines()[0]) >= 2
+            wait_for(app, log, "handoff.c: Activated generation 3", adopted_at)
+            assert log.read_text().count("Initialized handoff state") == 1
+            send(app, "unregister handoff.c\n")
+            wait_for(app, log, "handoff.c: Unregistered")
+
             send(app, "register overlay.cpp size.h -- c++ {source}\n")
             wait_for(app, log, "Compiler arguments need one {source} and one {output}")
             send(
@@ -126,7 +141,7 @@ def main():
         work = Path(temp)
         copy_loader(work)
         shutil.copyfile(FIXTURES / "plain_module.c", work / "module.c")
-        for name in ("overlay.cpp", "size.h", "width.c", "deferred-cc.sh"):
+        for name in ("overlay.cpp", "size.h", "width.c", "deferred-cc.sh", "handoff.c"):
             shutil.copyfile(FIXTURES / name, work / name)
         shutil.copyfile(work / "module.c", work / "deferred.c")
         subprocess.run(["make", "build/clanker"], cwd=work, check=True)

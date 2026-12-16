@@ -1,29 +1,23 @@
-#ifndef CLANKER_AGENT_IPC_H
-#define CLANKER_AGENT_IPC_H
+#ifndef CLANKER_AGENT_MANAGER_H
+#define CLANKER_AGENT_MANAGER_H
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-/* Paths are relative to the loader's working directory. The chat module runs in
- * the loader process, so every module generation computes the same directory
- * from the loader PID. The service creates and removes that directory. */
-#define AGENT_SERVICE_PATH "build/agent-service"
-#define AGENT_DIR_FORMAT "build/agent.%ld"
-#define AGENT_SOCKET_NAME "agent.sock"
-#define AGENT_LOCK_NAME "agent.lock"
-#define AGENT_DIR_MODE 0700
+#include "../../vendor/aids.h"
+
+/* Bump when changing the persisted manager, agent, or protocol state, including
+ * the meaning of its fields and enum values. */
+#define AGENT_MANAGER_STATE_VERSION 2u
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
 #define AGENT_MODEL_CAP 128
 #define AGENT_THINKING_CAP 16
 #define AGENT_PROMPT_CAP 4097
-#define AGENT_HISTORY_CHUNK 32768
 #define AGENT_STATUS_CAP 160
 
-/* Status and transcript values shared by the service and chat UI. */
+/* Status and transcript values shared by the manager and chat UI. */
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
@@ -33,6 +27,7 @@
 #define AGENT_RECORD_PREFIX "\x1e"
 #define AGENT_TRANSCRIPT_USER AGENT_RECORD_PREFIX "You: "
 #define AGENT_TRANSCRIPT_ASSISTANT AGENT_RECORD_PREFIX "Agent: "
+#define AGENT_TRANSCRIPT_PEER AGENT_RECORD_PREFIX "Peer: "
 /* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
 #define AGENT_TOOL_NAME_CAP 96
@@ -46,6 +41,8 @@
 #define AGENT_PROVIDER_CLAUDE "claude"
 #define AGENT_PROVIDER_PI "pi"
 #define AGENT_PROVIDER_AGY "agy"
+#define AGENT_MODEL_PROVIDER_CLAUDE "anthropic"
+#define AGENT_MODEL_PROVIDER_AGY "google"
 
 #define AGENT_THINKING_OFF "off"
 #define AGENT_THINKING_MINIMAL "minimal"
@@ -55,7 +52,7 @@
 #define AGENT_THINKING_XHIGH "xhigh"
 #define AGENT_THINKING_MAX "max"
 
-/* Accepted thinking levels per provider. The service and the chat UI share these lists. */
+/* Accepted thinking levels per provider. */
 #define AGENT_CLAUDE_THINKING_LEVELS \
     AGENT_THINKING_LOW, AGENT_THINKING_MEDIUM, AGENT_THINKING_HIGH, AGENT_THINKING_XHIGH, \
     AGENT_THINKING_MAX
@@ -69,14 +66,6 @@
 /* Pi model IDs have the form provider/model. */
 #define AGENT_PI_MODEL_SEPARATOR '/'
 
-/* True if path is a real directory that this user owns, with no group or other access. */
-static inline bool agent_private_dir(const char *path)
-{
-    struct stat info;
-    return lstat(path, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == geteuid() &&
-           (info.st_mode & (S_IRWXG | S_IRWXO)) == 0;
-}
-
 enum Agent_Command {
     AGENT_LIST = 1,
     AGENT_GET,
@@ -84,6 +73,7 @@ enum Agent_Command {
     AGENT_PROMPT,
     AGENT_EDIT,
     AGENT_CANCEL,
+    AGENT_DELETE,
 };
 
 enum Agent_Turn_State {
@@ -106,7 +96,7 @@ typedef struct {
 } Agent_Request;
 
 typedef struct {
-    uint32_t running, busy; // busy holds an Agent_Turn_State value.
+    uint32_t id, running, busy; // busy holds an Agent_Turn_State value.
     uint64_t context_used, context_capacity; // Token counts. Zero capacity means unknown usage.
     char name[AGENT_NAME_CAP];
     char provider[AGENT_PROVIDER_CAP];
@@ -116,11 +106,25 @@ typedef struct {
 
 typedef struct {
     uint32_t id, count, selected, ok;
-    Agent_Summary agents[AGENT_LIMIT]; // Agent ID n is at index n - 1.
+    Agent_Summary agents[AGENT_LIMIT]; // Dense list. IDs are independent of position.
     char status[AGENT_STATUS_CAP];
-    // The header is followed by packets up to AGENT_HISTORY_CHUNK bytes.
     // Bytes [history_at, history_end) are committed; live bytes follow.
     uint64_t history_at, history_end, live_size;
 } Agent_Reply;
+
+typedef struct Agent_Manager Agent_Manager;
+
+/* Use on the window thread only. No callbacks are stored between calls. */
+Agent_Manager *agent_manager_create(void);
+/* Validate a handoff and clear the reserved tail without changing live sessions. */
+bool agent_manager_adopt(Agent_Manager *manager, uint32_t version);
+void agent_manager_tick(Agent_Manager *manager);
+/* Replaces the contents of the caller's initialized history builder with the
+ * committed delta and live text, without a NUL terminator. A false result
+ * means snapshot allocation failed; the command may already have run. */
+bool agent_manager_request(Agent_Manager *manager, const Agent_Request *request,
+                           Agent_Reply *reply, Aids_String_Builder *history);
+/* Final unload only. Stops and reaps children. Do not call on state transfer. */
+void agent_manager_destroy(Agent_Manager *manager);
 
 #endif

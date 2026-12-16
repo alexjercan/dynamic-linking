@@ -1,83 +1,196 @@
-"""Check WAV upload and transcription responses without using a microphone."""
+"""Exercise the module's frame pump and cancellation using only loopback."""
 
-from ctypes import Structure, c_char, c_uint32, sizeof
+from contextlib import contextmanager
+from ctypes import CDLL, c_bool, c_char_p, c_int, c_size_t
+from _ctypes import dlclose
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Event, Thread
+import time
+from unittest.mock import patch
 import wave
 
 from test_reload import ROOT
 
+PCM = b"\x34\x12\xcc\xed" * 24000
+TAIL = PCM[:800]
+RECORDER = "pw-record"
+PCM_PATH = "CLANKER_TEST_VOICE_PCM"
+FRAME_LIMIT = 1
+SERVER_LIMIT = 5
 
-class Reply(Structure):
-    _fields_ = [("ok", c_uint32), ("text", c_char * 4097)]
+
+@contextmanager
+def load_voice(library):
+    module = CDLL(str(library))
+    try:
+        for name, result in (("start", c_int), ("stop", None), ("frame", c_char_p), ("draft", c_char_p),
+                             ("buffered", c_size_t), ("active", c_bool), ("change_agent", None)):
+            func = getattr(module, f"test_voice_{name}")
+            func.restype = result
+            func.argtypes = []
+            setattr(module, name, func)
+        yield module
+    finally:
+        dlclose(module._handle)
 
 
-def transcribe(work, pcm):
-    parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    with parent, child:
-        parent.settimeout(5)
-        with subprocess.Popen(["./build/voice-transcribe"], cwd=work, stdin=child) as worker:
-            child.close()
-            assert parent.send(pcm) == len(pcm)
-            result = Reply.from_buffer_copy(parent.recv(sizeof(Reply) + 1))
-            assert worker.wait(timeout=5) == 0
-            return result
+def until(check, label):
+    deadline = time.monotonic() + SERVER_LIMIT
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"Timed out waiting for {label}")
+
+
+def frame(voice):
+    start = time.monotonic()
+    notice = voice.frame()
+    assert time.monotonic() - start < FRAME_LIMIT, "Voice frame waited on the network"
+    return notice
+
+
+def assert_reaped(pid):
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return
+    raise AssertionError(f"Recorder {pid} was not reaped by the module")
 
 
 def test_voice(work):
-    pcm = b"\x34\x12\xcc\xed" * 24000
     requests = []
-    responses = iter(((200, b'{"text":"hello world"}'), (503, b'{}'), (200, b'{"wrong":true}')))
+    uploaded = [Event(), Event()]
+    disconnected = [Event(), Event()]
+    responses = iter(((200, b'{"text":" hello world "}'), (200, b'{"text":"again"}'),
+                      (503, b'{}'), (200, b'{"wrong":true}'), (None, 0), (None, 1)))
 
     class Whisper(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_POST(self):
+            self.connection.settimeout(SERVER_LIMIT)
             data = self.rfile.read(int(self.headers["Content-Length"]))
             mime = BytesParser(policy=policy.default).parsebytes(
                 f'Content-Type: {self.headers["Content-Type"]}\r\n\r\n'.encode() + data)
             requests.append((self.path, mime))
             status, body = next(responses)
+            if status is None:
+                # Hold the response. A cancel must close the real TCP connection.
+                uploaded[body].set()
+                try:
+                    assert self.connection.recv(1) == b""
+                except ConnectionResetError:
+                    pass
+                disconnected[body].set()
+                return
             self.send_response(status)
             self.end_headers()
             self.wfile.write(body)
 
-    for name in ("Makefile", "modules/agent/voice_transcribe.c", "modules/agent/voice_ipc.h"):
-        dest = work / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, dest)
+    for name in ("src", "vendor", "modules/agent"):
+        shutil.copytree(ROOT / name, work / name)
+    fixture = Path("tests/fixtures/voice.c")
+    (work / fixture.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / fixture, work / fixture)
+    shutil.copyfile(ROOT / "Makefile", work / "Makefile")
+    recorder = work / RECORDER
+    recorder.write_text(f'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import sys
+assert sys.argv[1:] == ["--raw", "--format", "s16", "--rate", "16000", "--channels", "1", "-"]
+sys.stdout.buffer.write(Path(os.environ[{PCM_PATH!r}]).read_bytes())
+sys.stdout.buffer.flush()
+signal.pause()
+''')
+    recorder.chmod(0o755)
+    pcm_path = work / "dictation.pcm"
+    pcm_path.write_bytes(PCM + TAIL)
     with HTTPServer(("127.0.0.1", 0), Whisper) as server:
         url = f"http://127.0.0.1:{server.server_port}/inference"
-        subprocess.run(["make", "build/voice-transcribe", f'CPPFLAGS=-DVOICE_ENDPOINT=\\"{url}\\"'],
+        library = work / "build/test-voice.so"
+        subprocess.run(["make", str(library.relative_to(work)), f'CPPFLAGS=-DVOICE_ENDPOINT=\\"{url}\\"'],
                        cwd=work, check=True)
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            reply = transcribe(work, pcm)
-            assert reply.ok and reply.text == b"hello world"
-            reply = transcribe(work, pcm)
-            assert not reply.ok and b"HTTP 503" in reply.text
-            reply = transcribe(work, pcm)
-            assert not reply.ok and b"Invalid transcription response" in reply.text
+            with patch.dict(os.environ, {"PATH": f"{work}:{os.environ['PATH']}", PCM_PATH: str(pcm_path)}):
+                with load_voice(library) as voice:
+                    pid = voice.start()
+                    assert pid > 0
+
+                    def first_chunk():
+                        assert frame(voice) is None
+                        return voice.draft() == b"hello world" and voice.buffered() == len(TAIL)
+
+                    until(first_chunk, "first chunk and buffered tail")
+                    voice.stop()
+
+                    def finished():
+                        assert frame(voice) is None
+                        return not voice.active()
+
+                    until(finished, "final partial chunk")
+                    assert voice.draft() == b"hello world again"
+                    assert_reaped(pid)
+                    pcm_path.write_bytes(PCM)
+                    for error in (b"HTTP 503", b"Invalid transcription response"):
+                        pid = voice.start()
+                        assert pid > 0
+                        until(lambda: error in (frame(voice) or b""), error)
+                        assert not voice.active() and voice.draft() == b""
+                        assert_reaped(pid)
+
+                    def start_slow(index):
+                        pid = voice.start()
+                        assert pid > 0
+
+                        def waiting_for_reply():
+                            assert frame(voice) is None
+                            assert voice.active()
+                            return uploaded[index].is_set()
+
+                        until(waiting_for_reply, "slow request upload")
+                        for _ in range(3):
+                            assert frame(voice) is None and voice.active()
+                        assert not disconnected[index].is_set()
+                        return pid
+
+                    pid = start_slow(0)
+                    start = time.monotonic()
+                    voice.change_agent()
+                    assert time.monotonic() - start < FRAME_LIMIT, "Selection change waited on the network"
+                    assert disconnected[0].wait(timeout=FRAME_LIMIT), "Selection change did not close the request"
+                    assert not voice.active() and voice.draft() == b""
+                    assert_reaped(pid)
+
+                    pid = start_slow(1)
+                    start = time.monotonic()
+                assert time.monotonic() - start < FRAME_LIMIT, "Unload waited on the network"
+                assert disconnected[1].wait(timeout=FRAME_LIMIT), "Unload did not close the request"
+                assert_reaped(pid)
         finally:
             server.shutdown()
             thread.join()
 
-    assert len(requests) == 3
-    for path, mime in requests:
+    assert len(requests) == 6
+    for (path, mime), pcm in zip(requests, (PCM, TAIL, PCM, PCM, PCM, PCM), strict=True):
         assert path == "/inference"
         parts = {p.get_param("name", header="Content-Disposition"): p for p in mime.iter_parts()}
         assert parts["response_format"].get_payload(decode=True) == b"json"
         assert parts["file"].get_filename() == "dictation.wav"
+        assert parts["file"].get_content_type() == "audio/wav"
         with wave.open(BytesIO(parts["file"].get_payload(decode=True))) as audio:
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
             assert audio.readframes(audio.getnframes()) == pcm
@@ -86,4 +199,4 @@ def test_voice(work):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="clanker-voice-") as temp:
         test_voice(Path(temp))
-    print("PASS: local transcription API, WAV multipart upload, and response errors")
+    print("PASS: WAV uploads, response errors, and active-request cancellation on selection and unload")

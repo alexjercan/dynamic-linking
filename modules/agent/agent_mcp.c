@@ -1,0 +1,302 @@
+#include "agent_mcp.h"
+
+#include <string.h>
+
+#define RPC_VERSION "2.0"
+#define RPC_JSONRPC "jsonrpc"
+#define RPC_METHOD "method"
+#define RPC_ID "id"
+#define RPC_PARAMS "params"
+#define RPC_RESULT "result"
+#define RPC_ERROR "error"
+#define RPC_CODE "code"
+#define RPC_MESSAGE "message"
+#define RPC_INITIALIZE "initialize"
+#define RPC_INITIALIZED "notifications/initialized"
+#define RPC_CANCELLED "notifications/cancelled"
+#define RPC_PING "ping"
+#define RPC_TOOLS_LIST "tools/list"
+#define RPC_TOOLS_CALL "tools/call"
+#define MCP_PROTOCOL "protocolVersion"
+#define MCP_VERSION "2025-11-25"
+#define MCP_CAPABILITIES "capabilities"
+#define MCP_SERVER_INFO "serverInfo"
+#define MCP_TOOLS "tools"
+#define MCP_NAME "name"
+#define MCP_ARGUMENTS "arguments"
+#define MCP_CONTENT "content"
+#define MCP_STRUCTURED "structuredContent"
+#define MCP_IS_ERROR "isError"
+#define MCP_TYPE "type"
+#define MCP_TEXT "text"
+#define MCP_LIST "list_agents"
+#define MCP_SEND "send_message"
+#define MCP_CREATE "create_agent"
+#define MCP_DELETE "delete_agent"
+#define ARG_AGENT_ID "agent_id"
+#define ARG_HARNESS "harness"
+#define ARG_PROVIDER "provider"
+#define ARG_MODEL_ID "model_id"
+#define ARG_THINKING "thinking"
+#define ARG_REPLY_TO "reply_to"
+#define OUT_AGENTS "agents"
+#define OUT_SELF "self_id"
+#define OUT_STATE "state"
+#define OUT_MESSAGE_ID "message_id"
+#define OUT_IDLE "idle"
+#define OUT_ACTIVE "active"
+#define OUT_STOPPED "stopped"
+#define OUT_QUEUED "queued"
+#define OUT_CREATED "created"
+#define OUT_DELETED "deleted"
+#define SCHEMA_ID "{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295}"
+#define SCHEMA_TEXT "{\"type\":\"string\",\"minLength\":1}"
+#define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
+#define JSON_DEPTH 16
+#define RPC_ID_MAX 128
+
+typedef struct json_object Json;
+
+static const char tool_list[] = "{\"" MCP_TOOLS "\":["
+    "{\"name\":\"" MCP_LIST "\",\"description\":\"List Clanker agents, including your own ID.\","
+        SCHEMA_START "{}},\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" MCP_SEND "\",\"description\":\"Queue a message to another Clanker agent. "
+        "Use the received message ID as reply_to to link a reply. Does not wait for a reply.\","
+        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID ",\"" RPC_MESSAGE "\":" SCHEMA_TEXT ","
+        "\"" ARG_REPLY_TO "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\",\"" RPC_MESSAGE "\"]}},"
+    "{\"name\":\"" MCP_CREATE "\",\"description\":\"Launch a Clanker agent. For Pi, supply provider "
+        "and its model_id, or use provider/model as the model_id.\","
+        SCHEMA_START "{\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\""
+        AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\"]},"
+        "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT "},\"required\":[\""
+        MCP_NAME "\",\"" ARG_HARNESS "\",\"" ARG_MODEL_ID "\",\"" ARG_THINKING "\"]}},"
+    "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent, discarding its queued messages.\","
+        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\"]},"
+        "\"annotations\":{\"destructiveHint\":true}}]}";
+
+static Json *get(Json *obj, const char *key) {
+    Json *value = NULL;
+    json_object_object_get_ex(obj, key, &value);
+    return value;
+}
+
+static const char *string(Json *value, size_t max) {
+    if (!json_object_is_type(value, json_type_string)) return NULL;
+    const char *text = json_object_get_string(value);
+    size_t size = (size_t)json_object_get_string_len(value);
+    return size && size <= max && !memchr(text, '\0', size) ? text : NULL;
+}
+
+static void put_string(Json *obj, const char *key, const char *text) {
+    json_object_object_add(obj, key, json_object_new_string(text));
+}
+
+static void put_id(Json *obj, const char *key, uint32_t id) {
+    json_object_object_add(obj, key, json_object_new_int64(id));
+}
+
+static bool copy_arg(Json *args, const char *key, char *dst, size_t cap) {
+    const char *text = string(get(args, key), cap - 1);
+    if (!text) return false;
+    memcpy(dst, text, strlen(text) + 1);
+    return true;
+}
+
+static bool read_creation(Json *args, size_t count, Agent_Request *r) {
+    Json *value;
+    bool has_provider = json_object_object_get_ex(args, ARG_PROVIDER, &value);
+    if (count != (size_t)(4 + has_provider) || !copy_arg(args, MCP_NAME, r->name, sizeof r->name) ||
+        !copy_arg(args, ARG_HARNESS, r->provider, sizeof r->provider) ||
+        !copy_arg(args, ARG_MODEL_ID, r->model, sizeof r->model) ||
+        !copy_arg(args, ARG_THINKING, r->thinking, sizeof r->thinking)) return false;
+    if (!has_provider) return true;
+    const char *provider = string(value, sizeof r->model - 1);
+    if (!provider || strchr(provider, AGENT_PI_MODEL_SEPARATOR)) return false;
+    if (strcmp(r->provider, AGENT_PROVIDER_CLAUDE) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_CLAUDE) == 0;
+    if (strcmp(r->provider, AGENT_PROVIDER_AGY) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_AGY) == 0;
+    if (strcmp(r->provider, AGENT_PROVIDER_PI) != 0) return false;
+    size_t n = strlen(provider), model = strlen(r->model);
+    if (strncmp(r->model, provider, n) == 0 && r->model[n] == AGENT_PI_MODEL_SEPARATOR) return true;
+    if (n + 1 + model >= sizeof r->model) return false;
+    memmove(r->model + n + 1, r->model, model + 1);
+    memcpy(r->model, provider, n);
+    r->model[n] = AGENT_PI_MODEL_SEPARATOR;
+    return true;
+}
+
+static bool valid_message(const char *text) {
+    if (!text || !text[strspn(text, " \t\r\n")]) return false;
+    for (const unsigned char *c = (const unsigned char *)text; *c; ++c) {
+        if ((*c < ' ' && *c != '\t' && *c != '\r' && *c != '\n') || *c == 127) return false;
+    }
+    return true;
+}
+
+static uint32_t arg_id(Json *args, const char *key) {
+    Json *v = get(args, key);
+    if (!json_object_is_type(v, json_type_int)) return 0;
+    int64_t n = json_object_get_int64(v);
+    return n > 0 && n <= UINT32_MAX ? (uint32_t)n : 0;
+}
+
+static Json *envelope(Json *id, const char *key, Json *value) {
+    Json *response = json_object_new_object();
+    put_string(response, RPC_JSONRPC, RPC_VERSION);
+    json_object_object_add(response, RPC_ID, json_object_get(id));
+    json_object_object_add(response, key, value);
+    return response;
+}
+
+static Json *rpc_error(Json *id, int code, const char *text) {
+    Json *value = json_object_new_object();
+    json_object_object_add(value, RPC_CODE, json_object_new_int(code));
+    put_string(value, RPC_MESSAGE, text);
+    return envelope(id, RPC_ERROR, value);
+}
+
+static Json *tool_result(Json *data, const char *error) {
+    Json *result = json_object_new_object();
+    Json *content = json_object_new_array();
+    Json *item = json_object_new_object();
+    put_string(item, MCP_TYPE, MCP_TEXT);
+    put_string(item, MCP_TEXT, error ? error : json_object_to_json_string_ext(data, JSON_C_TO_STRING_PLAIN));
+    json_object_array_add(content, item);
+    json_object_object_add(result, MCP_CONTENT, content);
+    if (error) {
+        json_object_put(data);
+        json_object_object_add(result, MCP_IS_ERROR, json_object_new_boolean(true));
+    } else json_object_object_add(result, MCP_STRUCTURED, data);
+    return result;
+}
+
+static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
+    Agent_Reply reply;
+    agent_mcp_list(manager, &reply);
+    Json *list = json_object_new_array();
+    for (size_t i = 0; i < reply.count; ++i) {
+        const Agent_Summary *agent = &reply.agents[i];
+        Json *item = json_object_new_object();
+        put_id(item, ARG_AGENT_ID, agent->id);
+        put_string(item, MCP_NAME, agent->name);
+        put_string(item, ARG_HARNESS, agent->provider);
+        if (strcmp(agent->provider, AGENT_PROVIDER_PI) == 0) {
+            size_t n = (size_t)(strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) - agent->model);
+            json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)n));
+        } else {
+            put_string(item, ARG_PROVIDER, strcmp(agent->provider, AGENT_PROVIDER_CLAUDE) == 0 ?
+                       AGENT_MODEL_PROVIDER_CLAUDE : AGENT_MODEL_PROVIDER_AGY);
+        }
+        put_string(item, ARG_MODEL_ID, agent->model);
+        put_string(item, ARG_THINKING, agent->thinking);
+        put_string(item, OUT_STATE, !agent->running ? OUT_STOPPED : agent->busy ? OUT_ACTIVE : OUT_IDLE);
+        json_object_array_add(list, item);
+    }
+    put_id(data, OUT_SELF, caller);
+    json_object_object_add(data, OUT_AGENTS, list);
+}
+
+/* Bad tool arguments return Invalid params, not a result from a partial action. */
+static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *params) {
+    const char *name = string(get(params, MCP_NAME), 32);
+    Json *args = get(params, MCP_ARGUMENTS), *value;
+    if (!name || (json_object_object_get_ex(params, MCP_ARGUMENTS, &value) &&
+                  !json_object_is_type(args, json_type_object))) goto invalid;
+    size_t count = args ? json_object_object_length(args) : 0;
+    const char *error = NULL;
+    Json *data;
+    if (strcmp(name, MCP_LIST) == 0) {
+        if (count) goto invalid;
+        data = json_object_new_object();
+        list_agents(manager, caller, data);
+    } else if (strcmp(name, MCP_SEND) == 0) {
+        const char *message = string(get(args, RPC_MESSAGE), AGENT_PROMPT_CAP - 1);
+        uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;
+        bool has_reply = json_object_object_get_ex(args, ARG_REPLY_TO, &value);
+        if (!valid_message(message) || !target || count != (size_t)(2 + has_reply) || (has_reply && !reply)) goto invalid;
+        error = agent_mcp_send(manager, caller, target, message, reply, &serial);
+        data = json_object_new_object();
+        put_id(data, OUT_MESSAGE_ID, serial);
+        put_string(data, OUT_STATE, OUT_QUEUED);
+    } else if (strcmp(name, MCP_CREATE) == 0) {
+        Agent_Request r = {0};
+        if (!read_creation(args, count, &r)) goto invalid;
+        uint32_t created = 0;
+        error = agent_mcp_create(manager, caller, &r, &created);
+        data = json_object_new_object();
+        put_id(data, ARG_AGENT_ID, created);
+        put_string(data, OUT_STATE, OUT_CREATED);
+    } else if (strcmp(name, MCP_DELETE) == 0) {
+        uint32_t target = arg_id(args, ARG_AGENT_ID);
+        if (!target || count != 1) goto invalid;
+        error = agent_mcp_delete(manager, target);
+        data = json_object_new_object();
+        put_id(data, ARG_AGENT_ID, target);
+        put_string(data, OUT_STATE, OUT_DELETED);
+    } else goto invalid;
+    return envelope(id, RPC_RESULT, tool_result(data, error));
+
+invalid:
+    return rpc_error(id, -32602, "Invalid tool name or arguments");
+}
+
+bool agent_mcp_supports_version(const char *text, size_t length) {
+    static const char *const supported[] = {"2024-11-05", "2025-03-26", "2025-06-18", MCP_VERSION};
+    for (size_t i = 0; i < sizeof supported / sizeof *supported; ++i) {
+        if (strlen(supported[i]) == length && memcmp(text, supported[i], length) == 0) return true;
+    }
+    return false;
+}
+
+static Json *initialize(Json *params) {
+    const char *requested = string(get(params, MCP_PROTOCOL), 32);
+    if (!requested) return NULL;
+    const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_VERSION;
+    Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
+    put_string(value, MCP_PROTOCOL, version);
+    put_string(info, MCP_NAME, AGENT_MCP_NAME);
+    put_string(info, "version", "1.0.0");
+    json_object_object_add(rules, MCP_TOOLS, json_object_new_object());
+    json_object_object_add(value, MCP_CAPABILITIES, rules);
+    json_object_object_add(value, MCP_SERVER_INFO, info);
+    return value;
+}
+
+int agent_mcp_dispatch(void *manager, const char *authorization, const char *body,
+                       size_t length, Json **response) {
+    uint32_t caller = agent_mcp_authenticate(manager, authorization);
+    if (!caller) return 401;
+    struct json_tokener *parser = json_tokener_new_ex(JSON_DEPTH);
+    if (!parser) return 500;
+    json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    Json *frame = json_tokener_parse_ex(parser, body, (int)length);
+    bool parsed = json_tokener_get_error(parser) == json_tokener_success &&
+                  json_tokener_get_parse_end(parser) == length;
+    json_tokener_free(parser);
+    Json *id = NULL, *params = NULL;
+    bool has_id = json_object_object_get_ex(frame, RPC_ID, &id);
+    const char *method = string(get(frame, RPC_METHOD), 64);
+    const char *rpc = string(get(frame, RPC_JSONRPC), 3);
+    if (!parsed) *response = rpc_error(NULL, -32700, "Parse error");
+    else if (!method || !rpc || strcmp(rpc, RPC_VERSION) ||
+             (has_id && !json_object_is_type(id, json_type_int) && !string(id, RPC_ID_MAX))) {
+        *response = rpc_error(NULL, -32600, "Invalid request");
+    } else if (json_object_object_get_ex(frame, RPC_PARAMS, &params) &&
+               !json_object_is_type(params, json_type_object)) {
+        *response = rpc_error(id, -32602, "Invalid params");
+    } else if (!has_id) {
+        // Never execute tool calls sent as notifications.
+        int status = strcmp(method, RPC_INITIALIZED) == 0 || strcmp(method, RPC_CANCELLED) == 0 ? 202 : 400;
+        json_object_put(frame);
+        return status;
+    } else if (strcmp(method, RPC_TOOLS_CALL) == 0) {
+        *response = call_tool(manager, caller, id, params);
+    } else if (strcmp(method, RPC_INITIALIZE) == 0) {
+        Json *result = initialize(params);
+        *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32602, "Invalid protocol version");
+    } else if (strcmp(method, RPC_PING) == 0 || strcmp(method, RPC_TOOLS_LIST) == 0) {
+        Json *result = strcmp(method, RPC_PING) == 0 ? json_object_new_object() : json_tokener_parse(tool_list);
+        *response = envelope(id, RPC_RESULT, result);
+    } else *response = rpc_error(id, -32601, "Method not found");
+    json_object_put(frame);
+    return 200;
+}

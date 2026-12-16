@@ -8,6 +8,22 @@ struct json_object;
 
 #define AGENT_ARGV_CAP 24
 
+typedef struct {
+    const char *url;
+    const char *authorization;
+} Agent_Mcp;
+
+typedef struct {
+    char *argv[AGENT_ARGV_CAP];
+    char *const *envp;
+    /* Private storage. */
+    char *config_or_extension;
+    char *pi_provider;
+    char **child_env;
+    char *url_env;
+    char *authorization_env;
+} Agent_Launch;
+
 typedef enum {
     AGENT_TOOL_RUNNING,
     AGENT_TOOL_COMPLETE,
@@ -34,6 +50,7 @@ typedef struct Agent_Protocol {
     const char *model;
     const char *thinking;
     const char *cwd;
+    Agent_Mcp mcp;
     struct json_object *session_id;
     struct json_object *pi_error;
     struct json_object *claude_model;
@@ -50,10 +67,11 @@ typedef struct Agent_Protocol {
  * Transport must be ready before start. Claude and Pi signal ready immediately;
  * AGY signals ready after negotiation. Only one prompt may run at a time.
  * Callbacks are synchronous; copy strings to retain them. Defer transport
- * teardown and free until the protocol call returns. */
+ * teardown and free until the protocol call returns. Keep MCP strings alive
+ * until agent_protocol_free. */
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
-                          const char *cwd, Agent_Protocol_IO io);
+                          const char *cwd, Agent_Mcp mcp, Agent_Protocol_IO io);
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
 bool agent_protocol_cancel(Agent_Protocol *p);
 bool agent_protocol_can_steer(const Agent_Protocol *p);
@@ -61,7 +79,12 @@ bool agent_protocol_steer(Agent_Protocol *p, const char *message);
 void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);
-bool agent_protocol_argv(const char *provider, const char *model,
-                         const char *thinking, char *argv[AGENT_ARGV_CAP]);
+/* Use a zero-initialized launch and an absolute repository cwd. Arguments and
+ * environment are valid until free_launch; keep model, thinking, and envp alive
+ * until then. Never log argv or envp. Failure leaves launch zero-initialized. */
+bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
+                                   const char *model, const char *thinking,
+                                   const char *cwd, Agent_Mcp mcp, char *const envp[]);
+void agent_protocol_free_launch(Agent_Launch *launch);
 
 #endif

@@ -2,32 +2,18 @@
 
 #include "../../src/module.h"
 #include "../../src/ui.h"
-#include "agent_ipc.h"
+#include "agent_manager.h"
 #include "connections.h"
 #include "voice_capture.h"
 
-#include <limits.h>
-
-#define AIDS_IMPLEMENTATION
-#include "../../vendor/aids.h"
-#undef AIDS_IMPLEMENTATION
-
-#include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
-#include <poll.h>
+#include <limits.h>
 #include <raylib.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
 
 #define CHAT_MARGIN 18
 #define COMPACT_MARGIN 12
@@ -53,8 +39,8 @@
 #define NARROW_TOOLTIP_WIDTH 190
 #define COMPOSER_GAP 8
 #define COMPOSER_ICON_WIDTH 30
-#define COMPOSER_CANCEL_WIDTH 68
-#define COMPOSER_CANCEL_LABEL "Cancel"
+#define COMPOSER_BUTTON_SIZE 26
+#define COMPOSER_STOP_ICON_SIZE 10
 enum {
     SMALL_TEXT_SIZE = 17,
     LABEL_SIZE = 19,
@@ -80,51 +66,30 @@ enum {
 #define MIN_UI_SCALE 0.8f
 #define MAX_UI_SCALE 1.4f
 #define REFRESH_SECONDS 0.25
-#define RETRY_SECONDS 1.0
-#define REQUEST_SECONDS 3.0
-#define AGENT_HISTORY_PACKETS_PER_PUMP 16
-#define NULL_DEVICE "/dev/null"
 #define PROMPT_MAX_ROWS 5
 #define FIELD_PADDING 4
 #define CONTROL_FADE_RATE 12.0f
 #define CARET_PERIOD 1.0
 
-extern char **environ;
-
 // Palette: https://github.com/blazkowolf/gruber-darker.nvim
 
-// The service owns the agents, selection, and transcripts. This state is disposable.
+static Agent_Manager *manager;
+static bool tried_manager;
+// The manager owns the registry and transcripts. The UI cache is disposable.
 static Agent_Reply view;
 static Aids_String_Builder transcript = {.items.item_size = 1};
-static bool transcript_loading;
+static Aids_String_Builder history_delta = {.items.item_size = 1};
 static bool transcript_layout_dirty = true;
 typedef struct { size_t byte; int y; } Transcript_Row;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
 static int transcript_layout_width, transcript_height;
-static bool connected;
-static const char *transport_notice;
+static const char *registry_notice;
 static const char *notice;
 static const char text_limit_notice[] = "Text field is full.";
 static char action_status[AGENT_STATUS_CAP];
-static char transport_detail[AGENT_STATUS_CAP];
-static double next_refresh, next_spawn;
-static pid_t service_child;
-
-// Every generation runs in the loader process, so getpid() names the same directory.
-static char agent_dir[sizeof ((struct sockaddr_un *)0)->sun_path];
-static char agent_socket[sizeof ((struct sockaddr_un *)0)->sun_path];
-
-static struct {
-    int fd;
-    enum { CONNECTING, SENDING, RECEIVING, RECEIVING_HISTORY } phase;
-    Agent_Request request;
-    Agent_Reply reply;
-    size_t history_left, live_left;
-    bool history_changed;
-    double deadline;
-} ipc = {.fd = -1};
+static double next_refresh;
 static Agent_Request queued;
-static Voice_Capture voice = {.capture = -1, .request = -1};
+static Voice_Capture voice = {.capture = -1};
 static char voice_notice[AGENT_STATUS_CAP];
 
 static char draft[AGENT_PROMPT_CAP];
@@ -155,9 +120,17 @@ static bool chat_modal_open(void) {
     return agent_editor.open || settings_open;
 }
 
+static const Agent_Summary *agent_summary(uint32_t id) {
+    for (size_t i = 0; i < view.count; ++i) {
+        if (view.agents[i].id == id) return &view.agents[i];
+    }
+    return NULL;
+}
+
 static const Agent_Summary *selected_agent(void) {
     static const Agent_Summary none;
-    return view.id ? &view.agents[view.id - 1] : &none;
+    const Agent_Summary *agent = agent_summary(view.id);
+    return agent ? agent : &none;
 }
 static bool sidebar_open = true;
 static int sidebar_top;
@@ -254,9 +227,9 @@ static const struct {
     size_t level_count;
 } harnesses[] = {
     HARNESS(AGENT_PROVIDER_PI, "pi", NULL, pi_models, AGENT_PI_THINKING_LEVELS),
-    HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", "anthropic", claude_models,
+    HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", AGENT_MODEL_PROVIDER_CLAUDE, claude_models,
             AGENT_CLAUDE_THINKING_LEVELS),
-    HARNESS(AGENT_PROVIDER_AGY, "AGY", "google", agy_models, AGENT_AGY_THINKING_LEVELS),
+    HARNESS(AGENT_PROVIDER_AGY, "AGY", AGENT_MODEL_PROVIDER_AGY, agy_models, AGENT_AGY_THINKING_LEVELS),
 };
 
 typedef struct {
@@ -285,63 +258,33 @@ static Model_Info model_info(const Agent_Summary *agent) {
     return (Model_Info){aids_string_slice_from_cstr("n/a"), agent->model};
 }
 
-static void reap_service(void) {
-    if (service_child <= 0) return;
-    pid_t result = waitpid(service_child, NULL, WNOHANG);
-    if (result == service_child || (result < 0 && errno == ECHILD)) {
-        service_child = 0;
-    }
-}
-
-static void close_request(void) {
-    if (ipc.fd >= 0) close(ipc.fd);
-    ipc.fd = -1;
-}
-
 __attribute__((destructor)) static void unload(void) {
     connections_destroy(&connections);
     voice_cancel(&voice);
-    close_request();
+    agent_manager_destroy(manager);
+    aids_string_builder_free(&history_delta);
     aids_string_builder_free(&transcript);
     aids_array_free(&transcript_rows);
-    reap_service();
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
         Font font = chat_fonts[chat_font_sizes[i]];
         if (font.texture.id) UnloadFont(font);
     }
 }
 
-static bool set_agent_paths(void) {
-    long loader = (long)getpid();
-    int dir = snprintf(agent_dir, sizeof agent_dir, AGENT_DIR_FORMAT, loader);
-    int path = snprintf(agent_socket, sizeof agent_socket, AGENT_DIR_FORMAT "/" AGENT_SOCKET_NAME,
-                        loader);
-    return dir > 0 && (size_t)dir < sizeof agent_dir && path > 0 && (size_t)path < sizeof agent_socket;
+static void *reload_state(uint32_t *version) {
+    *version = AGENT_MANAGER_STATE_VERSION;
+    return manager;
 }
 
-static void start_service(double now) {
-    if (service_child > 0 || now < next_spawn) return;
-    next_spawn = now + REQUEST_SECONDS;
-    posix_spawn_file_actions_t actions;
-    int result = posix_spawn_file_actions_init(&actions);
-    if (result == 0) {
-        result = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO,
-                                                 NULL_DEVICE, O_RDONLY, 0);
-        if (result == 0) {
-            char *argv[] = {AGENT_SERVICE_PATH, agent_socket, NULL};
-            pid_t child;
-            result = posix_spawn(&child, AGENT_SERVICE_PATH, &actions, NULL, argv, environ);
-            if (result == 0) service_child = child;
-        }
-        posix_spawn_file_actions_destroy(&actions);
-    }
-    if (result == 0) {
-        transport_notice = "Starting agent service...";
-    } else {
-        snprintf(transport_detail, sizeof transport_detail, "Could not start %s: %s",
-                 AGENT_SERVICE_PATH, strerror(result));
-        transport_notice = transport_detail;
-    }
+static bool adopt_state(void *state, uint32_t version) {
+    // Both generations run on the window thread. The manager holds no callbacks.
+    if (manager || !agent_manager_adopt(state, version)) return false;
+    manager = state;
+    return true;
+}
+
+static void release_state(void) {
+    manager = NULL;
 }
 
 // A refresh is a GET of the selected agent. Every other request is a user action.
@@ -349,72 +292,7 @@ static bool is_action(const Agent_Request *request) {
     return request->command != AGENT_GET || request->id != AGENT_SELECTED_ID;
 }
 
-static void request_failed(const char *message, double now) {
-    if (is_action(&ipc.request)) {
-        notice = ipc.phase >= RECEIVING ? "No reply; action may have run. Not retried." : message;
-    } else if (queued.command != 0) {
-        notice = "Connection lost before action was sent.";
-        queued.command = 0;
-    }
-    close_request();
-    if (transcript_loading) {
-        aids_string_builder_clear(&transcript);
-        transcript_loading = false;
-        transcript_layout_dirty = true;
-    }
-    view.history_end = 0;
-    connected = false;
-    transport_notice = message;
-    next_refresh = now + RETRY_SECONDS;
-}
-
-static void connect_failed(int error, double now) {
-    request_failed("Agent service unavailable.", now);
-    // These errors mean there was no listener. A full listen queue is not absence.
-    if (error == ENOENT || error == ECONNREFUSED) start_service(now);
-}
-
-static void open_request(const Agent_Request *request, double now) {
-    ipc.request = *request;
-    ipc.request.history_id = view.id;
-    ipc.request.history_at = view.history_end;
-    ipc.phase = CONNECTING;
-    ipc.deadline = now + REQUEST_SECONDS;
-    struct sockaddr_un address = {.sun_family = AF_UNIX};
-    if (!set_agent_paths()) {
-        request_failed("Agent socket path is too long.", now);
-        return;
-    }
-    // A missing directory means no service yet. Anything else must be private to this user.
-    struct stat info;
-    if (lstat(agent_dir, &info) == 0 ? !agent_private_dir(agent_dir) : errno != ENOENT) {
-        snprintf(transport_detail, sizeof transport_detail,
-                 "%s is not a private directory owned by this user.", agent_dir);
-        request_failed(transport_detail, now);
-        return;
-    }
-    memcpy(address.sun_path, agent_socket, strlen(agent_socket) + 1);
-    ipc.fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (ipc.fd < 0) {
-        request_failed("Could not open agent socket.", now);
-        return;
-    }
-    if (connect(ipc.fd, (const struct sockaddr *)&address, sizeof address) == 0) {
-        ipc.phase = SENDING;
-    } else if (errno != EINPROGRESS) {
-        connect_failed(errno, now);
-    }
-}
-
-static void accept_reply(Agent_Reply *reply, double now) {
-    for (uint32_t i = 0; i < reply->count; ++i) {
-        Agent_Summary *agent = &reply->agents[i];
-        agent->name[sizeof agent->name - 1] = '\0';
-        agent->provider[sizeof agent->provider - 1] = '\0';
-        agent->model[sizeof agent->model - 1] = '\0';
-        agent->thinking[sizeof agent->thinking - 1] = '\0';
-    }
-    reply->status[sizeof reply->status - 1] = '\0';
+static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
     if (reply->id != view.id) {
         all_tools_open = false;
         tool_override = 0;
@@ -425,116 +303,82 @@ static void accept_reply(Agent_Reply *reply, double now) {
         follow_transcript();
         draft[0] = '\0';
     }
-    if (reply->id != view.id || (reply->ok && ipc.request.command == AGENT_PROMPT)) {
+    if (reply->id != view.id || (reply->ok && request->command == AGENT_PROMPT)) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
-    if (reply->ok && (ipc.request.command == AGENT_CREATE || ipc.request.command == AGENT_EDIT)) {
+    if (reply->ok && (request->command == AGENT_CREATE || request->command == AGENT_EDIT)) {
         agent_editor.open = false;
         draft_edit.focused = true;
         draft_edit.blink_start = now;
     }
-    if (reply->ok && ipc.request.command == AGENT_PROMPT) {
+    if (reply->ok && request->command == AGENT_PROMPT) {
         draft[0] = '\0';
         follow_transcript();
     }
-    if (is_action(&ipc.request) && !reply->ok) {
+    if (is_action(request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
                  reply->status[0] ? reply->status : "Agent did not confirm the action.");
         notice = action_status;
     }
     view = *reply;
-    close_request();
-    connected = true;
-    transport_notice = NULL;
-    next_refresh = now + REFRESH_SECONDS;
 }
 
-static void pump_request(double now) {
-    if (ipc.fd < 0) return;
-    if (now >= ipc.deadline) {
-        request_failed("Agent request timed out.", now);
+static bool update_transcript(const Agent_Reply *reply) {
+    size_t at = reply->history_at, count = history_delta.items.count;
+    if (count >= SIZE_MAX - at) return false;
+    size_t size = at + count + 1;
+    bool changed = reply->id != view.id || reply->history_at != reply->history_end ||
+                   size != transcript.items.count ||
+                   (count && memcmp(transcript.items.items + at, history_delta.items.items, count));
+    if (!changed) return true;
+    if (size > transcript.items.capacity) {
+        // Preserve the last valid transcript on allocation failure.
+        void *bytes = realloc(transcript.items.items, size);
+        if (!bytes) return false;
+        transcript.items.items = bytes;
+        transcript.items.capacity = size;
+    }
+    if (count) memcpy(transcript.items.items + at, history_delta.items.items, count);
+    transcript.items.items[size - 1] = '\0';
+    transcript.items.count = size;
+    transcript_layout_dirty = true;
+    return true;
+}
+
+static void refresh_registry(Agent_Request request, double now) {
+    Agent_Reply reply;
+    request.history_id = view.id;
+    request.history_at = view.history_end;
+    next_refresh = now + REFRESH_SECONDS;
+    if (!agent_manager_request(manager, &request, &reply, &history_delta)) {
+        registry_notice = "Could not read agent history.";
+    } else if (!update_transcript(&reply)) {
+        registry_notice = "Could not allocate chat transcript.";
+    } else {
+        registry_notice = NULL;
+        accept_reply(&request, &reply, now);
         return;
     }
-    if (ipc.phase == CONNECTING) {
-        struct pollfd poll_fd = {.fd = ipc.fd, .events = POLLOUT};
-        if (poll(&poll_fd, 1, 0) <= 0) return;
-        int error = 0;
-        socklen_t size = sizeof error;
-        if (getsockopt(ipc.fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0) error = errno;
-        if (error != 0) {
-            connect_failed(error, now);
-            return;
+    if (is_action(&request)) {
+        // The command already ran. Do not retry it on snapshot failure.
+        notice = reply.ok ? "Action applied, but chat history could not be displayed." : NULL;
+        if (!reply.ok) {
+            snprintf(action_status, sizeof action_status, "%s", reply.status);
+            notice = action_status;
         }
-        ipc.phase = SENDING;
+        if (reply.ok && request.command == AGENT_PROMPT) draft[0] = '\0';
+        if (reply.ok && (request.command == AGENT_CREATE || request.command == AGENT_EDIT)) {
+            agent_editor.open = false;
+        }
     }
-    if (ipc.phase == SENDING) {
-        ssize_t size = send(ipc.fd, &ipc.request, sizeof ipc.request, MSG_NOSIGNAL);
-        if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
-        if (size != (ssize_t)sizeof ipc.request) {
-            if (size >= 0) ipc.phase = RECEIVING;
-            request_failed("Could not send agent request.", now);
-            return;
-        }
-        // Never send this packet again, even if the peer closes without a reply.
-        ipc.phase = RECEIVING;
-    }
-    if (ipc.phase == RECEIVING) {
-        Agent_Reply *r = &ipc.reply;
-        ssize_t size = recv(ipc.fd, r, sizeof *r, MSG_TRUNC);
-        if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
-        if (size != (ssize_t)sizeof *r || r->count > AGENT_LIMIT || r->id > r->count ||
-            r->history_at > r->history_end || r->history_end >= SIZE_MAX ||
-            r->live_size >= SIZE_MAX - r->history_end ||
-            (r->history_at && (r->id != view.id || r->history_at != view.history_end ||
-                              r->history_at >= transcript.items.count))) {
-            request_failed("Agent reply missing or invalid. Restart Clanker after rebuilding.", now);
-            return;
-        }
-        ipc.history_changed = r->id != view.id || r->history_end != r->history_at ||
-                              r->history_at + r->live_size + 1 != transcript.items.count;
-        ipc.history_left = r->history_end - r->history_at;
-        ipc.live_left = r->live_size;
-        transcript.items.count = r->history_at;
-        transcript_loading = true;
-        ipc.phase = RECEIVING_HISTORY;
-    }
-    for (unsigned i = 0; i < AGENT_HISTORY_PACKETS_PER_PUMP && (ipc.history_left || ipc.live_left); ++i) {
-        unsigned char bytes[AGENT_HISTORY_CHUNK];
-        size_t *left = ipc.history_left ? &ipc.history_left : &ipc.live_left;
-        size_t expected = *left > sizeof bytes ? sizeof bytes : *left;
-        ssize_t size = recv(ipc.fd, bytes, sizeof bytes, MSG_TRUNC);
-        if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
-        if (size != (ssize_t)expected || (transcript.items.count == 0 && bytes[0] != AGENT_RECORD_SEPARATOR) ||
-            memchr(bytes, 0, expected)) {
-            request_failed("Agent transcript packet missing or invalid.", now);
-            return;
-        }
-        if (!ipc.history_changed) {
-            ipc.history_changed = memcmp(transcript.items.items + transcript.items.count, bytes, expected) != 0;
-        }
-        if (aids_string_builder_append_slice(&transcript, aids_string_slice_from_parts(bytes, expected)) != AIDS_OK) {
-            request_failed("Could not allocate chat transcript.", now);
-            return;
-        }
-        *left -= expected;
-        ipc.deadline = now + REQUEST_SECONDS;
-    }
-    if (ipc.history_left || ipc.live_left) return;
-    if (aids_string_builder_appendc(&transcript, '\0') != AIDS_OK) {
-        request_failed("Could not allocate chat transcript.", now);
-        return;
-    }
-    transcript_loading = false;
-    transcript_layout_dirty |= ipc.history_changed;
-    accept_reply(&ipc.reply, now);
 }
 
 static bool action_pending(void) {
-    return queued.command != 0 || (ipc.fd >= 0 && is_action(&ipc.request));
+    return queued.command != 0;
 }
 
 static bool queue_action(enum Agent_Command command, uint32_t id) {
-    if (!connected || action_pending()) return false;
+    if (!manager || action_pending()) return false;
     queued = (Agent_Request){.command = command, .id = id};
     notice = NULL;
     return true;
@@ -927,7 +771,9 @@ static Chat_Message next_message(const char **cursor) {
     result.user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
-    else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
+    else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
+        start += sizeof AGENT_TRANSCRIPT_PEER - 1;
+    } else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
         start += sizeof AGENT_TRANSCRIPT_ASSISTANT - 1;
     } else if (*start == AGENT_RECORD_SEPARATOR) ++start;
     const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
@@ -1132,7 +978,6 @@ static size_t first_visible_row(const Transcript_Row *rows, size_t count, int of
 }
 
 static void draw_transcript(int top, int bottom) {
-    if (transcript_loading) return;
     const char *text = (const char *)transcript.items.items;
     if (bottom <= top || !transcript.items.count || !*text) {
         transcript_scroll.dragging = false;
@@ -1172,7 +1017,7 @@ static void draw_transcript(int top, int bottom) {
 
 static const char *status_message(void) {
     if (notice) return notice;
-    if (transport_notice) return transport_notice;
+    if (registry_notice) return registry_notice;
     if (view.status[0] && strcmp(view.status, AGENT_STATUS_READY) &&
         strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STARTING)) {
         return view.status;
@@ -1239,6 +1084,17 @@ static bool action_button(Rectangle box, const char *text, bool enabled, bool pr
     return click(hover);
 }
 
+static bool stop_button(Rectangle box, bool enabled) {
+    bool hover = control_hover(box, enabled);
+    DrawRectangleRec(box, hover ? clanker_gruber.hover : clanker_gruber.surface);
+    DrawRectangleLinesEx(box, 1, hover ? error_color : clanker_gruber.border);
+    Rectangle icon = {box.x + (box.width - COMPOSER_STOP_ICON_SIZE) / 2,
+                      box.y + (box.height - COMPOSER_STOP_ICON_SIZE) / 2,
+                      COMPOSER_STOP_ICON_SIZE, COMPOSER_STOP_ICON_SIZE};
+    DrawRectangleRec(icon, !enabled ? clanker_gruber.border : hover ? error_color : clanker_gruber.text);
+    return click(hover);
+}
+
 static size_t thinking_index(size_t h, const char *level) {
     if (h >= COUNT_OF(harnesses)) return AGENT_THINKING_LEVEL_LIMIT;
     for (size_t i = 0; i < harnesses[h].level_count; ++i) {
@@ -1248,6 +1104,8 @@ static size_t thinking_index(size_t h, const char *level) {
 }
 
 static void open_editor(uint32_t id) {
+    const Agent_Summary *agent = agent_summary(id);
+    if (id && !agent) return;
     agent_editor.open = true;
     agent_editor.id = id;
     agent_editor.menu = NO_MENU;
@@ -1256,8 +1114,7 @@ static void open_editor(uint32_t id) {
     agent_editor.existing_model[0] = '\0';
     agent_editor.name[0] = '\0';
     agent_editor.thinking = thinking_index(agent_editor.harness, AGENT_THINKING_MEDIUM);
-    if (id) {
-        const Agent_Summary *agent = &view.agents[id - 1];
+    if (agent) {
         size_t h = harness_index(agent->provider);
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = thinking_index(h, agent->thinking);
@@ -1407,7 +1264,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int field = compact ? 30 : DIALOG_ROW_HEIGHT, segment = compact ? 27 : 36;
     int label_row = label_top + DIALOG_LABEL_SIZE + label_gap;
     int pad_bottom = compact ? 8 : 22;
-    const char *status = notice ? notice : transport_notice;
+    const char *status = notice ? notice : registry_notice;
     int status_space = status ? SMALL_TEXT_SIZE + 4 : 0;
     int height = header + 4 * label_row + 3 * field + segment + pad_bottom + status_space + footer;
     int w = clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH), x = (GetScreenWidth() - w) / 2;
@@ -1481,13 +1338,13 @@ static void draw_editor(int bottom, bool accept_input) {
     const char *save = agent_editor.id ? "Save Changes" : "Create Agent";
     int save_width = text_width(save, LABEL_SIZE) + 30;
     bool submit = action_button((Rectangle){right - save_width, button_y, save_width, button_height},
-                                save, controls && connected, true);
+                                save, controls && manager, true);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
     } else if (click(close_hover) || cancel) {
         close_editor();
-    } else if (submit || (controls && connected && IsKeyPressed(KEY_ENTER))) {
+    } else if (submit || (controls && manager && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
 }
@@ -1497,7 +1354,6 @@ static const Color working_color = {0x73, 0xc9, 0x36, 255};
 typedef struct { const char *label; Color color; } Activity;
 
 static Activity agent_activity(const Agent_Summary *agent) {
-    if (!connected) return (Activity){"Disconnected", clanker_gruber.disabled};
     if (!agent->running) return (Activity){"Error", error_color};
     if (agent->busy) return (Activity){"Working", working_color};
     return (Activity){"Idle", clanker_gruber.accent};
@@ -1571,13 +1427,13 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
 }
 
 static int layout_settings_body(int x, int y, int width, time_t now, bool draw) {
-    static const struct {
+    const struct {
         const char *name, *meta;
         const ConnectionAccount *account;
         const ConnectionProbe *probe;
     } accounts[] = {
-        {"OpenAI Codex", "Pi / openai-codex", &connections.codex, &connections.codex_probe},
-        {"Claude Code", "Claude Code / Anthropic", &connections.claude, &connections.claude_probe},
+        {"OpenAI Codex", "Pi / openai-codex", &connections.codex, connections.codex_probe},
+        {"Claude Code", "Claude Code / Anthropic", &connections.claude, connections.claude_probe},
         {"Gemini (AGY)", "AGY / Google", &connections.agy, NULL},
     };
     int top = y;
@@ -1598,7 +1454,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, bool draw) 
         if (!count && account->status != CONNECTION_CHECKING) {
             message = account->status == CONNECTION_CONNECTED && !account->quota_count ?
                       "Usage limits not reported" : "Usage limits unavailable";
-            if (account->status == CONNECTION_CONNECTED && accounts[i].probe &&
+            if (account->status == CONNECTION_CONNECTED &&
                 connection_probe_running(accounts[i].probe)) message = "Checking usage limits...";
         }
         int usage_y = y + SETTINGS_CARD_PADDING + LABEL_SIZE + SMALL_TEXT_SIZE + SETTINGS_GAP;
@@ -1704,18 +1560,18 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         DrawRectangleRec((Rectangle){x + sidebar_width - SIDEBAR_PADDING / 2, list_y + offset, 2, thumb},
                          clanker_gruber.muted);
     }
-    bool editable = interactive && !action_pending() && !voice_active(&voice);
-    bool enabled = connected && editable;
+    bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
     bool narrow = GetScreenWidth() <= NARROW_WIDTH;
     int gap = narrow ? 4 : 9;
     for (int i = 0; i < rows; ++i) {
-        uint32_t id = (uint32_t)(sidebar_top + i + 1);
+        size_t row_index = (size_t)(sidebar_top + i);
         int y = list_y + i * stride;
-        if (id > view.count) {
-            if (action_button((Rectangle){left, y + 8, width, 39}, "+ New Agent", editable, false)) open_editor(0);
+        if (row_index == view.count) {
+            if (action_button((Rectangle){left, y + 8, width, 39}, "+ New Agent", enabled, false)) open_editor(0);
             break;
         }
-        const Agent_Summary *agent = &view.agents[id - 1];
+        const Agent_Summary *agent = &view.agents[row_index];
+        uint32_t id = agent->id;
         Rectangle row = {left, y, width, SIDEBAR_ROW_HEIGHT};
         int cy = y + SIDEBAR_ROW_HEIGHT / 2;
         Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
@@ -1745,7 +1601,8 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
 }
 
 static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
-    const Agent_Summary *agent = &view.agents[tip.id - 1];
+    const Agent_Summary *agent = agent_summary(tip.id);
+    if (!agent) return;
     Model_Info info = model_info(agent);
     Activity activity = agent_activity(agent);
     int screen = GetScreenWidth();
@@ -1896,7 +1753,7 @@ static void draw_chat(int workspace_bottom) {
     bool draft_enabled = view.id && !action_pending();
     const Agent_Summary *agent = selected_agent();
     Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
-    int field_width = chat_width - 2 * COMPOSER_ICON_WIDTH - (view.id ? COMPOSER_CANCEL_WIDTH : 0);
+    int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
     Editor preview = draft_edit;
     Editor *editor = modal ? &preview : &draft_edit;
     update_field(editor, draft, sizeof draft, &layout, prompt_bottom, field_width, draft_enabled && !modal, true);
@@ -1924,11 +1781,12 @@ static void draw_chat(int workspace_bottom) {
     text_field(editor, &layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
     Aids_String_Slice prompt = aids_string_slice_from_cstr(draft);
     aids_string_slice_trim(&prompt);
-    bool controls = !modal && connected && draft_enabled && agent->running;
+    bool controls = !modal && manager && draft_enabled && agent->running;
     bool can_send = controls && !voice_active(&voice) &&
                     (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
     bool can_cancel = controls && (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
-    Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - 13, COMPOSER_ICON_WIDTH - 4, 26};
+    Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - COMPOSER_BUTTON_SIZE / 2,
+                      COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
     bool send_hover = control_hover(send, can_send);
     if (send_hover) DrawRectangleRec(send, clanker_gruber.hover);
     if (view.id) {
@@ -1937,8 +1795,8 @@ static void draw_chat(int workspace_bottom) {
     }
     bool cancel_clicked = false;
     if (agent->busy) {
-        Rectangle cancel = {send.x - COMPOSER_CANCEL_WIDTH, send.y, COMPOSER_CANCEL_WIDTH - 4, send.height};
-        cancel_clicked = action_button(cancel, COMPOSER_CANCEL_LABEL, can_cancel, false);
+        Rectangle stop = {send.x - COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
+        cancel_clicked = stop_button(stop, can_cancel);
     }
     composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
     draw_burger(toggle, !modal);
@@ -1946,7 +1804,14 @@ static void draw_chat(int workspace_bottom) {
 }
 
 static void update(float delta_seconds) {
+    if (!manager && !tried_manager) {
+        tried_manager = true;
+        manager = agent_manager_create();
+        if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
+    }
+    if (manager) agent_manager_tick(manager);
     connections_pump(&connections);
+    poll_voice();
     if (!load_chat_fonts()) return;
     int bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
@@ -1954,9 +1819,6 @@ static void update(float delta_seconds) {
     over_field = over_message = over_control = false;
     layout_chat();
     double now = GetTime();
-    reap_service();
-    pump_request(now);
-    poll_voice();
     bool editor_was_open = agent_editor.open, settings_was_open = settings_open;
     draw_chat(bottom);
     if (settings_open) {
@@ -1969,19 +1831,19 @@ static void update(float delta_seconds) {
     while (GetCharPressed()) {}
     SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
-    if (ipc.fd < 0) {
-        if (queued.command != 0) {
-            open_request(&queued, now);
-            queued.command = 0;
-        } else if (now >= next_refresh) {
-            const Agent_Request refresh = {.command = AGENT_GET, .id = AGENT_SELECTED_ID};
-            open_request(&refresh, now);
-        }
-        pump_request(now);
+    if (!manager) return;
+    if (queued.command != 0) {
+        refresh_registry(queued, now);
+        queued.command = 0;
+    } else if (now >= next_refresh) {
+        refresh_registry((Agent_Request){.command = AGENT_GET, .id = AGENT_SELECTED_ID}, now);
     }
 }
 
 const struct ClankerModule *clanker_module(void) {
-    static const struct ClankerModule module = {.abi = CLANKER_ABI, .update = update};
+    static const struct ClankerModule module = {
+        .abi = CLANKER_ABI, .update = update,
+        .reload_state = reload_state, .adopt_state = adopt_state, .release_state = release_state,
+    };
     return &module;
 }

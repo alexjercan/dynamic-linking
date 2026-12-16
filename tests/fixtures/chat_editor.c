@@ -44,7 +44,8 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
 }
 
 static void test_composer_actions(void) {
-    connected = true;
+    manager = agent_manager_create();
+    assert(manager);
     view.id = 1;
     strcpy(draft, "Keep this draft");
     key = KEY_ESCAPE;
@@ -178,8 +179,12 @@ int main(void) {
     const char *cursor = AGENT_TRANSCRIPT_ASSISTANT "earlier reply" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
                          AGENT_TRANSCRIPT_TOOL "1 Read [Failed]\nnotes.txt\nOutput:\nuseful text"
                          AGENT_TRANSCRIPT_ASSISTANT "streaming";
-    view.id = 1;
+    // A selected ID need not be a valid array index after a deletion.
+    view.id = 19;
+    view.count = 1;
+    view.agents[0].id = 19;
     view.agents[0].busy = AGENT_ACTIVE;
+    assert(selected_agent() == &view.agents[0]);
     Chat_Message message = next_message(&cursor);
     assert(!message.user && message.text.len == strlen("earlier reply"));
     message = next_message(&cursor);

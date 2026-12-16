@@ -1,18 +1,25 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "connections.h"
-
-#include <limits.h>
-
-#define AIDS_IMPLEMENTATION
 #include "../../vendor/aids.h"
-#undef AIDS_IMPLEMENTATION
 
+#include <errno.h>
+#include <fcntl.h>
 #include <json-c/json.h>
 #include <math.h>
-#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
+#define CONNECTION_CODEX "codex"
+#define CONNECTION_CLAUDE "claude"
+#define CONNECTION_DEV_NULL "/dev/null"
 #define CODEX_APP_SERVER "app-server"
 #define CODEX_LISTEN "--listen"
 #define CODEX_STDIO "stdio://"
@@ -72,85 +79,136 @@
 #define RPC_RESETS_AT "resetsAt"
 
 enum { RPC_NOTIFICATION, RPC_INITIALIZE_ID, RPC_ACCOUNT_ID, RPC_RATE_LIMITS_ID };
-enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_REAP_INTERVAL_MS = 20, SECONDS_PER_MINUTE = 60,
+enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_INPUT_CAP = 1024, PROBE_READ_CAP = 16 * 1024,
+       PROBE_LINES_PER_FRAME = 16, SECONDS_PER_MINUTE = 60,
        SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE, SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR };
 
-typedef struct {
-    pid_t pid;
-    int fd;
-    int64_t deadline_ms;
-    unsigned long head, end;
-    char data[PROBE_OUTPUT_CAP];
-} Probe;
+typedef enum { CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, STOPPED } ProbePhase;
 
-// The loader's endpoint never sends input. Readiness on this side means cancel.
-// This also catches loader exit without a destructor (for example, SIGKILL).
-static bool probe_wait(const Probe *probe, int fd, short events, int max_ms)
+struct ConnectionProbe {
+    pid_t pid; // Also owns this process group until waitpid reaps its leader.
+    int input, output;
+    int64_t deadline_ms;
+    ProbePhase phase;
+    size_t sent, queued, head, end;
+    char pending[PROBE_INPUT_CAP], data[PROBE_OUTPUT_CAP];
+};
+
+typedef struct ConnectionProbe Probe;
+
+static int64_t probe_now_ms(void)
 {
-    struct pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {fd, events, 0}};
-    for (;;) {
-        int64_t now = connection_now_ms();
-        if (now < 0 || now >= probe->deadline_ms) return false;
-        int timeout = (int)(probe->deadline_ms - now);
-        if (max_ms >= 0 && max_ms < timeout) timeout = max_ms;
-        int ready = poll(fds, 2, timeout);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready < 0 || fds[0].revents) return false;
-        return fd < 0 ? ready == 0 : fds[1].revents != 0;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void probe_close(int *fd)
+{
+    if (*fd >= 0) close(*fd);
+    *fd = -1;
+}
+
+static bool probe_pipe(int fds[2], unsigned int parent_end)
+{
+    if (pipe2(fds, O_CLOEXEC) < 0) return false;
+    // File actions must also work if the host started with stdio closed.
+    for (unsigned int i = 0; i < 2; i++) {
+        if (fds[i] > STDERR_FILENO) continue;
+        int fd = fcntl(fds[i], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (fd < 0) goto fail;
+        close(fds[i]);
+        fds[i] = fd;
     }
+    if (fcntl(fds[parent_end], F_SETFL, O_NONBLOCK) == 0) return true;
+fail:
+    probe_close(&fds[0]);
+    probe_close(&fds[1]);
+    return false;
 }
 
 static bool probe_spawn(Probe *probe, char *const argv[], bool wants_input)
 {
-    int pair[2];
-    if (!connection_socket_pair(SOCK_STREAM, pair)) return false;
+    int input[2] = {-1, -1}, output[2];
+    if (!probe_pipe(output, 0)) return false;
+    int result = 0;
+    if (wants_input && !probe_pipe(input, 1)) result = -1;
     posix_spawn_file_actions_t actions;
     pid_t child;
-    int result = posix_spawn_file_actions_init(&actions);
+    if (result == 0) result = posix_spawn_file_actions_init(&actions);
     if (result == 0) {
-        if (wants_input) {
-            result = posix_spawn_file_actions_adddup2(&actions, pair[1], STDIN_FILENO);
-        } else {
-            result = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO,
-                                                       CONNECTION_DEV_NULL, O_RDONLY, 0);
+        if (wants_input) result = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
+        else result = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, CONNECTION_DEV_NULL, O_RDONLY, 0);
+        if (result == 0) result = posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
+        if (result == 0) result = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO,
+                                                                   CONNECTION_DEV_NULL, O_WRONLY, 0);
+        posix_spawnattr_t attrs;
+        if (result == 0) result = posix_spawnattr_init(&attrs);
+        if (result == 0) {
+            result = posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP);
+            if (result == 0) result = posix_spawnattr_setpgroup(&attrs, 0);
+            if (result == 0) result = posix_spawnp(&child, argv[0], &actions, &attrs, argv, environ);
+            posix_spawnattr_destroy(&attrs);
         }
-        if (result == 0) result = posix_spawn_file_actions_adddup2(&actions, pair[1], STDOUT_FILENO);
-        if (result == 0) result = posix_spawnp(&child, argv[0], &actions, NULL, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
     }
-    close(pair[1]);
+    probe_close(&input[0]);
+    probe_close(&output[1]);
     if (result != 0) {
-        close(pair[0]);
+        probe_close(&input[1]);
+        probe_close(&output[0]);
         return false;
     }
     probe->pid = child;
-    probe->fd = pair[0];
+    probe->input = input[1];
+    probe->output = output[0];
     return true;
 }
 
-static ssize_t probe_read(Probe *probe)
+static bool would_retry(void)
 {
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+}
+
+static bool probe_read(Probe *probe)
+{
+    if (probe->output < 0) return true;
     if (probe->head > 0) {
         probe->end -= probe->head;
         memmove(probe->data, probe->data + probe->head, probe->end);
         probe->head = 0;
     }
-    if (probe->end == sizeof(probe->data)) return -1;
-    while (probe_wait(probe, probe->fd, POLLIN, -1)) {
-        ssize_t n = recv(probe->fd, probe->data + probe->end, sizeof(probe->data) - probe->end,
-                         MSG_DONTWAIT);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n > 0) probe->end += (unsigned long)n;
-        return n;
-    }
-    return -1;
+    size_t room = sizeof(probe->data) - probe->end;
+    if (!room) return true; // Consume buffered lines before reading more.
+    ssize_t n = read(probe->output, probe->data + probe->end, room < PROBE_READ_CAP ? room : PROBE_READ_CAP);
+    if (n > 0) probe->end += (size_t)n;
+    if (n == 0) probe_close(&probe->output);
+    return n >= 0 || would_retry();
 }
 
-static bool probe_report(ConnectionAccount account)
+// A child can close its input at any time. Do not change the host's SIGPIPE policy.
+static ssize_t probe_write(int fd, const void *bytes, size_t count)
 {
-    // There are at most two records. Never block if the loader stops reading.
-    return send(STDOUT_FILENO, &account, sizeof(account), MSG_DONTWAIT | MSG_NOSIGNAL) ==
-           (ssize_t)sizeof(account);
+    sigset_t pipe_signal, previous, pending;
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    int error = pthread_sigmask(SIG_BLOCK, &pipe_signal, &previous);
+    if (error != 0) {
+        errno = error;
+        return -1;
+    }
+    ssize_t n = -1;
+    if (sigpending(&pending) == 0) {
+        n = write(fd, bytes, count);
+        error = errno;
+        if (n < 0 && error == EPIPE && !sigismember(&pending, SIGPIPE)) {
+            struct timespec no_wait = {0};
+            while (sigtimedwait(&pipe_signal, NULL, &no_wait) < 0 && errno == EINTR) {}
+        }
+    } else error = errno;
+    pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    errno = error;
+    return n;
 }
 
 static json_object *probe_json(Aids_String_Slice text)
@@ -178,38 +236,26 @@ static json_object *probe_field(json_object *object, const char *key, enum json_
     return field;
 }
 
-static bool probe_send(Probe *probe, Aids_String_Slice text)
-{
-    while (text.len && probe_wait(probe, probe->fd, POLLOUT, -1)) {
-        ssize_t n = send(probe->fd, text.str, text.len, MSG_DONTWAIT | MSG_NOSIGNAL);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return false;
-        aids_string_slice_skip(&text, (unsigned long)n);
-    }
-    return text.len == 0;
-}
-
-static bool probe_send_json(Probe *probe, json_object *message)
+static bool probe_queue_json(Probe *probe, json_object *message)
 {
     Aids_String_Slice line = aids_string_slice_from_cstr(
         json_object_to_json_string_ext(message, JSON_C_TO_STRING_PLAIN));
-    return probe_send(probe, line) && probe_send(probe, aids_string_slice_from_cstr("\n"));
+    if (line.len >= sizeof(probe->pending) - probe->queued) return false;
+    memcpy(probe->pending + probe->queued, line.str, line.len);
+    probe->queued += line.len;
+    probe->pending[probe->queued++] = '\n';
+    return true;
 }
 
 // Both CLIs write one JSON message per line. The slice is valid until the next read.
 static bool probe_line(Probe *probe, Aids_String_Slice *line)
 {
-    for (;;) {
-        const char *start = probe->data + probe->head;
-        const char *newline = memchr(start, '\n', probe->end - probe->head);
-        if (newline) {
-            *line = aids_string_slice_from_parts((const unsigned char *)start,
-                                                 (unsigned long)(newline - start));
-            probe->head = (unsigned long)(newline + 1 - probe->data);
-            return true;
-        }
-        if (probe_read(probe) <= 0) return false;
-    }
+    const char *start = probe->data + probe->head;
+    const char *newline = memchr(start, '\n', probe->end - probe->head);
+    if (!newline) return false;
+    *line = aids_string_slice_from_parts((const unsigned char *)start, (size_t)(newline - start));
+    probe->head = (size_t)(newline + 1 - probe->data);
+    return true;
 }
 
 static bool probe_number(json_object *object, const char *key, double *value)
@@ -221,36 +267,23 @@ static bool probe_number(json_object *object, const char *key, double *value)
     return isfinite(*value);
 }
 
-static bool codex_send(Probe *probe, const char *method, int id, json_object *params)
+static bool codex_queue(Probe *probe, const char *method, int id, json_object *params)
 {
     json_object *request = json_object_new_object();
     json_object_object_add(request, RPC_METHOD, json_object_new_string(method));
     if (id != RPC_NOTIFICATION) json_object_object_add(request, RPC_ID, json_object_new_int(id));
     if (params) json_object_object_add(request, RPC_PARAMS, params);
-    bool ok = probe_send_json(probe, request);
+    bool ok = probe_queue_json(probe, request);
     json_object_put(request);
     return ok;
 }
 
-// Ignore notifications and server requests. Only use the result of the outstanding read or handshake.
-static json_object *codex_result(Probe *probe, int id)
+// Ignore notifications and server requests. Only use the outstanding response.
+static bool codex_matches(json_object *message, int id)
 {
-    Aids_String_Slice line;
-    while (probe_line(probe, &line)) {
-        json_object *message = probe_json(line);
-        json_object *response_id = probe_field(message, RPC_ID, json_type_int);
-        if (response_id && json_object_get_int64(response_id) == id &&
-            !json_object_object_get_ex(message, RPC_METHOD, NULL)) {
-            json_object *result = NULL;
-            if (!json_object_object_get_ex(message, RPC_ERROR, NULL)) {
-                result = json_object_get(probe_field(message, RPC_RESULT, json_type_object));
-            }
-            json_object_put(message);
-            return result;
-        }
-        json_object_put(message);
-    }
-    return NULL;
+    json_object *response_id = probe_field(message, RPC_ID, json_type_int);
+    return response_id && json_object_get_int64(response_id) == id &&
+           !json_object_object_get_ex(message, RPC_METHOD, NULL);
 }
 
 static void codex_window(ConnectionAccount *account, json_object *limits, const char *key)
@@ -267,62 +300,48 @@ static void codex_window(ConnectionAccount *account, json_object *limits, const 
     account->quotas[account->quota_count++] = (ConnectionQuota){percent, minutes * SECONDS_PER_MINUTE, resets_at};
 }
 
-static void codex_probe(Probe *probe)
+static bool codex_start(Probe *probe)
 {
     char *argv[] = {CONNECTION_CODEX, CODEX_APP_SERVER, CODEX_LISTEN, CODEX_STDIO, NULL};
-    if (!probe_spawn(probe, argv, true)) return;
-
     json_object *params = json_object_new_object();
     json_object *client = json_object_new_object();
     json_object_object_add(client, RPC_NAME, json_object_new_string(RPC_CLIENT_NAME));
     json_object_object_add(client, RPC_VERSION, json_object_new_string(RPC_CLIENT_VERSION));
     json_object_object_add(params, RPC_CLIENT_INFO, client);
-    if (!codex_send(probe, RPC_INITIALIZE, RPC_INITIALIZE_ID, params)) return;
-    json_object *init = codex_result(probe, RPC_INITIALIZE_ID);
-    if (!init) return;
-    json_object_put(init);
-    if (!codex_send(probe, RPC_INITIALIZED, RPC_NOTIFICATION, json_object_new_object())) return;
-
-    params = json_object_new_object();
-    json_object_object_add(params, RPC_REFRESH_TOKEN, json_object_new_boolean(false));
-    if (!codex_send(probe, RPC_ACCOUNT_READ, RPC_ACCOUNT_ID, params)) return;
-    json_object *result = codex_result(probe, RPC_ACCOUNT_ID);
-    json_object *identity;
-    ConnectionAccount account = {0};
-    if (json_object_object_get_ex(result, RPC_ACCOUNT, &identity)) {
-        if (json_object_is_type(identity, json_type_null)) {
-            account.status = CONNECTION_SIGNED_OUT;
-        } else {
-            json_object *type = probe_field(identity, RPC_ACCOUNT_TYPE, json_type_string);
-            if (type && json_object_get_string_len(type) > 0) account.status = CONNECTION_CONNECTED;
-        }
-    }
-    json_object_put(result);
-    if (account.status == CONNECTION_UNAVAILABLE || !probe_report(account) ||
-        account.status != CONNECTION_CONNECTED) return;
-
-    if (!codex_send(probe, RPC_RATE_LIMITS_READ, RPC_RATE_LIMITS_ID, NULL)) return;
-    result = codex_result(probe, RPC_RATE_LIMITS_ID);
-    json_object *limits = probe_field(result, RPC_RATE_LIMITS, json_type_object);
-    codex_window(&account, limits, RPC_PRIMARY);
-    codex_window(&account, limits, RPC_SECONDARY);
-    json_object_put(result);
-    if (account.quota_count) probe_report(account);
+    return codex_queue(probe, RPC_INITIALIZE, RPC_INITIALIZE_ID, params) && probe_spawn(probe, argv, true);
 }
 
-static bool probe_exit_status(Probe *probe, int *exit_status)
+// False means the probe is complete or the current request failed.
+static bool codex_message(Probe *probe, ConnectionAccount *account, json_object *message)
 {
-    do {
-        int status;
-        pid_t finished = waitpid(probe->pid, &status, WNOHANG);
-        if (finished > 0) {
-            probe->pid = 0;
-            if (!WIFEXITED(status)) return false;
-            *exit_status = WEXITSTATUS(status);
-            return true;
+    int id = probe->phase == CODEX_INIT ? RPC_INITIALIZE_ID :
+             probe->phase == CODEX_ACCOUNT ? RPC_ACCOUNT_ID : RPC_RATE_LIMITS_ID;
+    if (!codex_matches(message, id)) return true;
+    json_object *result = probe_field(message, RPC_RESULT, json_type_object);
+    if (!result || json_object_object_get_ex(message, RPC_ERROR, NULL)) return false;
+    if (probe->phase == CODEX_INIT) {
+        if (!codex_queue(probe, RPC_INITIALIZED, RPC_NOTIFICATION, json_object_new_object())) return false;
+        json_object *params = json_object_new_object();
+        json_object_object_add(params, RPC_REFRESH_TOKEN, json_object_new_boolean(false));
+        probe->phase = CODEX_ACCOUNT;
+        return codex_queue(probe, RPC_ACCOUNT_READ, RPC_ACCOUNT_ID, params);
+    }
+    if (probe->phase == CODEX_ACCOUNT) {
+        json_object *identity;
+        if (!json_object_object_get_ex(result, RPC_ACCOUNT, &identity)) return false;
+        if (json_object_is_type(identity, json_type_null)) {
+            account->status = CONNECTION_SIGNED_OUT;
+            return false;
         }
-        if (finished < 0 && errno != EINTR) return false;
-    } while (probe_wait(probe, -1, 0, PROBE_REAP_INTERVAL_MS));
+        json_object *type = probe_field(identity, RPC_ACCOUNT_TYPE, json_type_string);
+        if (!type || json_object_get_string_len(type) == 0) return false;
+        account->status = CONNECTION_CONNECTED;
+        probe->phase = CODEX_USAGE;
+        return codex_queue(probe, RPC_RATE_LIMITS_READ, RPC_RATE_LIMITS_ID, NULL);
+    }
+    json_object *limits = probe_field(result, RPC_RATE_LIMITS, json_type_object);
+    codex_window(account, limits, RPC_PRIMARY);
+    codex_window(account, limits, RPC_SECONDARY);
     return false;
 }
 
@@ -370,83 +389,181 @@ static bool claude_string_is(json_object *object, const char *key, const char *e
 }
 
 // get_usage is a control request, not a prompt. It does not use tokens.
-static void claude_usage(Probe *probe, ConnectionAccount *account)
+static bool claude_usage_start(Probe *probe)
 {
     // Safe mode keeps user hooks, plugins and MCP servers from starting.
     char *argv[] = {CONNECTION_CLAUDE, CLAUDE_PRINT, CLAUDE_INPUT_FORMAT, CLAUDE_STREAM_JSON,
                     CLAUDE_OUTPUT_FORMAT, CLAUDE_STREAM_JSON, CLAUDE_VERBOSE, CLAUDE_SAFE_MODE,
                     CLAUDE_NO_SESSION, NULL};
-    close(probe->fd);
-    probe->fd = -1;
     probe->head = probe->end = 0;
-    if (!probe_spawn(probe, argv, true)) return;
-
+    probe->phase = CLAUDE_USAGE_PROBE;
     json_object *request = json_object_new_object();
     json_object *body = json_object_new_object();
     json_object_object_add(body, CONTROL_SUBTYPE, json_object_new_string(CONTROL_GET_USAGE));
     json_object_object_add(request, CONTROL_TYPE, json_object_new_string(CONTROL_REQUEST));
     json_object_object_add(request, CONTROL_REQUEST_ID, json_object_new_string(CONTROL_USAGE_ID));
     json_object_object_add(request, CONTROL_REQUEST_BODY, body);
-    bool sent = probe_send_json(probe, request);
+    bool queued = probe_queue_json(probe, request);
     json_object_put(request);
-
-    Aids_String_Slice line;
-    bool answered = false;
-    while (sent && !answered && probe_line(probe, &line)) {
-        json_object *message = probe_json(line);
-        json_object *response = probe_field(message, CONTROL_RESPONSE_BODY, json_type_object);
-        answered = claude_string_is(message, CONTROL_TYPE, CONTROL_RESPONSE) &&
-                   claude_string_is(response, CONTROL_REQUEST_ID, CONTROL_USAGE_ID);
-        if (answered && claude_string_is(response, CONTROL_SUBTYPE, CONTROL_SUCCESS)) {
-            json_object *result = probe_field(response, CONTROL_RESPONSE_BODY, json_type_object);
-            json_object *limits = probe_field(result, USAGE_RATE_LIMITS, json_type_object);
-            claude_window(account, limits, USAGE_FIVE_HOUR, 5 * SECONDS_PER_HOUR);
-            claude_window(account, limits, USAGE_SEVEN_DAY, 7 * SECONDS_PER_DAY);
-        }
-        json_object_put(message);
-    }
+    return queued && probe_spawn(probe, argv, true);
 }
 
-static void claude_probe(Probe *probe)
+static bool claude_usage_message(ConnectionAccount *account, json_object *message)
+{
+    json_object *response = probe_field(message, CONTROL_RESPONSE_BODY, json_type_object);
+    if (!claude_string_is(message, CONTROL_TYPE, CONTROL_RESPONSE) ||
+        !claude_string_is(response, CONTROL_REQUEST_ID, CONTROL_USAGE_ID)) return true;
+    if (claude_string_is(response, CONTROL_SUBTYPE, CONTROL_SUCCESS)) {
+        json_object *result = probe_field(response, CONTROL_RESPONSE_BODY, json_type_object);
+        json_object *limits = probe_field(result, USAGE_RATE_LIMITS, json_type_object);
+        claude_window(account, limits, USAGE_FIVE_HOUR, 5 * SECONDS_PER_HOUR);
+        claude_window(account, limits, USAGE_SEVEN_DAY, 7 * SECONDS_PER_DAY);
+    }
+    return false;
+}
+
+static bool claude_auth_start(Probe *probe)
 {
     char *argv[] = {CONNECTION_CLAUDE, CLAUDE_AUTH, CLAUDE_STATUS, CLAUDE_JSON, NULL};
-    if (!probe_spawn(probe, argv, false)) return;
-    ssize_t n;
-    do { n = probe_read(probe); } while (n > 0);
-    int status;
-    if (n < 0 || !probe_exit_status(probe, &status)) return;
+    return probe_spawn(probe, argv, false);
+}
+
+static void probe_kill(Probe *probe)
+{
+    if (probe->pid > 0) kill(-probe->pid, SIGKILL);
+    probe_close(&probe->input);
+    probe_close(&probe->output);
+}
+
+static bool probe_reap(Probe *probe, int flags)
+{
+    if (probe->pid <= 0) return true;
+    pid_t finished = waitpid(probe->pid, NULL, flags);
+    if (finished <= 0 && !(finished < 0 && errno == ECHILD)) return false;
+    probe->pid = 0;
+    return true;
+}
+
+static bool claude_auth_pump(Probe *probe, ConnectionAccount *account)
+{
+    if (probe->end == sizeof(probe->data)) return false;
+    if (probe->output >= 0) return true;
+    // Claude auth writes a whole JSON document. Require EOF and its exit code.
+    // Inspect the exit without reaping so the group ID stays ours until we kill it.
+    siginfo_t info = {0};
+    if (waitid(P_PID, (id_t)probe->pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+        if (errno == ECHILD) probe->pid = 0;
+        return errno == EINTR;
+    }
+    if (info.si_pid == 0) return true;
+    probe_kill(probe);
+    if (!probe_reap(probe, WNOHANG)) return true;
+    if (info.si_code != CLD_EXITED) return false;
     json_object *result = probe_json(aids_string_slice_from_parts((const unsigned char *)probe->data,
                                                                  probe->end));
     json_object *logged_in = probe_field(result, CLAUDE_LOGGED_IN, json_type_boolean);
-    ConnectionAccount account = {0};
     if (logged_in) {
         bool connected = json_object_get_boolean(logged_in);
-        if (connected && status == 0) account.status = CONNECTION_CONNECTED;
-        if (!connected && status == CLAUDE_SIGNED_OUT_EXIT) account.status = CONNECTION_SIGNED_OUT;
+        if (connected && info.si_status == 0) account->status = CONNECTION_CONNECTED;
+        if (!connected && info.si_status == CLAUDE_SIGNED_OUT_EXIT) account->status = CONNECTION_SIGNED_OUT;
     }
     json_object_put(result);
-    if (account.status == CONNECTION_UNAVAILABLE || !probe_report(account) ||
-        account.status != CONNECTION_CONNECTED) return;
-    claude_usage(probe, &account);
-    if (account.quota_count) probe_report(account);
+    return account->status == CONNECTION_CONNECTED && claude_usage_start(probe);
 }
 
-int main(int argc, char **argv)
+static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
 {
-    // Only the loader may start this helper, in its own process group.
-    if (argc != 2 || getpgrp() != getpid()) return 1;
-    int64_t now = connection_now_ms();
-    if (now < 0) return 1;
-    Probe probe = {.fd = -1, .deadline_ms = now + CONNECTION_TIMEOUT_MS};
-    if (strcmp(argv[1], CONNECTION_CODEX) == 0) codex_probe(&probe);
-    else if (strcmp(argv[1], CONNECTION_CLAUDE) == 0) claude_probe(&probe);
-    if (probe.fd >= 0) close(probe.fd);
-    if (probe.pid > 0) {
-        kill(probe.pid, SIGKILL);
-        while (waitpid(probe.pid, NULL, 0) < 0 && errno == EINTR) {}
+    if (now < 0 || now >= probe->deadline_ms) return false;
+    if (probe->queued > 0) {
+        ssize_t n = probe_write(probe->input, probe->pending + probe->sent, probe->queued - probe->sent);
+        if (n < 0 && !would_retry()) return false;
+        if (n > 0) probe->sent += (size_t)n;
+        if (probe->sent == probe->queued) probe->sent = probe->queued = 0;
     }
-    // The CLI may have launched subprocesses. Clean up the group even if the
-    // loader is gone. It receives data via the socket, not this exit status.
-    kill(-getpid(), SIGKILL);
-    return 1;
+    if (!probe_read(probe)) return false;
+    if (probe->phase == CLAUDE_AUTH_PROBE) return claude_auth_pump(probe, account);
+    if (probe->queued > 0) return probe->output >= 0;
+    for (unsigned int i = 0; i < PROBE_LINES_PER_FRAME; i++) {
+        Aids_String_Slice line;
+        if (!probe_line(probe, &line)) {
+            return probe->output >= 0 && probe->end - probe->head < sizeof(probe->data);
+        }
+        json_object *message = probe_json(line);
+        bool keep = probe->phase == CLAUDE_USAGE_PROBE ? claude_usage_message(account, message) :
+                                                        codex_message(probe, account, message);
+        json_object_put(message);
+        if (!keep) return false;
+        if (probe->queued > 0) break;
+    }
+    return true;
+}
+
+static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase phase, int64_t now)
+{
+    if (*slot) return;
+    *account = (ConnectionAccount){0};
+    if (now < 0) return;
+    Probe *probe = calloc(1, sizeof(*probe));
+    if (!probe) return;
+    probe->input = probe->output = -1;
+    probe->deadline_ms = now + CONNECTION_TIMEOUT_MS;
+    probe->phase = phase;
+    if (!(phase == CODEX_INIT ? codex_start(probe) : claude_auth_start(probe))) {
+        free(probe);
+        return;
+    }
+    account->status = CONNECTION_CHECKING;
+    *slot = probe;
+}
+
+static void probe_pump(Probe **slot, ConnectionAccount *account, int64_t now)
+{
+    Probe *probe = *slot;
+    if (!probe) return;
+    if (probe->phase != STOPPED && !probe_frame(probe, account, now)) {
+        probe_kill(probe);
+        probe->phase = STOPPED;
+        if (account->status == CONNECTION_CHECKING) account->status = CONNECTION_UNAVAILABLE;
+    }
+    if (probe->phase == STOPPED && probe_reap(probe, WNOHANG)) {
+        free(probe);
+        *slot = NULL;
+    }
+}
+
+void connections_start(Connections *state)
+{
+    int64_t now = probe_now_ms();
+    probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now);
+    probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now);
+    // AGY exposes no account status or usage command for non-interactive clients.
+    state->agy = (ConnectionAccount){0};
+}
+
+void connections_pump(Connections *state)
+{
+    if (!state->codex_probe && !state->claude_probe) return;
+    int64_t now = probe_now_ms();
+    probe_pump(&state->codex_probe, &state->codex, now);
+    probe_pump(&state->claude_probe, &state->claude, now);
+}
+
+bool connection_probe_running(const ConnectionProbe *probe)
+{
+    return probe && probe->phase != STOPPED;
+}
+
+void connections_destroy(Connections *state)
+{
+    Probe *probes[] = {state->codex_probe, state->claude_probe};
+    for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
+        if (probes[i] && probes[i]->phase != STOPPED) probe_kill(probes[i]);
+    }
+    // Both groups have been killed. This waits only for reaping at unload.
+    for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
+        if (!probes[i]) continue;
+        while (!probe_reap(probes[i], 0) && errno == EINTR) {}
+        free(probes[i]);
+    }
+    *state = (Connections){0};
 }

@@ -1,13 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "agent_protocol.h"
-#include "agent_ipc.h"
+#include "agent_mcp.h"
 
 #include <json-c/json.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
@@ -24,13 +26,26 @@
 #define CLAUDE_ARG_PARTIAL_MESSAGES "--include-partial-messages"
 #define CLAUDE_ARG_MODEL "--model"
 #define CLAUDE_ARG_EFFORT "--effort"
+#define CLAUDE_ARG_MCP_CONFIG "--mcp-config"
+#define CLAUDE_ARG_STRICT_MCP_CONFIG "--strict-mcp-config"
 #define PI_ARG_MODE "--mode"
 #define PI_MODE_RPC "rpc"
 #define PI_ARG_NO_EXTENSIONS "--no-extensions"
+#define PI_ARG_EXTENSION "-e"
+#define PI_BUILTIN_MCP "builtin:mcp"
+#define PI_MCP_EXTENSION_PATH "/modules/agent/agent-mcp.ts"
+#define PI_ENV_MCP_URL "CLANKER_MCP_URL="
+#define PI_ENV_MCP_AUTH "CLANKER_MCP_AUTHORIZATION="
+#define PI_ARG_PROVIDER "--provider"
 #define PI_ARG_MODEL "--model"
 #define PI_ARG_THINKING "--thinking"
 #define AGY_COMMAND_ACP "acp"
 #define AGY_ARG_STDIO "--stdio"
+
+/* MCP registration values. */
+#define MCP_TYPE_HTTP "http"
+#define MCP_KEY_HEADERS "headers"
+#define MCP_KEY_SERVERS "mcpServers"
 
 /* Shared JSON keys. */
 #define REQUEST_ID_TEXT_CAP 21
@@ -149,7 +164,6 @@
 #define ACP_KEY_CLIENT_CAPABILITIES "clientCapabilities"
 #define ACP_KEY_SESSION_ID "sessionId"
 #define ACP_KEY_CWD "cwd"
-#define ACP_KEY_MCP_SERVERS "mcpServers"
 #define ACP_KEY_CONFIG_ID "configId"
 #define ACP_KEY_VALUE "value"
 #define ACP_KEY_CONFIG_OPTIONS "configOptions"
@@ -214,13 +228,13 @@ static unsigned backend_id(const char *provider)
 
 static bool valid_config(unsigned backend, const char *model, const char *thinking)
 {
-    if (!backend || !present(model) || !present(thinking)) return false;
+    if (!backend || !present(model) || model[0] == '-' || !present(thinking)) return false;
     for (const unsigned char *c = (const unsigned char *)model; *c; ++c) {
         if (*c <= ' ' || *c == 127) return false;
     }
     if (backend == PI) {
         const char *separator = strchr(model, AGENT_PI_MODEL_SEPARATOR);
-        if (!separator || separator == model || !separator[1]) return false;
+        if (!separator || separator == model || !separator[1] || separator[1] == '-') return false;
     }
     for (size_t i = 0; i < AGENT_THINKING_LEVEL_LIMIT; ++i) {
         if (eq(thinking, backends[backend].levels[i])) return true;
@@ -241,30 +255,153 @@ bool agent_protocol_valid_config(const char *provider, const char *model, const 
         memcpy((argv), items, sizeof items);                                        \
     } while (0)
 
-bool agent_protocol_argv(const char *provider, const char *model,
-                         const char *thinking, char *argv[AGENT_ARGV_CAP])
+static bool valid_mcp(Agent_Mcp mcp)
+{
+    return present(mcp.url) && present(mcp.authorization);
+}
+
+/* Transfer ownership on success; release the value on failure. */
+static bool mcp_add(Json *obj, const char *key, Json *value)
+{
+    if (value && obj && json_object_object_add(obj, key, value) == 0) return true;
+    json_object_put(value);
+    return false;
+}
+
+static bool mcp_append(Json *array, Json *value)
+{
+    if (value && array && json_object_array_add(array, value) == 0) return true;
+    json_object_put(value);
+    return false;
+}
+
+static Json *mcp_headers(Agent_Mcp mcp, bool acp)
+{
+    if (!acp) {
+        Json *headers = json_object_new_object();
+        if (mcp_add(headers, AGENT_MCP_AUTH_HEADER, json_object_new_string(mcp.authorization))) return headers;
+        json_object_put(headers);
+        return NULL;
+    }
+    Json *header = json_object_new_object();
+    if (!mcp_add(header, KEY_NAME, json_object_new_string(AGENT_MCP_AUTH_HEADER)) ||
+        !mcp_add(header, ACP_KEY_VALUE, json_object_new_string(mcp.authorization))) {
+        json_object_put(header);
+        return NULL;
+    }
+    Json *headers = json_object_new_array();
+    if (mcp_append(headers, header)) return headers;
+    json_object_put(headers);
+    return NULL;
+}
+
+static Json *mcp_server(Agent_Mcp mcp, bool acp)
+{
+    Json *server = json_object_new_object();
+    if (mcp_add(server, KEY_TYPE, json_object_new_string(MCP_TYPE_HTTP)) &&
+        mcp_add(server, KEY_URL, json_object_new_string(mcp.url)) &&
+        (!acp || mcp_add(server, KEY_NAME, json_object_new_string(AGENT_MCP_NAME))) &&
+        mcp_add(server, MCP_KEY_HEADERS, mcp_headers(mcp, acp))) return server;
+    json_object_put(server);
+    return NULL;
+}
+
+static char *claude_mcp_config(Agent_Mcp mcp)
+{
+    Json *servers = json_object_new_object();
+    if (!mcp_add(servers, AGENT_MCP_NAME, mcp_server(mcp, false))) {
+        json_object_put(servers);
+        return NULL;
+    }
+    Json *config = json_object_new_object();
+    char *arg = NULL;
+    if (mcp_add(config, MCP_KEY_SERVERS, servers)) {
+        const char *json = json_object_to_json_string_ext(config, JSON_C_TO_STRING_PLAIN);
+        if (json) arg = strdup(json);
+    }
+    json_object_put(config);
+    return arg;
+}
+
+static char *join_strings(const char *first, const char *second)
+{
+    Aids_String_Builder builder;
+    aids_string_builder_init(&builder);
+    char *joined = NULL;
+    if (aids_string_builder_append_slice(&builder, aids_string_slice_from_cstr(first)) == AIDS_OK &&
+        aids_string_builder_append_slice(&builder, aids_string_slice_from_cstr(second)) == AIDS_OK)
+        aids_string_builder_to_cstr(&builder, &joined);
+    aids_string_builder_free(&builder);
+    return joined;
+}
+
+static bool pi_mcp_env(Agent_Launch *launch, Agent_Mcp mcp, char *const envp[])
+{
+    size_t count = 0;
+    while (envp[count]) ++count;
+    launch->child_env = calloc(count + 3, sizeof *launch->child_env);
+    launch->url_env = join_strings(PI_ENV_MCP_URL, mcp.url);
+    launch->authorization_env = join_strings(PI_ENV_MCP_AUTH, mcp.authorization);
+    if (!launch->child_env || !launch->url_env || !launch->authorization_env) return false;
+    size_t out = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (strncmp(envp[i], PI_ENV_MCP_URL, sizeof PI_ENV_MCP_URL - 1) != 0 &&
+            strncmp(envp[i], PI_ENV_MCP_AUTH, sizeof PI_ENV_MCP_AUTH - 1) != 0)
+            launch->child_env[out++] = envp[i];
+    }
+    launch->child_env[out++] = launch->url_env;
+    launch->child_env[out] = launch->authorization_env;
+    launch->envp = launch->child_env;
+    return true;
+}
+
+void agent_protocol_free_launch(Agent_Launch *launch)
+{
+    free(launch->config_or_extension);
+    free(launch->pi_provider);
+    free(launch->child_env);
+    free(launch->url_env);
+    free(launch->authorization_env);
+    *launch = (Agent_Launch){0};
+}
+
+bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
+                                   const char *model, const char *thinking,
+                                   const char *cwd, Agent_Mcp mcp, char *const envp[])
 {
     unsigned backend = backend_id(provider);
-    argv[0] = NULL;
-    if (!valid_config(backend, model, thinking)) return false;
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || !envp) return false;
+    launch->envp = envp;
     char *m = (char *)model, *t = (char *)thinking;
     switch (backend) {
     case CLAUDE:
-        SET_ARGV(argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
+        launch->config_or_extension = claude_mcp_config(mcp);
+        if (!launch->config_or_extension) break;
+        SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
                  CLAUDE_ARG_SKIP_PERMISSIONS,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
-                 CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t);
+                 CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t,
+                 CLAUDE_ARG_STRICT_MCP_CONFIG, CLAUDE_ARG_MCP_CONFIG, launch->config_or_extension);
         return true;
-    case PI:
-        SET_ARGV(argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
-                 PI_ARG_MODEL, m, PI_ARG_THINKING, t);
-        return true;
-    case AGY:
-        // AGY receives model and thinking through ACP session config, not argv.
-        SET_ARGV(argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO);
+    case PI: {
+        if (!cwd || cwd[0] != '/') break;
+        char *separator = strchr(m, AGENT_PI_MODEL_SEPARATOR);
+        launch->pi_provider = strndup(m, (size_t)(separator - m));
+        launch->config_or_extension = join_strings(cwd, PI_MCP_EXTENSION_PATH);
+        if (!launch->pi_provider || !launch->config_or_extension ||
+            access(launch->config_or_extension, R_OK) != 0 || !pi_mcp_env(launch, mcp, envp)) break;
+        SET_ARGV(launch->argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
+                 PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,
+                 PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, separator + 1, PI_ARG_THINKING, t);
         return true;
     }
+    case AGY:
+        // AGY receives model, thinking, and MCP configuration through ACP.
+        SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO);
+        return true;
+    }
+    agent_protocol_free_launch(launch);
     return false;
 }
 
@@ -340,10 +477,22 @@ static void put_string(Json *obj, const char *key, const char *value)
     json_object_object_add(obj, key, json_object_new_string(value));
 }
 
+static const char *safe_error(const Agent_Protocol *p, const char *message)
+{
+    const char *authorization = p->mcp.authorization;
+    if (!present(authorization)) return message;
+    const char *token = authorization;
+    if (strncmp(token, AGENT_MCP_BEARER, sizeof AGENT_MCP_BEARER - 1) == 0)
+        token += sizeof AGENT_MCP_BEARER - 1;
+    if (strstr(message, authorization) || (present(token) && strstr(message, token)))
+        return "Backend error contains a private MCP credential";
+    return message;
+}
+
 static bool fail(Agent_Protocol *p, const char *message)
 {
     p->phase = FAILED;
-    p->io.error(p->io.context, message);
+    p->io.error(p->io.context, safe_error(p, message));
     return false;
 }
 
@@ -372,7 +521,7 @@ static void done(Agent_Protocol *p, bool cancelled)
 static void control_error(Agent_Protocol *p, bool cancel_rejected, const char *message)
 {
     if (cancel_rejected) p->cancel_requested = false;
-    p->io.control_error(p->io.context, cancel_rejected, message);
+    p->io.control_error(p->io.context, cancel_rejected, safe_error(p, message));
 }
 
 static void text(Agent_Protocol *p, const char *value, bool append)
@@ -462,14 +611,16 @@ static void claude_clear_usage(Agent_Protocol *p)
 
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
-                          const char *cwd, Agent_Protocol_IO io)
+                          const char *cwd, Agent_Mcp mcp, Agent_Protocol_IO io)
 {
     if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
         !io.tool || !io.control_error) return false;
     unsigned backend = backend_id(provider);
-    if (!valid_config(backend, model, thinking) || (backend == AGY && !present(cwd))) return false;
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) ||
+        (backend == AGY && !present(cwd))) return false;
     p->backend = backend;
     p->io = io;
+    p->mcp = mcp;
     if (backend != AGY) {
         if (backend == PI && !pi_request_usage(p)) return false;
         ready(p);
@@ -791,7 +942,9 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     Json *result = get(frame, JSONRPC_KEY_RESULT);
     Json *error = get(frame, KEY_ERROR);
     if (error || !json_object_is_type(result, json_type_object)) {
-        fail(p, error_text(field(error, KEY_MESSAGE), NULL, "Invalid or failed AGY ACP response"));
+        // A session/new error may echo the original request, including its headers.
+        fail(p, p->phase == NEW_SESSION ? "AGY session/new failed" :
+             error_text(field(error, KEY_MESSAGE), NULL, "Invalid or failed AGY ACP response"));
         return;
     }
     switch (p->phase) {
@@ -801,9 +954,19 @@ static void acp_line(Agent_Protocol *p, Json *frame)
             fail(p, "AGY did not negotiate ACP version 1");
             break;
         }
+        Json *servers = json_object_new_array();
+        if (!mcp_append(servers, mcp_server(p->mcp, true))) {
+            json_object_put(servers);
+            fail(p, "Could not prepare AGY MCP registration");
+            break;
+        }
         Json *params = json_object_new_object();
-        put_string(params, ACP_KEY_CWD, p->cwd);
-        json_object_object_add(params, ACP_KEY_MCP_SERVERS, json_object_new_array());
+        if (!mcp_add(params, MCP_KEY_SERVERS, servers) ||
+            !mcp_add(params, ACP_KEY_CWD, json_object_new_string(p->cwd))) {
+            json_object_put(params);
+            fail(p, "Could not prepare AGY session parameters");
+            break;
+        }
         acp_request(p, NEW_SESSION, ACP_METHOD_NEW_SESSION, params);
         break;
     }
@@ -833,7 +996,7 @@ static void acp_line(Agent_Protocol *p, Json *frame)
         bool cancelled = eq(reason, ACP_OUTCOME_CANCELLED);
         if (!cancelled && !eq(reason, ACP_STOP_END_TURN)) {
             text(p, "\n[AGY stopped: ", true);
-            text(p, reason, true);
+            text(p, safe_error(p, reason), true);
             text(p, "]", true);
         }
         done(p, cancelled);

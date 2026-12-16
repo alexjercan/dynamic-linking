@@ -1,11 +1,12 @@
-"""Exercise native agent IPC, CLI lifecycle, and chat reload under Xvfb."""
+"""Exercise the in-process Agents manager and live Clanker reloads under Xvfb."""
 
+from contextlib import contextmanager
 from ctypes import Structure, c_char, c_uint32, c_uint64, sizeof
 import os
 from pathlib import Path
+import re
 import select
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -13,10 +14,15 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT, CANCEL = range(1, 7)
+LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE = range(1, 8)
 AGENT_LIMIT = 32
-HISTORY_CHUNK = 32768
 NAME_CAP = 64
+CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
+AGENT_MODULE = Path("modules/agent")
+STATE_VERSION = AGENT_MODULE / "agent_manager.h"
+CLI_LAUNCH_LOG = "chat-cli-launches"
+REQUEST_FILE = "chat-test.request"
+REPLY_FILE = "chat-test.reply"
 CONFIG_FIELDS = [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16)]
 
 
@@ -27,7 +33,7 @@ class Request(Structure):
 
 
 class Summary(Structure):
-    _fields_ = [("running", c_uint32), ("busy", c_uint32),
+    _fields_ = [("id", c_uint32), ("running", c_uint32), ("busy", c_uint32),
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS]
 
@@ -38,24 +44,27 @@ class Reply(Structure):
                  *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")]]
 
 
+    def agent(self, id):
+        return next(agent for agent in self.agents[:self.count] if agent.id == id)
+
+
+def publish(path, data):
+    staged = path.with_suffix(path.suffix + ".tmp")
+    staged.write_bytes(data)
+    staged.replace(path)
+
+
 def request(path, command, id=0, **kwargs):
-    data = bytes(Request(command, id, **kwargs))
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
-        conn.settimeout(3)
-        conn.connect(str(path))
-        assert conn.send(data) == len(data)
-        packet = conn.recv(sizeof(Reply) + 1)
-        assert len(packet) == sizeof(Reply)
-        reply = Reply.from_buffer_copy(packet)
-        history = bytearray()
-        size = reply.history_end - reply.history_at + reply.live_size
-        while len(history) < size:
-            packet = conn.recv(HISTORY_CHUNK)
-            assert packet, "Chat history ended early"
-            history.extend(packet)
-        assert len(history) == size
-        reply.transcript = bytes(history)
-        return reply
+    response = path / REPLY_FILE
+    assert not response.exists(), "Unconsumed chat reply"
+    publish(path / REQUEST_FILE, bytes(Request(command, id, **kwargs)))
+    until(response.exists, f"chat reply to command {command}, agent {id}")
+    data = response.read_bytes()
+    response.unlink()
+    reply = Reply.from_buffer_copy(data)
+    reply.transcript = data[sizeof(Reply):]
+    assert len(reply.transcript) == reply.history_end - reply.history_at + reply.live_size
+    return reply
 
 
 def until(check, label):
@@ -70,7 +79,7 @@ def until(check, label):
 
 def completed(path, id, text):
     reply = request(path, GET, id)
-    return not reply.agents[id - 1].busy and text in reply.transcript
+    return not reply.agent(id).busy and text in reply.transcript
 
 
 def prompt(path, id, text, answer):
@@ -79,12 +88,44 @@ def prompt(path, id, text, answer):
 
 
 def context_of(reply, id):
-    summary = reply.agents[id - 1]
+    summary = reply.agent(id)
     return summary.context_used, summary.context_capacity
 
 
 def expect_context(path, id, used, capacity):
     until(lambda: context_of(request(path, LIST), id) == (used, capacity), f"agent {id} context")
+
+
+def package_flags(work, *packages):
+    return subprocess.check_output(
+        ["pkg-config", "--cflags", "--libs", *packages], cwd=work, text=True,
+    ).split()
+
+
+def register_chat(app, work, source):
+    runtime = [AGENT_MODULE / name for name in (
+        "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c",
+        "voice_transcribe.c", "connection_probe.c",
+    )]
+    watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
+        "agent_protocol.h", "agent_mcp.h", "agent_mcp_http.h", "agent-mcp.ts", "voice_capture.h",
+        "voice_transcribe.h", "connections.h",
+    )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
+    if source == CHAT_FIXTURE:
+        watch += (AGENT_MODULE / "chat.c",)
+    flags = package_flags(work, "raylib", "json-c", "libcurl", "libllhttp")
+    command = ("register", source, *watch, "--", "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
+               "-fPIC", "-shared", "-Wl,-z,defs", "{source}", *runtime, "-o", "{output}", "-pthread", *flags)
+    send(app, " ".join(map(str, command)) + "\n")
+
+
+def assert_no_registry_socket(build):
+    assert not (build / "agent-service").exists()
+    assert not any(path.is_socket() for path in build.rglob("*"))
+
+
+def launches(build):
+    return (build / CLI_LAUNCH_LOG).read_text().splitlines()
 
 
 def test_chat(work, display):
@@ -100,16 +141,23 @@ def test_chat(work, display):
         ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=app_out, stderr=app_out,
     ) as app:
-        path = None
+        path = work / "build"
         try:
-            font_loaded = wait_for(app, app_log, "Ready:")
-            assert not list((work / "build").glob("**/agent.sock"))
-            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/connections.h "
-                      "src/module.h src/command.h src/ui.h\n")
-            wait_for(app, app_log, "modules/agent/chat.c: Activated generation 1")
-            path, = until(lambda: list((work / "build").glob("**/agent.sock")), "service socket")
-            wait_for(app, app_log, "Iosevka-Term.ttf", start=font_loaded)
+            started = wait_for(app, app_log, "Ready:")
+            assert_no_registry_socket(path)
+            # Register the uninstrumented module too. It must load without a registry service.
+            production = AGENT_MODULE / "chat.c"
+            register_chat(app, work, production)
+            active = wait_for(app, app_log, f"{production}: Activated generation 1", start=started)
+            wait_for(app, app_log, "Iosevka-Term.ttf", start=active)
+            assert_no_registry_socket(path)
+            send(app, f"unregister {production}\n")
+            wait_for(app, app_log, f"{production}: Unregistered", start=active)
+
+            register_chat(app, work, CHAT_FIXTURE)
+            active = wait_for(app, app_log, f"{CHAT_FIXTURE}: Activated generation 1")
             assert request(path, LIST).count == 0
+            assert_no_registry_socket(path)
             claude = dict(provider=b"claude", model=b"test-opus", thinking=b"max")
             pi = dict(provider=b"pi", model=b"test/gpt", thinking=b"minimal")
             agy = dict(provider=b"agy", model=b"gemini-4-neon", thinking=b"xhigh")
@@ -124,7 +172,7 @@ def test_chat(work, display):
             settings = ((b"Claude", claude), (b"Pi", pi), (b"AGY", agy), (b"Other Pi", other_pi))
             for id, (name, config) in enumerate(settings, 1):
                 created = request(path, CREATE, name=b" " + name + b" ", **config)
-                agent = created.agents[id - 1]
+                agent = created.agent(id)
                 assert created.ok and created.id == created.selected == id and agent.running
                 assert agent.name == name and all(getattr(agent, key) == value for key, value in config.items())
                 assert context_of(created, id) == (0, 0)
@@ -149,47 +197,77 @@ def test_chat(work, display):
             assert b"First message" in request(path, GET, 4).transcript
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
-            wait_for(app, work / "build/chat-held", "ready")
+            wait_for(app, path / "chat-held", "ready")
             until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
+            live_before = request(path, GET, 1)
+            delta = request(path, GET, 1, history_id=1, history_at=live_before.history_end)
+            assert delta.history_at == delta.history_end == live_before.history_end
+            assert delta.transcript == live_before.transcript[live_before.history_end:]
+            original_children = launches(path)
+            assert len(original_children) == 4
             request(path, GET, 4)  # Restore selection before editing an unselected agent.
             rejected = request(path, EDIT, 1, name=b"Not applied", **pi)
             assert not rejected.ok and b"working" in rejected.status
-            assert rejected.agents[0].name == b"Claude" and rejected.agents[0].busy
-            assert rejected.agents[0].provider == b"claude" and context_of(rejected, 1) == (160, 200000)
+            assert rejected.agent(1).name == b"Claude" and rejected.agent(1).busy
+            assert rejected.agent(1).provider == b"claude" and context_of(rejected, 1) == (160, 200000)
+            assert not request(path, DELETE, 1).ok
+            assert request(path, LIST).selected == 4
             renamed = request(path, EDIT, 1, name=b" Working Claude ", **claude)
             assert renamed.ok and renamed.id == renamed.selected == 4
-            assert renamed.agents[0].name == b"Working Claude" and renamed.agents[0].busy
-            send(app, "register resize_window.c src/module.h\n")
+            assert renamed.agent(1).name == b"Working Claude" and renamed.agent(1).busy
+            flags = " ".join(package_flags(work, "raylib"))
+            send(app, "register resize_window.c src/module.h -- "
+                      "cc -shared -fPIC -Isrc {source} -o {output} " + flags + "\n")
             wait_for(app, app_log, "Test window resized")
-            chat_source = work / "modules/agent/chat.c"
-            replacement = chat_source.with_suffix(".tmp")
-            replacement.write_text(chat_source.read_text() + "\n// reload the UI\n")
-            replacement.replace(chat_source)
-            wait_for(app, app_log, "modules/agent/chat.c: Activated generation 2")
-            assert request(path, GET, 1).agents[0].busy
-            (work / "build/chat-release").touch()
+            version_header = work / STATE_VERSION
+            compatible = version_header.read_bytes()
+            incompatible, changed = re.subn(
+                rb"(?m)^(#define AGENT_MANAGER_STATE_VERSION )(\d+)u$",
+                lambda match: match[1] + str(int(match[2]) + 1).encode() + b"u", compatible,
+            )
+            assert changed == 1
+            publish(version_header, incompatible)
+            rejected_at = wait_for(app, app_log, f"{CHAT_FIXTURE}: New module rejected live state", start=active)
+            assert f"{CHAT_FIXTURE}: Activated generation 2" not in app_log.read_text()
+            assert request(path, LIST).selected == 4
+            still_live = request(path, GET, 1)
+            assert still_live.agent(1).busy and still_live.agent(1).name == b"Working Claude"
+            assert still_live.transcript == live_before.transcript
+            prompt(path, 3, b"After rejected reload", b"agy turn 2: After rejected reload")
+            assert launches(path) == original_children
+
+            publish(version_header, compatible)
+            wait_for(app, app_log, f"{CHAT_FIXTURE}: Activated generation 3", start=rejected_at)
+            assert request(path, LIST).selected == 3
+            adopted = request(path, GET, 1)
+            assert adopted.agent(1).busy and adopted.agent(1).name == b"Working Claude"
+            assert adopted.transcript == live_before.transcript
+            assert launches(path) == original_children
+            assert_no_registry_socket(path)
+            (path / "chat-release").touch()
             until(lambda: completed(path, 1, b"claude turn 2: Hold while UI reloads"), "reply after reload")
             transcript = request(path, GET, 1).transcript
             assert transcript.count(b"Read [Done]") == transcript.count(b"Claude tool output") == 2
             assert b"[Running]" not in transcript
-            for id, provider in ((2, b"pi"), (3, b"agy"), (4, b"pi")):
-                prompt(path, id, b"After UI reload", provider + b" turn 2: After UI reload")
+            for id, answer in ((2, b"pi turn 2"), (3, b"agy turn 3"), (4, b"pi turn 2")):
+                prompt(path, id, b"After UI reload", answer + b": After UI reload")
+            assert launches(path) == original_children
 
             before = request(path, GET, 2)
             assert b"First message" in before.transcript and b"After UI reload" in before.transcript
             assert request(path, LIST).selected == 2
             expect_context(path, 1, 260, 200000)
             expect_context(path, 2, 246, 300000)
-            expect_context(path, 3, 628, 1048576)
+            expect_context(path, 3, 942, 1048576)
             expect_context(path, 4, 246, 100000)
 
             assert not request(path, EDIT, 2, name=b"Incomplete").ok
             assert not request(path, EDIT, 2, name=b" ", **pi).ok
             assert not request(path, EDIT, 2, name=b"Invalid config", **(pi | {"thinking": b"invalid"})).ok
             assert not request(path, EDIT, AGENT_LIMIT, name=b"Unknown", **pi).ok
-            assert request(path, GET, 2).agents[1].name == b"Pi"
+            assert request(path, GET, 2).agent(2).name == b"Pi"
             renamed = request(path, EDIT, name=b"Primary Pi", **pi)
-            assert renamed.ok and renamed.agents[1].name == b"Primary Pi"
+            assert renamed.ok and renamed.agent(2).name == b"Primary Pi"
             assert renamed.transcript == before.transcript and context_of(renamed, 2) == (246, 300000)
             prompt(path, 2, b"After rename", b"pi turn 3: After rename")
             expect_context(path, 2, 369, 300000)
@@ -201,7 +279,7 @@ def test_chat(work, display):
             ):
                 before = request(path, GET, 2)
                 edited = request(path, EDIT, 2, name=b"Primary agent", **config)
-                summary = edited.agents[1]
+                summary = edited.agent(2)
                 assert edited.ok and edited.id == edited.selected == 2 and edited.count == 4
                 assert summary.name == b"Primary agent" and summary.running
                 assert all(getattr(summary, key) == value for key, value in config.items())
@@ -213,13 +291,13 @@ def test_chat(work, display):
 
             for id, provider in ((1, b"claude"), (2, b"agy"), (4, b"pi")):
                 live = request(path, PROMPT, id, prompt=b"Wait for cancellation")
-                assert live.ok and live.agents[id - 1].busy
+                assert live.ok and live.agent(id).busy
                 until(lambda: b"Partial answer" in request(path, GET, id).transcript, "partial answer")
                 if provider == b"pi":
                     assert request(path, PROMPT, id, prompt=b"Queue without finishing").ok
                 assert request(path, CANCEL, id).ok
                 until(lambda: completed(path, id, b"Partial answer\n[Turn cancelled]"), "turn cancelled")
-                assert request(path, GET, id).agents[id - 1].running
+                assert request(path, GET, id).agent(id).running
                 assert request(path, CANCEL, id).ok  # The turn may already be done when Cancel arrives.
 
                 assert request(path, PROMPT, id, prompt=b"Wait for steering").ok
@@ -235,22 +313,58 @@ def test_chat(work, display):
             assert redirected.ok and redirected.status == b"Redirecting..."
             stopped = request(path, CANCEL, 2)
             assert stopped.ok and stopped.status == b"Cancelling..."
-            (work / "build/cancel-release").touch()
-            until(lambda: not request(path, GET, 2).agents[1].busy, "redirect cancelled")
+            (path / "cancel-release").touch()
+            until(lambda: not request(path, GET, 2).agent(2).busy, "redirect cancelled")
             assert b"Discard this redirect" not in request(path, GET, 2).transcript
+
+            other_history = request(path, GET, 4).transcript
+            selected_history = request(path, GET, 2).transcript
+            removed = request(path, DELETE, 1)
+            assert removed.ok and removed.selected == 2 and removed.transcript == selected_history
+            assert [agent.id for agent in removed.agents[:removed.count]] == [2, 3, 4]
+            assert not request(path, GET, 1).ok
+            assert not request(path, DELETE, 1).ok
+            sparse = request(path, GET, 4)
+            assert sparse.ok and sparse.id == sparse.selected == 4 > sparse.count
+            assert sparse.transcript == other_history
+            renamed = request(path, EDIT, 4, name=b"Sparse ID", **other_pi)
+            assert renamed.ok and renamed.agent(4).name == b"Sparse ID"
+            assert renamed.transcript == other_history
+            removed_selected = request(path, DELETE, 4)
+            assert removed_selected.ok and removed_selected.id == removed_selected.selected == 2
+            assert removed_selected.transcript == selected_history
+            assert [agent.id for agent in removed_selected.agents[:removed_selected.count]] == [2, 3]
+            new = request(path, CREATE, name=b"New Pi", **pi)
+            assert new.ok and new.id == new.selected == 5 > new.count
+            assert [agent.id for agent in new.agents[:new.count]] == [2, 3, 5]
+            prompt(path, 5, b"After deletion", b"pi turn 1: After deletion")
+            assert_no_registry_socket(path)
+
+            pids = [int(line.split()[1]) for line in launches(path)]
+            send(app, f"unregister {CHAT_FIXTURE}\n")
+            wait_for(app, app_log, f"{CHAT_FIXTURE}: Unregistered")
+            until(lambda: not any(Path(f"/proc/{pid}").exists() for pid in pids), "provider CLI cleanup")
+            assert_no_registry_socket(path)
+        except AssertionError as error:
+            error.add_note(app_log.read_text(errors="replace"))
+            raise
         finally:
+            # Let held fake CLIs finish and see EOF even if an assertion fails.
+            (path / "chat-release").touch()
+            (path / "cancel-release").touch()
             if app.poll() is None:
                 app.terminate()
             app.wait(timeout=5)
-            if path is not None:
-                until(lambda: not path.exists(), "service shutdown")
 
 
-def main():
+@contextmanager
+def chat_window():
     with tempfile.TemporaryDirectory(prefix="clanker-chat-") as temp:
         work = Path(temp)
         copy_loader(work)
-        shutil.copytree(ROOT / "modules/agent", work / "modules/agent")
+        shutil.copytree(ROOT / AGENT_MODULE, work / AGENT_MODULE)
+        (work / CHAT_FIXTURE).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)
         shutil.copyfile(FIXTURES / "resize_window.c", work / "resize_window.c")
         fake_bin = work / "fake-bin"
         fake_bin.mkdir()
@@ -271,11 +385,16 @@ def main():
                 display = xvfb.stdout.readline().strip()
                 if not display:
                     raise RuntimeError("Xvfb did not report a display")
-                test_chat(work, display)
+                yield work, display
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: agent lifecycle, context, tools, resize, UI reload, cancellation, and steering")
+
+
+def main():
+    with chat_window() as (work, display):
+        test_chat(work, display)
+    print("PASS: agent lifecycle, stable IDs, context, tools, resize, live reload and rollback, cancellation, and steering")
 
 
 if __name__ == "__main__":

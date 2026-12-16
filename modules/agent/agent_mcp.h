@@ -1,0 +1,29 @@
+#ifndef CLANKER_AGENT_MCP_H
+#define CLANKER_AGENT_MCP_H
+
+#include <stddef.h>
+#include <json-c/json.h>
+#include "agent_manager.h"
+
+#define AGENT_MCP_NAME "clanker"
+#define AGENT_MCP_AUTH_HEADER "Authorization"
+#define AGENT_MCP_BEARER_SCHEME "Bearer"
+#define AGENT_MCP_BEARER AGENT_MCP_BEARER_SCHEME " "
+#define AGENT_MCP_SECRET_BYTES 32
+#define AGENT_MCP_AUTH_CAP (sizeof AGENT_MCP_BEARER + 2 * AGENT_MCP_SECRET_BYTES)
+#define AGENT_MCP_QUEUE_LIMIT 16
+
+bool agent_mcp_supports_version(const char *text, size_t length);
+
+/* HTTP dispatch. All manager operations run synchronously on the window thread. */
+int agent_mcp_dispatch(void *manager, const char *authorization, const char *body,
+                       size_t length, struct json_object **response);
+uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
+void agent_mcp_list(Agent_Manager *, Agent_Reply *);
+const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
+                           const char *text, uint32_t reply_to, uint32_t *message_id);
+const char *agent_mcp_create(Agent_Manager *, uint32_t sender, const Agent_Request *,
+                             uint32_t *id);
+const char *agent_mcp_delete(Agent_Manager *, uint32_t id);
+
+#endif

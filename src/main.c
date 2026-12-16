@@ -47,6 +47,7 @@
 #define STATUS_LOAD_FAILED "load failed"
 #define STATUS_ABI_REJECTED "ABI rejected"
 #define STATUS_ACTIVE "active"
+#define STATUS_HANDOFF_REJECTED "state handoff rejected"
 
 extern char **environ;
 
@@ -187,7 +188,27 @@ static void activate(Target *target) {
         return;
     }
 
+    if ((candidate->reload_state || candidate->adopt_state || candidate->release_state) &&
+        !(candidate->reload_state && candidate->adopt_state && candidate->release_state)) {
+        target->status = STATUS_ABI_REJECTED;
+        aids_log(AIDS_ERROR, "%s: Incomplete module reload hooks", target->source);
+        dlclose(handle);
+        return;
+    }
     if (target->handle != NULL) {
+        const struct ClankerModule *old = target->module;
+        uint32_t version = 0;
+        void *state = old->reload_state ? old->reload_state(&version) : NULL;
+        if (state != NULL) {
+            if (!candidate->adopt_state || !candidate->adopt_state(state, version)) {
+                target->status = STATUS_HANDOFF_REJECTED;
+                aids_log(AIDS_ERROR, "%s: New module rejected live state; kept active module",
+                         target->source);
+                dlclose(handle);
+                return;
+            }
+            old->release_state();
+        }
         dlclose(target->handle);
     }
     target->handle = handle;

@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 import shlex
-import signal
 import subprocess
 import sys
 import tempfile
@@ -66,7 +65,10 @@ if name == "claude":
         print('{"loggedIn":true}extra')
         sys.exit(0)
     logged_in = mode != "out"
-    print(json.dumps({"loggedIn": logged_in, "authMethod": "claude.ai" if logged_in else "none"}, indent=2))
+    print(json.dumps({"loggedIn": logged_in, "authMethod": "claude.ai" if logged_in else "none"}, indent=2), flush=True)
+    if mode == "auth_hang":
+        os.close(1)
+        signal.pause()
     sys.exit(0 if logged_in else 1)
 
 assert name == "codex" and sys.argv[1:] == ["app-server", "--listen", "stdio://"]
@@ -82,6 +84,8 @@ for line in sys.stdin:
     request_id = request["id"]
     if method == "initialize":
         assert request["params"]["clientInfo"]["name"] == "clanker"
+        if mode == "drop_input":
+            os.close(0)
         reply = {"userAgent": "fake-codex"}
     elif method == "account/read":
         assert request["params"] == {"refreshToken": False}
@@ -114,6 +118,8 @@ for line in sys.stdin:
     print(response[:10], end="", flush=True)
     time.sleep(0.01)
     print(response[10:], flush=True)
+    if mode == "drop_input":
+        signal.pause()
 '''
 
 
@@ -122,18 +128,14 @@ def build(work):
     pkg_config = shlex.split(os.environ.get("PKG_CONFIG", "pkg-config"))
     json_flags = shlex.split(subprocess.check_output([*pkg_config, "--cflags", "--libs", "json-c"], text=True))
     flags = ["-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", f"-DCONNECTION_TIMEOUT_MS={TIMEOUT_MS}"]
-    helper = work / "agent-connections"
     harness = work / "test-connections"
-    subprocess.run([*cc, *flags, ROOT / "modules/agent/connection_probe.c", "-o", helper, *json_flags], check=True)
-    subprocess.run([*cc, *flags, ROOT / "tests/fixtures/connections.c", "-o", harness], check=True)
-    return helper, harness
+    subprocess.run([*cc, *flags, ROOT / "tests/fixtures/connections.c", ROOT / "modules/agent/connection_probe.c",
+                    "-o", harness, "-pthread", *json_flags], check=True)
+    return harness
 
 
-def fixture(work, helper, codex, claude):
+def fixture(work, codex, claude):
     (work / "bin").mkdir(parents=True)
-    if helper is not None:
-        (work / "build").mkdir()
-        (work / "build/agent-connections").symlink_to(helper)
     for name, mode in (("codex", codex), ("claude", claude)):
         if mode != "missing":
             script = work / "bin" / name
@@ -167,13 +169,21 @@ def assert_stopped(pids, timeout=2):
 
 
 def check_connections(work):
-    helper, harness = build(work)
+    harness = build(work)
 
-    def run(case, codex, claude, *args, installed=True):
+    def run(case, codex, claude, *args):
         path = work / case
-        env = fixture(path, helper if installed else None, codex, claude)
-        result = subprocess.check_output([harness, *args], env=env, cwd=path, text=True, timeout=5)
-        return result.splitlines(), path
+        env = fixture(path, codex, claude)
+        with subprocess.Popen([harness, *args], env=env, cwd=path, text=True, stdout=subprocess.PIPE) as app:
+            try:
+                output, _ = app.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.communicate()
+                raise
+            assert app.returncode == 0
+        assert not (path / "build").exists()
+        return output.splitlines(), path
 
     windows = "3 2 25 18000 1730947200 52.5 604800 4000000000"
     claude_session = "3 2 23 18000 1797440400"
@@ -196,6 +206,9 @@ def check_connections(work):
     assert result == ["3 1 25 18000 1730947200", "3 1 23 18000 1797440400", "0 0"]
     result, _ = run("quota-error", "quota_error", "quota_error")
     assert result == ["3 0", "3 0", "0 0"]
+    result, path = run("closed-pipes", "drop_input", "auth_hang")
+    assert result == ["0 0"] * 3 and not (path / "claude.usage").exists()
+    assert (path / "codex.methods").read_text().splitlines() == ["initialize"]
     result, _ = run("no-limits", "missing", "no_limits")
     assert result == ["0 0", "3 0", "0 0"]
     result, _ = run("oversize", "oversize", "missing")
@@ -204,8 +217,6 @@ def check_connections(work):
     assert result == ["3 0", "3 0", "0 0"]
     result, _ = run("missing-providers", "missing", "missing")
     assert result == ["0 0"] * 3
-    result, path = run("missing-helper", "yes", "yes", installed=False)
-    assert result == ["0 0"] * 3 and not list(path.glob("*.invocations"))
 
     result, path = run("timeout", "hang", "hang")
     assert result == ["0 0"] * 3
@@ -214,18 +225,9 @@ def check_connections(work):
     assert result == []
     assert_stopped(pids(path))
 
-    path = work / "orphan"
-    env = fixture(path, helper, "hang", "hang")
-    with subprocess.Popen([harness, "orphan"], cwd=path, env=env) as loader:
-        try:
-            deadline = time.monotonic() + TIMEOUT_MS / 1000
-            while not all((path / f"{name}.pids").exists() for name in ("codex", "claude")):
-                assert time.monotonic() < deadline
-                time.sleep(0.005)
-        finally:
-            loader.kill()
-        assert loader.wait(timeout=2) == -signal.SIGKILL
-        assert_stopped(pids(path), timeout=0.5)
+    result, path = run("exit", "hang", "hang", "exit")
+    assert result == []
+    assert_stopped(pids(path))
 
 
 def test_connections():
