@@ -14,6 +14,8 @@
 #define AGENT_SOCKET_NAME "agent.sock"
 #define AGENT_LOCK_NAME "agent.lock"
 #define AGENT_DIR_MODE 0700
+#define AGENT_LIMIT 32
+#define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
 #define AGENT_MODEL_CAP 128
 #define AGENT_THINKING_CAP 16
@@ -70,6 +72,7 @@ enum Agent_Command {
     AGENT_GET,
     AGENT_CREATE,
     AGENT_PROMPT,
+    AGENT_RENAME,
 };
 
 typedef struct {
@@ -78,13 +81,20 @@ typedef struct {
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
     char prompt[AGENT_PROMPT_CAP];
+    char name[AGENT_NAME_CAP];
 } Agent_Request;
 
 typedef struct {
-    uint32_t id, count, selected, running, busy, ok;
+    uint32_t running, busy;
+    char name[AGENT_NAME_CAP];
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
+} Agent_Summary;
+
+typedef struct {
+    uint32_t id, count, selected, ok;
+    Agent_Summary agents[AGENT_LIMIT]; // Agent ID n is at index n - 1.
     char status[AGENT_STATUS_CAP];
     char transcript[AGENT_TRANSCRIPT_CAP];
 } Agent_Reply;

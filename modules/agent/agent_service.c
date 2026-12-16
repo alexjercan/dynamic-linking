@@ -23,7 +23,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define AGENT_LIMIT 32
 #define CLIENT_LIMIT 16
 #define IO_CHUNK 8192
 #define LINE_LIMIT (8u * 1024u * 1024u)
@@ -40,7 +39,9 @@
 extern char **environ;
 
 typedef struct {
-    Agent_Reply info;
+    Agent_Summary info;
+    char status[AGENT_STATUS_CAP];
+    char transcript[AGENT_TRANSCRIPT_CAP];
     char answer[AGENT_TRANSCRIPT_CAP];
     const char *cwd;
     Agent_Protocol protocol;
@@ -76,7 +77,7 @@ static void tail_append(char *dst, size_t cap, const char *text) {
 }
 
 static void status(Agent *a, const char *text) {
-    snprintf(a->info.status, sizeof a->info.status, "%s", text);
+    snprintf(a->status, sizeof a->status, "%s", text);
 }
 
 static bool queue_json(void *context, const char *line) {
@@ -106,9 +107,9 @@ static void ready(void *context) {
 
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
-    tail_append(a->info.transcript, sizeof a->info.transcript,
+    tail_append(a->transcript, sizeof a->transcript,
                 a->answer[0] != '\0' ? a->answer : TRANSCRIPT_NO_TEXT);
-    tail_append(a->info.transcript, sizeof a->info.transcript, "\n");
+    tail_append(a->transcript, sizeof a->transcript, "\n");
     a->answer[0] = '\0';
     a->info.busy = 0;
 }
@@ -212,7 +213,7 @@ static void start_agent(Agent *a) {
     }
     int err = spawn_backend(a, argv);
     if (err != 0) {
-        snprintf(a->info.status, sizeof a->info.status, "Cannot start %s: %s", argv[0], strerror(err));
+        snprintf(a->status, sizeof a->status, "Cannot start %s: %s", argv[0], strerror(err));
         return;
     }
     status(a, AGENT_STATUS_STARTING);
@@ -274,7 +275,20 @@ static void poll_agent(Agent *a) {
 
 static bool valid_request(const Agent_Request *r) {
     return memchr(r->provider, 0, sizeof r->provider) && memchr(r->model, 0, sizeof r->model) &&
-           memchr(r->thinking, 0, sizeof r->thinking) && memchr(r->prompt, 0, sizeof r->prompt);
+           memchr(r->thinking, 0, sizeof r->thinking) && memchr(r->prompt, 0, sizeof r->prompt) &&
+           memchr(r->name, 0, sizeof r->name);
+}
+
+static bool rename_agent(Agent *a, const char *text) {
+    Aids_String_Slice name = aids_string_slice_from_cstr(text);
+    for (size_t i = 0; i < name.len; ++i) {
+        if (name.str[i] < ' ' || name.str[i] == 127) return false;
+    }
+    aids_string_slice_trim(&name);
+    if (!name.len) return false;
+    memcpy(a->info.name, name.str, name.len);
+    a->info.name[name.len] = '\0';
+    return true;
 }
 
 static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
@@ -296,7 +310,8 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
                 error = "Could not allocate agent";
             } else {
                 a = created;
-                *selected = a->info.id = (uint32_t)agents->count;
+                *selected = id = (uint32_t)agents->count;
+                snprintf(a->info.name, sizeof a->info.name, "Agent %u", (unsigned)id);
                 a->cwd = cwd;
                 aids_string_builder_init(&a->line);
                 aids_string_builder_init(&a->pending);
@@ -307,8 +322,11 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
             }
         }
     } else if (r->command == AGENT_LIST || r->command == AGENT_GET) {
-        if (a != NULL && r->command == AGENT_GET) *selected = a->info.id;
+        if (a != NULL && r->command == AGENT_GET) *selected = id;
         else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
+    } else if (r->command == AGENT_RENAME) {
+        if (a == NULL) error = "Unknown agent";
+        else if (!rename_agent(a, r->name)) error = "Enter a non-blank name on one line.";
     } else if (a == NULL) {
         error = "Select an agent first";
     } else if (r->command == AGENT_PROMPT) {
@@ -320,15 +338,23 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
             a->info.busy = 1;
             a->idle = 0;
             status(a, AGENT_STATUS_WORKING);
-            tail_append(a->info.transcript, sizeof a->info.transcript, AGENT_TRANSCRIPT_USER);
-            tail_append(a->info.transcript, sizeof a->info.transcript, r->prompt);
-            tail_append(a->info.transcript, sizeof a->info.transcript, AGENT_TRANSCRIPT_ASSISTANT);
+            tail_append(a->transcript, sizeof a->transcript, AGENT_TRANSCRIPT_USER);
+            tail_append(a->transcript, sizeof a->transcript, r->prompt);
+            tail_append(a->transcript, sizeof a->transcript, AGENT_TRANSCRIPT_ASSISTANT);
         }
     } else error = "Unknown command";
+    items = (Agent **)agents->items;
+    if (r->command == AGENT_RENAME) {
+        id = *selected;
+        a = id ? items[id - 1] : NULL;
+    }
     if (a != NULL) {
-        *reply = a->info;
+        reply->id = id;
+        memcpy(reply->status, a->status, sizeof reply->status);
+        memcpy(reply->transcript, a->transcript, sizeof reply->transcript);
         tail_append(reply->transcript, sizeof reply->transcript, a->answer);
     }
+    for (size_t i = 0; i < agents->count; ++i) reply->agents[i] = items[i]->info;
     reply->count = (uint32_t)agents->count;
     reply->selected = *selected;
     reply->ok = error == NULL;

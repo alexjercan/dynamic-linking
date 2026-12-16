@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "../../module.h"
-#include "../../ui.h"
+#include "../../src/module.h"
+#include "../../src/ui.h"
 #include "agent_ipc.h"
 #include "voice_capture.h"
 #include "../../vendor/aids.h"
@@ -27,8 +27,10 @@
 #define STATUS_GAP 6
 #define BUBBLE_PADDING 10
 #define BUBBLE_GAP 8
+#define COPY_NOTICE_SECONDS 1.5
 #define TRANSCRIPT_SCROLL_STEP 48
-#define SIDEBAR_WIDTH 220
+#define SIDEBAR_WIDTH 300
+#define TOOLTIP_COLUMNS 42
 #define SIDEBAR_PADDING 10
 #define SIDEBAR_ROW_GAP 4
 #define MENU_ICON_WIDTH 16
@@ -89,7 +91,14 @@ typedef struct {
     double blink_start;
 } Editor;
 
-static Editor draft_edit = {.focused = true}, model_edit;
+static Editor draft_edit = {.focused = true}, model_edit, name_edit;
+static char agent_name[AGENT_NAME_CAP];
+static uint32_t renaming;
+
+static const Agent_Summary *selected_agent(void) {
+    static const Agent_Summary none;
+    return view.id ? &view.agents[view.id - 1] : &none;
+}
 static bool creating, sidebar_open;
 static int sidebar_top;
 static size_t provider, thinking;
@@ -100,7 +109,8 @@ static float ui_scale;
 static int chat_width, chat_margin, text_size, line_height, cell_width;
 static int sidebar_width;
 static float animation_step;
-static bool over_field;
+static bool over_field, over_message;
+static double copy_notice_until;
 
 static bool load_chat_font(void) {
     if (tried_font) return font_ready;
@@ -121,7 +131,7 @@ static void layout_chat(void) {
     sidebar_width = ui(SIDEBAR_WIDTH);
     if (sidebar_width > GetScreenWidth() / 3) sidebar_width = GetScreenWidth() / 3;
     chat_width = GetScreenWidth() - 2 * chat_margin;
-    if (sidebar_open && !creating) chat_width -= sidebar_width;
+    if (sidebar_open && !creating && !renaming) chat_width -= sidebar_width;
     text_size = ui(BASE_TEXT_SIZE);
     line_height = ui(BASE_LINE_HEIGHT);
     cell_width = (int)MeasureTextEx(chat_font, "M", text_size, 0).x + 1;
@@ -259,9 +269,17 @@ static void open_request(const Agent_Request *request, double now) {
 }
 
 static void accept_reply(Agent_Reply *reply, double now) {
-    reply->provider[sizeof reply->provider - 1] = '\0';
-    reply->model[sizeof reply->model - 1] = '\0';
-    reply->thinking[sizeof reply->thinking - 1] = '\0';
+    if (reply->count > AGENT_LIMIT || reply->id > reply->count) {
+        request_failed("Invalid agent list.", now);
+        return;
+    }
+    for (uint32_t i = 0; i < reply->count; ++i) {
+        Agent_Summary *agent = &reply->agents[i];
+        agent->name[sizeof agent->name - 1] = '\0';
+        agent->provider[sizeof agent->provider - 1] = '\0';
+        agent->model[sizeof agent->model - 1] = '\0';
+        agent->thinking[sizeof agent->thinking - 1] = '\0';
+    }
     reply->status[sizeof reply->status - 1] = '\0';
     reply->transcript[sizeof reply->transcript - 1] = '\0';
     if (reply->id != view.id) {
@@ -276,6 +294,7 @@ static void accept_reply(Agent_Reply *reply, double now) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
     if (reply->ok && ipc.request.command == AGENT_CREATE) creating = false;
+    if (reply->ok && ipc.request.command == AGENT_RENAME) renaming = 0;
     if (reply->ok && ipc.request.command == AGENT_PROMPT) {
         draft[0] = '\0';
         scroll = 0;
@@ -343,7 +362,7 @@ static bool queue_action(enum Agent_Command command, uint32_t id) {
 }
 
 enum Button_Id { SIDEBAR, NEW, CANCEL, PROVIDER_BUTTON, THINKING_BUTTON, CREATE,
-                 BUTTON_COUNT };
+                 RENAME_CANCEL, RENAME_SAVE, BUTTON_COUNT };
 
 static float approach(float value, float target) {
     float distance = target - value;
@@ -359,9 +378,10 @@ static bool button(enum Button_Id id, Rectangle rect, const char *text, bool ena
     bool clicked = enabled && (shortcut || (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)));
     hover[id] = approach(hover[id], inside);
     press[id] = clicked ? 1.0f : approach(press[id], inside && IsMouseButtonDown(MOUSE_BUTTON_LEFT));
-    Color fill = ColorLerp(clanker_gruber.surface, clanker_gruber.hover, hover[id]);
+    Color base = id == SIDEBAR ? clanker_gruber.panel : clanker_gruber.surface;
+    Color fill = ColorLerp(base, clanker_gruber.hover, hover[id]);
     fill = ColorLerp(fill, clanker_gruber.selected, press[id]);
-    rect.y += ui(2) * press[id];
+    if (id != SIDEBAR) rect.y += ui(2) * press[id];
     DrawRectangleRec(rect, enabled ? fill : clanker_gruber.panel);
     if (id == SIDEBAR) {
         int width = ui(MENU_ICON_WIDTH), height = ui(2);
@@ -764,7 +784,7 @@ static Chat_Message next_message(const char **cursor) {
     const char *end = next_agent && (!next_user || next_agent < next_user) ? next_agent : next_user;
     if (!end) end = start + strlen(start);
     *cursor = end;
-    if (!user && end > start && (*end || !view.busy) && end[-1] == '\n') --end;
+    if (!user && end > start && (*end || !selected_agent()->busy) && end[-1] == '\n') --end;
     return (Chat_Message){{(unsigned char *)start, (size_t)(end - start)}, user};
 }
 
@@ -773,6 +793,19 @@ static size_t bubble_row(const char *text, size_t pos, size_t end, int columns) 
         pos = next_char(text, pos);
     }
     return pos;
+}
+
+static bool handle_message_hover(Aids_String_Slice text, Rectangle box, int top, int bottom) {
+    Vector2 mouse = GetMousePosition();
+    if (mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, box)) return false;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        char copy[AGENT_TRANSCRIPT_CAP];
+        memcpy(copy, text.str, text.len);
+        copy[text.len] = '\0';
+        SetClipboardText(copy);
+        copy_notice_until = GetTime() + COPY_NOTICE_SECONDS;
+    }
+    return true;
 }
 
 static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool draw) {
@@ -788,7 +821,11 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
     int height = rows * line_height + 2 * padding;
     if (draw && y + height > top && y < bottom) {
         int x = chat_margin;
-        DrawRectangle(x, y, chat_width, height, message.user ? clanker_gruber.user : clanker_gruber.surface);
+        Rectangle box = {x, y, chat_width, height};
+        bool hover = handle_message_hover(message.text, box, top, bottom);
+        over_message |= hover;
+        Color fill = message.user ? clanker_gruber.user : clanker_gruber.surface;
+        DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
         if (message.user) DrawRectangle(x, y, ui(3), height, clanker_gruber.user_accent);
         y += padding;
         for (size_t pos = 0; pos < message.text.len && y < bottom; y += line_height) {
@@ -898,45 +935,143 @@ static void draw_create(void) {
     draw_status(ui(208), status ? status : "Set provider, model, and thinking, then create.");
 }
 
-static bool draw_sidebar(int top, int bottom, bool editable) {
-    if (!sidebar_open) return false;
-    int padding = ui(SIDEBAR_PADDING);
-    int x = chat_margin + chat_width + padding;
-    int width = sidebar_width - padding;
-    Rectangle panel = {x, top, width, bottom - top};
-    DrawRectangleRec(panel, clanker_gruber.panel);
-    Rectangle add = {x + padding, top + padding, width - 2 * padding, ui(FIELD_HEIGHT)};
-    if (button(NEW, add, "New Agent", editable, false)) return true;
+static void draw_rename(void) {
+    bool editable = !action_pending();
+    Rectangle cancel_box = control(0, 10, 112);
+    cancel_box.x = GetScreenWidth() - chat_margin - cancel_box.width;
+    if (button(RENAME_CANCEL, cancel_box, "Cancel Esc", editable, IsKeyPressed(KEY_ESCAPE))) {
+        renaming = 0;
+        notice = NULL;
+        return;
+    }
+    draw_text("Rename agent", chat_margin, ui(15), clanker_gruber.text);
+    Text_Layout layout;
+    update_field(&name_edit, agent_name, sizeof agent_name, &layout, ui(50), chat_width, editable, false);
+    text_field(&name_edit, &layout, agent_name, "Agent name", editable);
+    if (button(RENAME_SAVE, control(CHAT_MARGIN, 92, 130), "Save Enter", editable && connected,
+               IsKeyPressed(KEY_ENTER)) && queue_action(AGENT_RENAME, renaming)) {
+        memcpy(queued.name, agent_name, strlen(agent_name) + 1);
+    }
+    const char *status = status_message();
+    if (status) draw_status(ui(134), status);
+}
 
-    int stride = ui(FIELD_HEIGHT) + ui(SIDEBAR_ROW_GAP);
-    int list_y = (int)(add.y + add.height) + padding;
-    int rows = clamp((bottom - padding - list_y) / stride, 1, (int)view.count + 1);
-    int max_top = clamp((int)view.count - rows, 0, (int)view.count);
+static void sidebar_label(const char *text, int x, int center_y, int width, int size, Color color) {
+    if (width <= 0) return;
+    int y = center_y - size / 2;
+    BeginScissorMode(x, y, width, size);
+    DrawTextEx(chat_font, text, (Vector2){x, y}, size, 0, color);
+    EndScissorMode();
+}
+
+static void draw_agent_activity(const Agent_Summary *agent, int x, int y) {
+    if (connected && agent->running && agent->busy) {
+        float angle = (float)GetTime() * 360;
+        DrawRing((Vector2){x, y}, ui(3), ui(5), angle, angle + 250, 12, clanker_gruber.accent);
+    } else {
+        DrawCircle(x, y, ui(3), connected && agent->running ? clanker_gruber.accent : clanker_gruber.disabled);
+    }
+}
+
+static bool draw_sidebar(Rectangle toggle, int bottom, bool editable, uint32_t *hovered) {
+    if (!sidebar_open) return false;
+    int padding = ui(SIDEBAR_PADDING), gap = ui(SIDEBAR_ROW_GAP);
+    int x = GetScreenWidth() - sidebar_width;
+    int header = (int)toggle.height;
+    Rectangle panel = {x, 0, sidebar_width, bottom};
+    DrawRectangle(x, 0, (int)toggle.x - x, header, clanker_gruber.panel);
+    DrawRectangle(x, header, sidebar_width, bottom - header, clanker_gruber.panel);
+    sidebar_label("Agents", x + padding, header / 2, (int)toggle.x - x - padding,
+                  text_size, clanker_gruber.text);
+
+    int list_y = header + padding;
+    int stride = ui(FIELD_HEIGHT) + gap;
+    int total = (int)view.count + 1; // New Agent is the last row in the list.
+    int rows = clamp((bottom - padding - list_y + gap) / stride, 0, total);
+    if (!rows) return false;
     Vector2 mouse = GetMousePosition();
-    if (CheckCollisionPointRec(mouse, panel)) sidebar_top -= (int)GetMouseWheelMove();
-    sidebar_top = clamp(sidebar_top, 0, max_top);
-    for (int i = 0; i < rows && (uint32_t)(sidebar_top + i) < view.count; ++i) {
+    float wheel = CheckCollisionPointRec(mouse, panel) ? GetMouseWheelMove() : 0;
+    if (wheel) sidebar_top += wheel > 0 ? -1 : 1;
+    sidebar_top = clamp(sidebar_top, 0, total - rows);
+    if (rows < total) {
+        int track = rows * stride - gap;
+        float thumb = (float)track * rows / total;
+        float offset = (track - thumb) * sidebar_top / (total - rows);
+        DrawRectangleRec((Rectangle){x + sidebar_width - padding / 2, list_y + offset, ui(2), thumb},
+                         clanker_gruber.muted);
+    }
+    for (int i = 0; i < rows; ++i) {
         uint32_t id = (uint32_t)(sidebar_top + i + 1);
-        Rectangle row = {add.x, list_y + i * stride, add.width, add.height};
+        Rectangle row = {x + padding, list_y + i * stride, sidebar_width - 2 * padding, ui(FIELD_HEIGHT)};
+        if (id > view.count) return button(NEW, row, "New Agent", editable, false);
+        const Agent_Summary *agent = &view.agents[id - 1];
+        Rectangle meta = row;
+        row.width = (int)(row.width * 0.43f);
+        meta.x += row.width + gap;
+        meta.width -= row.width + gap;
         bool selected = id == view.id;
-        bool hover = connected && editable && CheckCollisionPointRec(mouse, row);
-        Color fill = selected ? clanker_gruber.selected : hover ? clanker_gruber.hover : clanker_gruber.surface;
-        DrawRectangleRec(row, fill);
-        draw_text(TextFormat("Agent %u", (unsigned)id), (int)row.x + padding,
-                  (int)row.y + ((int)row.height - text_size) / 2,
-                  selected ? clanker_gruber.accent : clanker_gruber.text);
-        if (hover && !selected && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) queue_action(AGENT_GET, id);
+        bool pick = connected && editable && CheckCollisionPointRec(mouse, row);
+        bool details = CheckCollisionPointRec(mouse, meta);
+        DrawRectangleRec(row, selected ? clanker_gruber.selected : pick ? clanker_gruber.hover : clanker_gruber.surface);
+        DrawRectangleRec(meta, details ? clanker_gruber.hover : clanker_gruber.surface);
+        int cy = (int)(row.y + row.height / 2), size = ui(FOOTER_TEXT_SIZE);
+        draw_agent_activity(agent, (int)row.x + padding, cy);
+        sidebar_label(agent->name, (int)row.x + 2 * padding, cy, (int)row.width - 2 * padding - gap,
+                      size, selected ? clanker_gruber.accent : clanker_gruber.text);
+        const char *short_model = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ?
+            strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
+        int icon = (int)(meta.x + meta.width - padding);
+        sidebar_label(short_model ? short_model + 1 : agent->model, (int)meta.x + gap, cy,
+                      icon - (int)meta.x - padding, size, clanker_gruber.text);
+        DrawLineEx((Vector2){icon - ui(4), cy + ui(4)}, (Vector2){icon + ui(4), cy - ui(4)},
+                   ui(3), clanker_gruber.muted);
+        DrawPixel(icon - ui(5), cy + ui(5), clanker_gruber.text);
+        if (details) *hovered = id;
+        if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) continue;
+        if (pick && !selected) queue_action(AGENT_GET, id);
+        if (details && connected && editable) {
+            renaming = id;
+            memcpy(agent_name, agent->name, sizeof agent_name);
+            name_edit = (Editor){.focused = true, .caret = strlen(agent_name), .blink_start = GetTime()};
+            notice = NULL;
+        }
     }
     return false;
 }
 
+static void draw_agent_tooltip(uint32_t id, int bottom) {
+    const Agent_Summary *agent = &view.agents[id - 1];
+    const char *activity = !connected ? "Service disconnected" : !agent->running ? "Stopped" :
+        agent->busy ? "Running (working)" : "Running (idle)";
+    char text[AGENT_NAME_CAP + AGENT_PROVIDER_CAP + AGENT_MODEL_CAP + AGENT_THINKING_CAP + AGENT_STATUS_CAP];
+    int len = snprintf(text, sizeof text, "%s\n%s / %s\nThinking: %s\n%s\nClick to rename",
+                       agent->name, agent->provider, agent->model, agent->thinking, activity);
+    if (len < 0 || (size_t)len >= sizeof text) return;
+    int padding = ui(SIDEBAR_PADDING), right = GetScreenWidth() - sidebar_width - padding;
+    int cols = clamp((right - 2 * padding) / cell_width, 1, TOOLTIP_COLUMNS);
+    int width = cols * cell_width + 2 * padding;
+    Text_Layout layout;
+    layout_field(&layout, text, 0, cols * cell_width + 2 * ui(FIELD_PADDING) + ui(2), true);
+    int height = 2 * padding + layout.count * line_height;
+    int x = right - width, y = clamp((int)GetMousePosition().y, 0, clamp(bottom - height, 0, bottom));
+    Rectangle tip = {x, y, width, height};
+    DrawRectangleRec(tip, clanker_gruber.surface);
+    DrawRectangleLinesEx(tip, 1, clanker_gruber.border);
+    for (int i = 0; i < layout.count; ++i) {
+        Text_Row row = layout.rows[i];
+        draw_text(TextFormat("%.*s", (int)(row.end - row.start), text + row.start),
+                  x + padding, y + padding + i * line_height, clanker_gruber.text);
+    }
+}
+
 static void draw_footer(int y, int size) {
-    const char *details = TextFormat("Thinking: %s  |  Context / limit: n/a", view.thinking);
+    const Agent_Summary *agent = selected_agent();
+    const char *details = TextFormat("Thinking: %s  |  Context / limit: n/a", agent->thinking);
     int detail_width = (int)MeasureTextEx(chat_font, details, size, 0).x + 1;
     int model_width = chat_width - detail_width - ui(STATUS_GAP);
     if (model_width > 0) {
         BeginScissorMode(chat_margin, y, model_width, size);
-        DrawTextEx(chat_font, TextFormat("%s  %s", view.provider, view.model),
+        DrawTextEx(chat_font, TextFormat("%s  %s", agent->provider, agent->model),
                    (Vector2){chat_margin, y}, size, 0, clanker_gruber.muted);
         EndScissorMode();
     }
@@ -950,7 +1085,7 @@ static const char *chat_status(void) {
     if (voice.recording) return "Recording voice... Ctrl+R to stop";
     if (voice_active(&voice)) return "Finishing dictation...";
     const char *status = status_message();
-    if (status || !view.busy) return status;
+    if (status || !selected_agent()->busy) return status;
     int dots = (int)(GetTime() / ACTIVITY_DOT_SECONDS) % 3 + 1;
     return TextFormat("Thinking%.*s", dots, "...");
 }
@@ -958,8 +1093,8 @@ static const char *chat_status(void) {
 static void draw_chat(void) {
     bool dictating = voice_active(&voice);
     bool editable = !action_pending() && !dictating;
-    Rectangle toggle = control(0, 10, FIELD_HEIGHT);
-    toggle.x = GetScreenWidth() - chat_margin - toggle.width;
+    Rectangle toggle = control(0, 0, FIELD_HEIGHT);
+    toggle.x = GetScreenWidth() - toggle.width;
     bool toggled = button(SIDEBAR, toggle, NULL, true, false);
     bool draft_was_focused = draft_edit.focused;
     if (toggled) {
@@ -968,8 +1103,12 @@ static void draw_chat(void) {
         layout_chat();
     }
     int top = (int)(toggle.y + toggle.height) + ui(BUBBLE_GAP);
-    int bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT - ui(FOOTER_GAP);
-    if (draw_sidebar(top, bottom, editable) || (editable && IsKeyPressed(KEY_F2))) {
+    int workspace_bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
+    int bottom = workspace_bottom - ui(FOOTER_GAP);
+    uint32_t hovered = 0;
+    bool add = draw_sidebar(toggle, workspace_bottom, editable, &hovered);
+    if (renaming) return;
+    if (add || (editable && IsKeyPressed(KEY_F2))) {
         creating = true;
         model[0] = '\0';
         model_edit = (Editor){.focused = true, .blink_start = GetTime()};
@@ -986,28 +1125,34 @@ static void draw_chat(void) {
     const char *status = chat_status();
     int status_y = (int)layout.rect.y - ui(STATUS_GAP) - (status ? line_height : 0);
     draw_transcript(top, status_y);
+    if (GetTime() < copy_notice_until) {
+        draw_text("Message copied", chat_margin, (int)toggle.y, clanker_gruber.muted);
+    }
     if (status) draw_status(status_y, status);
-    bool can_send = connected && draft_enabled && !dictating && view.running && !view.busy && draft[0] != '\0';
+    const Agent_Summary *agent = selected_agent();
+    bool can_send = connected && draft_enabled && !dictating && agent->running && !agent->busy && draft[0] != '\0';
     if (can_send && !shift_down() && IsKeyPressed(KEY_ENTER) && queue_action(AGENT_PROMPT, view.id)) {
         memcpy(queued.prompt, draft, strlen(draft) + 1);
     }
     text_field(&draft_edit, &layout, draft, !view.id ? "Create an agent first" : "Type a prompt", draft_enabled);
     if (view.id) draw_footer(footer_y, footer_size);
+    if (hovered) draw_agent_tooltip(hovered, workspace_bottom);
 }
 
 static void update(float delta_seconds) {
     if (!load_chat_font()) return;
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight() - CLANKER_STATUS_HEIGHT, clanker_gruber.bg);
     animation_step = delta_seconds * CONTROL_FADE_RATE;
-    over_field = false;
+    over_field = over_message = false;
     layout_chat();
     double now = GetTime();
     reap_service();
     pump_request(now);
     poll_voice();
     if (creating) draw_create();
+    else if (renaming) draw_rename();
     else draw_chat();
-    SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM : MOUSE_CURSOR_DEFAULT);
+    SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM : over_message ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
     if (ipc.fd < 0) {
         if (queued.command != 0) {
             open_request(&queued, now);

@@ -13,7 +13,7 @@
 
 #include <assert.h>
 
-static char clipboard[AGENT_PROMPT_CAP];
+static char clipboard[AGENT_TRANSCRIPT_CAP];
 static int key, typed;
 static bool ctrl, shift, mouse_down, mouse_pressed;
 static Vector2 mouse;
@@ -102,14 +102,28 @@ int main(void) {
     assert(strcmp(text, "model name") == 0 && layout.count == 1 && editor.left > 0);
     frame(KEY_HOME, false, false, false);
     assert(editor.left == 0 && editor.caret == 0);
-    strcpy(view.transcript, "partial reply\n" AGENT_TRANSCRIPT_USER "one\ntwo"
+    strcpy(view.transcript, "partial reply\n" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
            AGENT_TRANSCRIPT_ASSISTANT "streaming");
-    view.busy = 1;
+    view.id = 1;
+    view.agents[0].busy = 1;
     const char *cursor = view.transcript;
     Chat_Message message = next_message(&cursor);
     assert(!message.user && message.text.len == strlen("partial reply"));
     message = next_message(&cursor);
-    assert(message.user && message.text.len == strlen("one\ntwo"));
+    assert(message.user && message.text.len == strlen("one\ncaf\xc3\xa9"));
+    Rectangle bubble = {16, 20, 100, 50};
+    mouse = (Vector2){20, 25};
+    mouse_pressed = true;
+    assert(!handle_message_hover(message.text, bubble, 30, 65));
+    assert(strcmp(clipboard, "model\r\nname") == 0);
+    mouse.y = 35;
+    mouse_pressed = false;
+    assert(handle_message_hover(message.text, bubble, 30, 65));
+    assert(strcmp(clipboard, "model\r\nname") == 0);
+    mouse_pressed = true;
+    assert(handle_message_hover(message.text, bubble, 30, 65));
+    assert(strcmp(clipboard, "one\ncaf\xc3\xa9") == 0);
+    assert(copy_notice_until == COPY_NOTICE_SECONDS);
     chat_width = 100;
     assert(layout_bubble(message, 0, 0, 200, false) == 2 * line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP);
     Chat_Message wide = {{(unsigned char *)"123456789", 9}, true};
@@ -119,6 +133,9 @@ int main(void) {
     assert(layout_bubble(wide, 0, 0, 200, false) == one_row + line_height);
     message = next_message(&cursor);
     assert(!message.user && message.text.len == strlen("streaming") && !*cursor);
+    assert(handle_message_hover(message.text, bubble, 30, 65));
+    assert(strcmp(clipboard, "streaming") == 0);
+    mouse_pressed = false;
 
     cursor = AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;
     assert(next_message(&cursor).user);
@@ -127,7 +144,7 @@ int main(void) {
     assert(strcmp(chat_status(), "Thinking.") == 0);
     strcpy(view.status, "CLI exited");
     assert(strcmp(chat_status(), view.status) == 0);
-    view.busy = 0;
+    view.agents[0].busy = 0;
     strcpy(view.status, AGENT_STATUS_READY);
     assert(!chat_status());
     strcpy(draft, "typed");
@@ -142,5 +159,5 @@ int main(void) {
     draft[sizeof draft - 1] = '\0';
     assert(!append_dictation(" overflow"));
     assert(strlen(draft) == sizeof draft - 1);
-    puts("PASS: chat editor, message layout, status filtering, and dictation insertion");
+    puts("PASS: chat editor, message layout and copy, status filtering, and dictation insertion");
 }

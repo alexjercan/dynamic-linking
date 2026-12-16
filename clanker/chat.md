@@ -12,7 +12,7 @@ make
 The loader starts empty. Type this command into its terminal:
 
 ```text
-register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h module.h ui.h
+register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h src/module.h src/command.h src/ui.h
 ```
 
 The chat module starts the native agent service. You do not need a second
@@ -38,8 +38,9 @@ substitute other values. Clanker does not auto-approve permission requests.
 - Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
   and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
-- Message boxes fill the chat column. While an agent works, an animated
-  **Thinking...** indicator appears above the prompt.
+- Click a message to copy its text to the clipboard. Use Ctrl+V to paste it.
+- While an agent works, an animated **Thinking...** indicator appears above
+  the prompt.
 - The right sidebar starts collapsed. Use the three-line menu button to open
   it and select an agent. The current agent is highlighted. Use the wheel over
   the sidebar to scroll its list.

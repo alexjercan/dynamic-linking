@@ -7,5 +7,5 @@ while [ ! -f build/release-compiler ]; do
     [ "$attempt" -lt 200 ] || exit 1
     sleep 0.05
 done
-cc -shared -fPIC "$1" -o "$2" -lraylib
+cc -Isrc -shared -fPIC "$1" -o "$2" -lraylib
 printf 'Deferred compiler exiting\n' >&2

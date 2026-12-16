@@ -14,8 +14,8 @@ FIXTURES = Path(__file__).resolve().with_name("fixtures")
 
 
 def copy_loader(work):
-    for name in ("Makefile", "main.c", "module.h", "ui.h", "vendor/aids.h",
-                 "assets/Iosevka-Term.ttf"):
+    for name in ("Makefile", "src/main.c", "src/module.h", "src/ui.h", "src/command.h",
+                 "src/command_parse.h", "vendor/aids.h", "assets/Iosevka-Term.ttf"):
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
@@ -56,15 +56,15 @@ def test_reload(work, display):
             send(app, "register module.c")
             time.sleep(0.1)
             assert "Registered" not in log.read_text()
-            send(app, " module.h\n")
+            send(app, " src/module.h\n")
             wait_for(app, log, "module.c: Activated generation 1")
 
             send(app, "register overlay.cpp size.h -- c++ {source}\n")
             wait_for(app, log, "Compiler arguments need one {source} and one {output}")
             send(
                 app,
-                "register overlay.cpp size.h module.h -- "
-                "c++ -std=c++17 -DTEST_OFFSET=2 -fPIC -shared -Wl,-z,defs "
+                "register overlay.cpp size.h src/module.h -- "
+                "c++ -std=c++17 -Isrc -DTEST_OFFSET=2 -fPIC -shared -Wl,-z,defs "
                 "{source} -o {output} -Lbuild -lclanker_test -lraylib\n",
             )
             wait_for(app, log, "overlay.cpp: Activated generation 1")
@@ -89,7 +89,7 @@ def test_reload(work, display):
             wait_for(app, log, "module.c: active (module running)", stopped_at)
             assert "Overlay width:" not in log.read_text()[stopped_at:]
 
-            send(app, "register pending.c module.h\n")
+            send(app, "register pending.c src/module.h\n")
             wait_for(app, log, "pending.c: Waiting for pending.c")
             (work / "pending.c").write_text("#error intentional first build failure\n")
             wait_for(app, log, "pending.c: Build failed for generation 1")

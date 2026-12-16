@@ -15,8 +15,10 @@
 #include <unistd.h>
 
 #define AIDS_IMPLEMENTATION
-#include "vendor/aids.h"
+#include "../vendor/aids.h"
+#undef AIDS_IMPLEMENTATION
 #include "module.h"
+#include "command_parse.h"
 #include "ui.h"
 
 #define SESSION_TEMPLATE "build/session.XXXXXX"
@@ -25,27 +27,13 @@
 #define WINDOW_HEIGHT 640
 #define WINDOW_MIN_WIDTH 640
 #define WINDOW_MIN_HEIGHT 360
-#define STATUS_TEXT_SIZE 16
-#define UI_MARGIN 16
-#define PICKER_TOP 104
-#define UI_ROW_HEIGHT 28
-#define EMPTY_BUTTON_WIDTH 188
-#define EMPTY_BUTTON_HEIGHT 36
-#define SOURCE_EXTENSION ".c"
-#define MODULE_ABI_HEADER "module.h"
-#define DIRECTORY_SUFFIX "/"
+#define EMPTY_TEXT_SIZE 16
+#define EMPTY_TITLE_SIZE 30
+#define EMPTY_TITLE_OFFSET 48
 #define TARGET_FPS 60
 #define NULL_DEVICE "/dev/null"
 #define ARTIFACT_FORMAT "%s/%lu-%lu.so"
 
-/* Command syntax. */
-#define COMMAND_SEPARATORS " \t\r"
-#define COMMAND_REGISTER "register"
-#define COMMAND_REREGISTER "re-register"
-#define COMMAND_UNREGISTER "unregister"
-#define COMMAND_RELOAD "reload"
-#define COMMAND_STATUS "status"
-#define COMPILER_ARGS_SEPARATOR "--"
 #define SOURCE_PLACEHOLDER "{source}"
 #define OUTPUT_PLACEHOLDER "{output}"
 #define DEFAULT_COMPILER "cc"
@@ -58,7 +46,6 @@
 #define STATUS_BUILD_FAILED "build failed"
 #define STATUS_LOAD_FAILED "load failed"
 #define STATUS_ABI_REJECTED "ABI rejected"
-#define PICKER_DUPLICATE "Module already registered."
 #define STATUS_ACTIVE "active"
 
 extern char **environ;
@@ -67,14 +54,6 @@ typedef struct {
     char *path;
     struct stat stamp;
 } Watched_File;
-
-typedef struct {
-    const char *const *files;
-    unsigned long file_count;
-    const char *compiler;
-    const char *const *args;
-    unsigned long arg_count;
-} Target_Spec;
 
 typedef struct {
     const char *source;
@@ -286,7 +265,7 @@ static Target *find_target(Registry *registry, const char *source) {
 }
 
 // The transport supplies a spec; the registry owns a copy after this call.
-static Aids_Result register_target(Registry *registry, const Target_Spec *spec,
+static Aids_Result register_target(Registry *registry, const struct ClankerRegistration *spec,
                                    boolean replace) {
     if (spec->file_count == 0 || spec->compiler == NULL || spec->compiler[0] == '\0') {
         aids_log(AIDS_ERROR, "Invalid target specification");
@@ -347,21 +326,13 @@ static Aids_Result register_target(Registry *registry, const Target_Spec *spec,
 
 static const char *const default_args[] = {
     "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
-    "-Wl,-z,defs", "-x", "c", SOURCE_PLACEHOLDER, "-o", OUTPUT_PLACEHOLDER, "-lraylib",
+    "-Wl,-z,defs", "-Isrc", "-x", "c", SOURCE_PLACEHOLDER, "-o", OUTPUT_PLACEHOLDER, "-lraylib",
 };
 
-static void dispatch_command(Registry *registry, char *line) {
-    const char *separators = COMMAND_SEPARATORS;
-    char *save;
-    char *verb = strtok_r(line, separators, &save);
-    if (verb == NULL) {
-        return;
-    }
-    if (strcmp(verb, COMMAND_STATUS) == 0) {
-        if (strtok_r(NULL, separators, &save) != NULL) {
-            aids_log(AIDS_ERROR, "Usage: %s", COMMAND_STATUS);
-            return;
-        }
+static void execute_command(void *context, const struct ClankerCommand *command) {
+    Registry *registry = context;
+    switch (command->kind) {
+    case CLANKER_STATUS: {
         Target *targets = (Target *)registry->targets.items;
         unsigned long count = 0;
         for (unsigned long i = 0; i < registry->targets.count; ++i) {
@@ -377,16 +348,13 @@ static void dispatch_command(Registry *registry, char *line) {
         }
         return;
     }
-    if (strcmp(verb, COMMAND_RELOAD) == 0 || strcmp(verb, COMMAND_UNREGISTER) == 0) {
-        const char *source = strtok_r(NULL, separators, &save);
-        if (source == NULL || strtok_r(NULL, separators, &save) != NULL) {
-            aids_log(AIDS_ERROR, "Usage: %s source", verb);
-            return;
-        }
+    case CLANKER_RELOAD:
+    case CLANKER_UNREGISTER: {
+        const char *source = command->source;
         Target *target = find_target(registry, source);
         if (target == NULL) {
             aids_log(AIDS_ERROR, "%s: Not registered", source);
-        } else if (strcmp(verb, COMMAND_RELOAD) == 0) {
+        } else if (command->kind == CLANKER_RELOAD) {
             target->dirty = true;
             target->status = STATUS_PENDING;
             aids_log(AIDS_INFO, "%s: Reload queued", source);
@@ -401,39 +369,18 @@ static void dispatch_command(Registry *registry, char *line) {
         }
         return;
     }
-    boolean replace = strcmp(verb, COMMAND_REREGISTER) == 0;
-    if (!replace && strcmp(verb, COMMAND_REGISTER) != 0) {
-        aids_log(AIDS_ERROR, "Expected %s, %s, %s, %s, or %s", COMMAND_REGISTER,
-                 COMMAND_REREGISTER, COMMAND_UNREGISTER, COMMAND_RELOAD, COMMAND_STATUS);
+    case CLANKER_REGISTER:
+    case CLANKER_REREGISTER: {
+        struct ClankerRegistration spec = command->registration;
+        if (spec.compiler == NULL) {
+            spec.compiler = DEFAULT_COMPILER;
+            spec.args = default_args;
+            spec.arg_count = sizeof default_args / sizeof default_args[0];
+        }
+        register_target(registry, &spec, command->kind == CLANKER_REREGISTER);
         return;
     }
-
-    Aids_Array files, args;
-    aids_array_init(&files, sizeof(const char *));
-    aids_array_init(&args, sizeof(const char *));
-    const char *token = strtok_r(NULL, separators, &save);
-    while (token != NULL && strcmp(token, COMPILER_ARGS_SEPARATOR) != 0) {
-        array_append(&files, &token);
-        token = strtok_r(NULL, separators, &save);
     }
-    Target_Spec spec = {
-        .files = (const char *const *)files.items,
-        .file_count = files.count,
-        .compiler = DEFAULT_COMPILER,
-        .args = default_args,
-        .arg_count = sizeof default_args / sizeof default_args[0],
-    };
-    if (token != NULL) {
-        spec.compiler = strtok_r(NULL, separators, &save);
-        while ((token = strtok_r(NULL, separators, &save)) != NULL) {
-            array_append(&args, &token);
-        }
-        spec.args = (const char *const *)args.items;
-        spec.arg_count = args.count;
-    }
-    register_target(registry, &spec, replace);
-    aids_array_free(&args);
-    aids_array_free(&files);
 }
 
 static void poll_commands(Registry *registry, Command_Input *input) {
@@ -457,7 +404,7 @@ static void poll_commands(Registry *registry, Command_Input *input) {
             if (!input->dropping && input->line.items.count != 0) {
                 AIDS_ASSERT(aids_string_builder_appendc(&input->line, '\0') == AIDS_OK,
                             "%s", aids_failure_reason());
-                dispatch_command(registry, (char *)input->line.items.items);
+                parse_command((char *)input->line.items.items, execute_command, registry);
             }
             aids_string_builder_clear(&input->line);
             input->dropping = false;
@@ -491,167 +438,87 @@ static void close_registry(Registry *registry) {
     rmdir(registry->directory);
 }
 
-typedef struct {
-    char *directory;
-    const char *notice;
-    FilePathList files;
-    unsigned int count, selected, first;
-} Module_Picker;
-
-static void ui_text(Font font, const char *text, int x, int y, int size, Color color) {
-    DrawTextEx(font, text, (Vector2){x, y}, size, 0, color);
-}
-
-static bool ui_hover(Rectangle rect) {
-    return CheckCollisionPointRec(GetMousePosition(), rect);
-}
-
-static bool ui_button(Font font, Rectangle rect, const char *label) {
-    bool hover = ui_hover(rect);
-    DrawRectangleRec(rect, hover ? (Color){59, 87, 116, 255} : (Color){42, 63, 85, 255});
-    int width = (int)MeasureTextEx(font, label, STATUS_TEXT_SIZE, 0).x;
-    ui_text(font, label, (int)(rect.x + (rect.width - width) / 2),
-            (int)(rect.y + (rect.height - STATUS_TEXT_SIZE) / 2), STATUS_TEXT_SIZE, WHITE);
-    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-}
-
-static void picker_close(Module_Picker *picker) {
-    if (picker->directory == NULL) return;
-    UnloadDirectoryFiles(picker->files);
-    free(picker->directory);
-    *picker = (Module_Picker){0};
-}
-
-static int compare_paths(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-static void picker_open(Module_Picker *picker, const char *directory) {
-    char *path = copy_string(directory);
-    picker_close(picker);
-    picker->directory = path;
-    picker->files = LoadDirectoryFiles(path);
-    for (unsigned int i = 0; i < picker->files.count; ++i) {
-        char **paths = picker->files.paths;
-        if (DirectoryExists(paths[i]) || IsFileExtension(paths[i], SOURCE_EXTENSION)) {
-            char *entry = paths[i];
-            paths[i] = paths[picker->count];
-            paths[picker->count++] = entry;
-        }
-    }
-    if (picker->count > 1) {
-        qsort(picker->files.paths, picker->count, sizeof *picker->files.paths, compare_paths);
-    }
-}
-
-static void picker_choose(Module_Picker *picker, Registry *registry, const char *path) {
-    if (DirectoryExists(path)) {
-        picker_open(picker, path);
-        return;
-    }
-    const char *cwd = GetWorkingDirectory();
-    size_t length = strlen(cwd);
-    const char *source = strncmp(path, cwd, length) == 0 && path[length] == '/'
-                         ? path + length + 1 : path;
-    if (source[0] == '-' || source[0] == '@') source = path;
-    if (find_target(registry, source) != NULL) {
-        picker->notice = PICKER_DUPLICATE;
-        return;
-    }
-    const char *files[] = {source, MODULE_ABI_HEADER};
-    const Target_Spec spec = {
-        .files = files,
-        .file_count = sizeof files / sizeof files[0],
-        .compiler = DEFAULT_COMPILER,
-        .args = default_args,
-        .arg_count = sizeof default_args / sizeof default_args[0],
-    };
-    if (register_target(registry, &spec, false) == AIDS_OK) picker_close(picker);
-}
-
-static void draw_picker(Font font, Module_Picker *picker, Registry *registry) {
-    int width = GetScreenWidth() - 2 * UI_MARGIN;
-    int rows = (GetScreenHeight() - CLANKER_STATUS_HEIGHT - PICKER_TOP) / UI_ROW_HEIGHT;
-    ui_text(font, "Add a C module", UI_MARGIN, UI_MARGIN, 24, DARKGRAY);
-    if (ui_button(font, (Rectangle){GetScreenWidth() - UI_MARGIN - 88, UI_MARGIN, 88, 30},
-                  "Cancel") || IsKeyPressed(KEY_ESCAPE)) {
-        picker_close(picker);
-        return;
-    }
-    if (ui_button(font, (Rectangle){UI_MARGIN, 56, 76, 30}, "Up") ||
-        IsKeyPressed(KEY_BACKSPACE)) {
-        const char *parent = GetPrevDirectoryPath(picker->directory);
-        if (DirectoryExists(parent)) picker_open(picker, parent);
-        return;
-    }
-    BeginScissorMode(UI_MARGIN + 88, 56, width - 88, 30);
-    ui_text(font, picker->notice != NULL ? picker->notice : picker->directory,
-            UI_MARGIN + 88, 63, STATUS_TEXT_SIZE, picker->notice != NULL ? MAROON : DARKGRAY);
-    EndScissorMode();
-    if (picker->count == 0) {
-        ui_text(font, "No C sources or folders here.", UI_MARGIN, PICKER_TOP,
-                STATUS_TEXT_SIZE, DARKGRAY);
-        return;
-    }
-    if (IsKeyPressed(KEY_ENTER)) {
-        picker_choose(picker, registry, picker->files.paths[picker->selected]);
-        return;
-    }
-    if (IsKeyPressed(KEY_UP) && picker->selected > 0) --picker->selected;
-    if (IsKeyPressed(KEY_DOWN) && picker->selected + 1 < picker->count) ++picker->selected;
-    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_DOWN)) {
-        if (picker->selected < picker->first) picker->first = picker->selected;
-        if (picker->selected >= picker->first + (unsigned int)rows) {
-            picker->first = picker->selected - (unsigned int)rows + 1;
-        }
-    }
-    int first = (int)picker->first - (int)GetMouseWheelMove();
-    int max_first = picker->count > (unsigned int)rows ? (int)picker->count - rows : 0;
-    picker->first = first < 0 ? 0u : (unsigned int)(first > max_first ? max_first : first);
-    for (int row = 0; row < rows && picker->first + (unsigned int)row < picker->count; ++row) {
-        unsigned int i = picker->first + (unsigned int)row;
-        const char *path = picker->files.paths[i];
-        Rectangle box = {UI_MARGIN, PICKER_TOP + row * UI_ROW_HEIGHT, width, UI_ROW_HEIGHT};
-        bool hover = ui_hover(box);
-        if (hover || i == picker->selected) DrawRectangleRec(box, (Color){219, 231, 242, 255});
-        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            picker_choose(picker, registry, path);
-            return;
-        }
-        BeginScissorMode((int)box.x, (int)box.y, width, UI_ROW_HEIGHT);
-        ui_text(font, TextFormat("%s%s", GetFileName(path),
-                                DirectoryExists(path) ? DIRECTORY_SUFFIX : ""),
-                UI_MARGIN + 8, (int)box.y + 6, STATUS_TEXT_SIZE, DARKGRAY);
-        EndScissorMode();
-    }
+static void draw_empty_state(Font font) {
+    int center_x = GetScreenWidth() / 2, center_y = GetScreenHeight() / 2;
+    const char *title = "No modules loaded";
+    const char *hint = "In the terminal, type: " COMMAND_REGISTER " source.c";
+    float title_width = MeasureTextEx(font, title, EMPTY_TITLE_SIZE, 0).x;
+    float hint_width = MeasureTextEx(font, hint, EMPTY_TEXT_SIZE, 0).x;
+    DrawTextEx(font, title, (Vector2){center_x - title_width / 2, center_y - EMPTY_TITLE_OFFSET},
+               EMPTY_TITLE_SIZE, 0, clanker_gruber.text);
+    DrawTextEx(font, hint, (Vector2){center_x - hint_width / 2, center_y},
+               EMPTY_TEXT_SIZE, 0, clanker_gruber.muted);
 }
 
 typedef struct {
-    char command[CLANKER_COMMAND_MAX_LENGTH + 1];
-    bool open_picker, capture_input;
-} Overlay_Request;
+    struct ClankerCommand command;
+    bool pending;
+} Command_Queue;
 
-static bool submit_overlay_command(void *context, const char *line) {
-    Overlay_Request *request = context;
-    size_t length = strnlen(line, sizeof request->command);
-    if (request->command[0] != '\0' || length == 0 || length == sizeof request->command ||
-        strchr(line, '\n') != NULL || strchr(line, '\r') != NULL) return false;
-    memcpy(request->command, line, length + 1);
+static const char **copy_strings(const char *const *items, size_t count) {
+    if (count == 0) return NULL;
+    const char **copy = calloc(count, sizeof *copy);
+    AIDS_ASSERT(copy != NULL, "Could not copy command arguments");
+    for (size_t i = 0; i < count; ++i) copy[i] = copy_string(items[i]);
+    return copy;
+}
+
+static void free_strings(const char *const *items, size_t count) {
+    for (size_t i = 0; i < count; ++i) free((void *)items[i]);
+    free((void *)items);
+}
+
+static bool queue_command(void *context, const struct ClankerCommand *command) {
+    Command_Queue *queue = context;
+    if (queue->pending || command == NULL) return false;
+    queue->command = *command;
+    switch (command->kind) {
+    case CLANKER_REGISTER:
+    case CLANKER_REREGISTER: {
+        const struct ClankerRegistration *spec = &command->registration;
+        if (spec->file_count == 0 || spec->files == NULL ||
+            (spec->arg_count != 0 && (spec->args == NULL || spec->compiler == NULL))) return false;
+        struct ClankerRegistration *copy = &queue->command.registration;
+        copy->files = copy_strings(spec->files, spec->file_count);
+        copy->args = copy_strings(spec->args, spec->arg_count);
+        if (spec->compiler != NULL) copy->compiler = copy_string(spec->compiler);
+        break;
+    }
+    case CLANKER_RELOAD:
+    case CLANKER_UNREGISTER:
+        if (command->source == NULL || command->source[0] == '\0') return false;
+        queue->command.source = copy_string(command->source);
+        break;
+    case CLANKER_STATUS:
+        break;
+    default:
+        return false;
+    }
+    queue->pending = true;
     return true;
 }
 
-static void request_picker(void *context) {
-    Overlay_Request *request = context;
-    request->open_picker = true;
+static void run_queued_command(Registry *registry, const Command_Queue *queue) {
+    if (!queue->pending) return;
+    const struct ClankerCommand *command = &queue->command;
+    execute_command(registry, command);
+    switch (command->kind) {
+    case CLANKER_REGISTER:
+    case CLANKER_REREGISTER:
+        free_strings(command->registration.files, command->registration.file_count);
+        free_strings(command->registration.args, command->registration.arg_count);
+        free((void *)command->registration.compiler);
+        break;
+    case CLANKER_RELOAD:
+    case CLANKER_UNREGISTER:
+        free((void *)command->source);
+        break;
+    case CLANKER_STATUS:
+        break;
+    }
 }
 
-static void request_input(void *context) {
-    Overlay_Request *request = context;
-    request->capture_input = true;
-}
-
-static void draw_overlays(const Registry *registry, bool picker_open, Aids_Array *snapshot,
-                          Overlay_Request *request) {
+static bool draw_overlays(const Registry *registry, Aids_Array *snapshot, Command_Queue *queue) {
     const Target *targets = (const Target *)registry->targets.items;
     snapshot->count = 0;
     bool has_overlay = false;
@@ -662,26 +529,26 @@ static void draw_overlays(const Registry *registry, bool picker_open, Aids_Array
         const struct ClankerTargetStatus status = {targets[i].source, targets[i].status, module != NULL};
         array_append(snapshot, &status);
     }
-    if (!has_overlay) return;
+    if (!has_overlay) return false;
     const struct ClankerHost host = {
-        .context = request,
+        .context = queue,
         .targets = (const struct ClankerTargetStatus *)snapshot->items,
         .target_count = snapshot->count,
-        .picker_open = picker_open,
-        .submit_command = submit_overlay_command,
-        .open_picker = request_picker,
-        .capture_input = request_input,
+        .execute = queue_command,
     };
+    bool modal = false;
     for (unsigned long i = 0; i < registry->targets.count; ++i) {
         const struct ClankerModule *module = targets[i].module;
-        if (!targets[i].removed && module != NULL && module->overlay != NULL) module->overlay(&host);
+        if (!targets[i].removed && module != NULL && module->overlay != NULL) {
+            modal |= module->overlay(&host);
+        }
     }
+    return modal;
 }
 
 int main(void) {
     Registry registry = {.directory = SESSION_TEMPLATE};
     Command_Input input = {0};
-    Module_Picker picker = {0};
     Font font;
     if (mkdtemp(registry.directory) == NULL) {
         aids_log(AIDS_ERROR, "Could not create session directory: %s", strerror(errno));
@@ -704,12 +571,12 @@ int main(void) {
     aids_log(AIDS_INFO, "Ready: type register source [watch ...] [-- compiler args ...]");
     Aids_Array snapshot;
     aids_array_init(&snapshot, sizeof(struct ClankerTargetStatus));
-    bool input_captured = false;
+    bool modal_overlay = false;
     while (!WindowShouldClose()) {
         poll_commands(&registry, &input);
         poll_builds(&registry);
         BeginDrawing();
-        ClearBackground(RAYWHITE);
+        ClearBackground(clanker_gruber.bg);
         float delta_seconds = GetFrameTime();
         unsigned long registered = 0;
         const Target *targets = (const Target *)registry.targets.items;
@@ -717,31 +584,16 @@ int main(void) {
             if (targets[i].removed) continue;
             ++registered;
             const struct ClankerModule *module = targets[i].module;
-            if (module != NULL && module->update != NULL && picker.directory == NULL && !input_captured) {
+            if (module != NULL && module->update != NULL && !modal_overlay) {
                 module->update(delta_seconds);
             }
         }
-        if (picker.directory != NULL) {
-            draw_picker(font, &picker, &registry);
-        } else if (registered == 0) {
-            int width = GetScreenWidth();
-            const char *label = "No modules loaded";
-            int title_size = 30;
-            int title_width = (int)MeasureTextEx(font, label, title_size, 0).x;
-            int center = GetScreenHeight() / 2;
-            ui_text(font, label, (width - title_width) / 2, center - 48, title_size, DARKGRAY);
-            Rectangle add = {(width - EMPTY_BUTTON_WIDTH) / 2, center,
-                             EMPTY_BUTTON_WIDTH, EMPTY_BUTTON_HEIGHT};
-            if (ui_button(font, add, "+ Add module")) picker_open(&picker, GetWorkingDirectory());
-        }
-        Overlay_Request request = {0};
-        draw_overlays(&registry, picker.directory != NULL, &snapshot, &request);
+        if (registered == 0) draw_empty_state(font);
+        Command_Queue queue = {0};
+        modal_overlay = draw_overlays(&registry, &snapshot, &queue);
         EndDrawing();
-        input_captured = request.capture_input;
-        if (request.command[0] != '\0') dispatch_command(&registry, request.command);
-        if (request.open_picker && picker.directory == NULL) picker_open(&picker, GetWorkingDirectory());
+        run_queued_command(&registry, &queue);
     }
-    picker_close(&picker);
     aids_array_free(&snapshot);
     aids_string_builder_free(&input.line);
     close_registry(&registry);

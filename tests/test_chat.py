@@ -75,7 +75,8 @@ def test_chat(work, display):
         try:
             font_loaded = wait_for(app, app_log, "Ready:")
             assert not list((work / "build").glob("**/agent.sock"))
-            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h module.h ui.h\n")
+            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h "
+                      "src/module.h src/command.h src/ui.h\n")
             wait_for(app, app_log, "modules/agent/chat.c: Activated generation 1")
             path, = until(lambda: list((work / "build").glob("**/agent.sock")), "service socket")
             wait_for(app, app_log, "Iosevka-Term.ttf", start=font_loaded)
@@ -96,7 +97,7 @@ def test_chat(work, display):
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
             wait_for(app, work / "build/chat-held", "ready")
-            send(app, "register resize_window.c module.h\n")
+            send(app, "register resize_window.c src/module.h\n")
             wait_for(app, app_log, "Test window resized")
             chat_source = work / "modules/agent/chat.c"
             replacement = chat_source.with_suffix(".tmp")

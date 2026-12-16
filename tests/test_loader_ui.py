@@ -42,20 +42,23 @@ def test_ui(work, display):
 
             key("Escape")  # The application must stay open.
             assert app.poll() is None
-            click(480, 320)  # Empty-state Add module button.
-            key("Escape")  # Dismiss the picker, not the application.
-            click(480, 320)
-            click(100, 118)  # First C source.
-            wait_for(app, log, "00 first module.c: Activated generation 1")
-            assert STATUS not in log.read_text()
-            send(app, f"register {STATUS} module.h ui.h\n")
+            click(480, 320)  # The host no longer has a picker button.
+            key("Return")
+            send(app, "status\n")
+            wait_for(app, log, "No registered modules")
+            send(app, f"register {STATUS} src/module.h src/command.h src/ui.h\n")
             active = wait_for(app, log, f"{STATUS}: Activated generation 1")
             wait_for(app, log, "Iosevka-Term.ttf", start=active)
             click(910, 625)  # Former command button position.
             subprocess.run(["xdotool", "type", "--delay", "25", f"unregister {STATUS}"],
                            env=env, check=True, timeout=5)
             key("Return")
-            click(940, 625)  # Status-bar plus button.
+            click(940, 625)  # Open the plugin's picker.
+            key("Escape")
+            click(940, 625)
+            click(100, 118)  # First C source, including spaces in its name.
+            wait_for(app, log, "00 first module.c: Activated generation 1")
+            click(940, 625)
             click(100, 146)  # Second C source.
             wait_for(app, log, "01 second module.c: Activated generation 1")
             source = work / "00 first module.c"
@@ -64,11 +67,17 @@ def test_ui(work, display):
 
             send(app, "status\n")
             wait_for(app, log, "01 second module.c: active (module running)")
+            header = work / "src/module.h"
+            header.write_text(header.read_text() + "\n// reload modules that watch this header\n")
+            wait_for(app, log, "00 first module.c: Activated generation 3")
+            wait_for(app, log, "01 second module.c: Activated generation 2")
+            wait_for(app, log, f"{STATUS}: Activated generation 2")
             status_source = work / STATUS
             status_source.write_text(status_source.read_text() + "\n// reload the status UI\n")
-            reloaded = wait_for(app, log, f"{STATUS}: Activated generation 2")
+            reloaded = wait_for(app, log, f"{STATUS}: Activated generation 3")
             wait_for(app, log, "Iosevka-Term.ttf", start=reloaded)
             assert f"{STATUS}: Unregistered" not in log.read_text()
+            click(940, 625)  # Unload the plugin while it owns an open picker.
             send(app, f"unregister {STATUS}\n")
             wait_for(app, log, f"{STATUS}: Unregistered", start=reloaded)
             assert app.poll() is None
@@ -101,7 +110,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: pickers, no status-bar command input, and status plugin hot reload and unregister")
+    print("PASS: plugin picker, source and ABI header watches, hot reload, and unregister")
 
 
 if __name__ == "__main__":

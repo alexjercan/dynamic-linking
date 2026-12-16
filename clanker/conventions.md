@@ -8,7 +8,7 @@
   protocol keys and values, and other strings that control behavior.
 - **Use `aids.h`.** Use its string slices, builders, and containers where
   applicable. Convert to C strings at API boundaries that require them.
-- **Keep the loader generic.** `main.c` must not import or link a specific
+- **Keep the loader generic.** `src/main.c` must not import or link a specific
   module, set up its resources, or register it by default. It starts empty.
 - Keep C sources and headers under `modules/<name>/` for each module. Keep
   Clanker documentation under `clanker/`.
