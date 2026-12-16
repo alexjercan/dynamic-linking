@@ -9,10 +9,22 @@ import time
 
 name = Path(sys.argv[0]).name
 turn = 0
+held = None
+queued = []
+HOLD_PROMPTS = ("Wait for cancellation", "Wait for steering", "Delay cancellation")
+PARTIAL = {"type": "text", "text": "Partial answer"}
 
 
 def send(**message):
     print(json.dumps(message), flush=True)
+
+
+def wait_for_file(path):
+    for _ in range(500):
+        if Path(path).exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"Chat turn was not released: {path}")
 
 
 def reply(prompt):
@@ -24,22 +36,28 @@ def reply(prompt):
 for line in sys.stdin:
     request = json.loads(line)
     if name == "claude":
-        assert "--dangerously-skip-permissions" not in sys.argv
+        assert "--dangerously-skip-permissions" in sys.argv
+        assert "--permission-mode" not in sys.argv
         assert sys.argv[sys.argv.index("--model") + 1] == "test-opus"
         assert sys.argv[sys.argv.index("--effort") + 1] == "max"
-        assert request["type"] == "user"
+        if request["type"] == "control_request":
+            assert held and request["request"]["subtype"] == "interrupt"
+            send(type="control_response", response={"request_id": request["request_id"], "subtype": "success"})
+            send(type="result", subtype="error_during_execution", is_error=True, terminal_reason="aborted_streaming")
+            held = None
+            continue
+        assert request["type"] == "user" and not held
         prompt = request["message"]["content"]
+        if prompt in HOLD_PROMPTS:
+            held = prompt
+            send(type="assistant", message={"content": [PARTIAL]})
+            continue
         send(type="assistant", message={"content": [
             {"type": "tool_use", "id": "claude-read", "name": "Read", "input": {"path": "notes.txt"}},
         ]})
         if prompt == "Hold while UI reloads":
             Path("build/chat-held").write_text("ready")
-            for _ in range(500):
-                if Path("build/chat-release").exists():
-                    break
-                time.sleep(0.02)
-            else:
-                raise AssertionError("Chat turn was not released")
+            wait_for_file("build/chat-release")
         send(type="user", message={"content": [
             {"type": "tool_result", "tool_use_id": "claude-read", "content": "Claude tool output"},
         ]})
@@ -70,7 +88,36 @@ for line in sys.stdin:
                      "contextWindow": capacity,
                  }})
             continue
-        assert request["type"] == "prompt"
+        if request["type"] == "clear_queue":
+            assert held
+            send(type="response", command="clear_queue", success=True, data={"steering": queued, "followUp": []})
+            queued.clear()
+            continue
+        if request["type"] == "abort":
+            assert held and not queued
+            send(type="response", command="abort", success=True)
+            send(type="agent_settled", aborted=True)
+            held = None
+            continue
+        if request["type"] == "steer":
+            assert held
+            message = request["message"]
+            send(type="response", command="steer", success=True, data={"disposition": "queued"})
+            if message == "Queue without finishing":
+                queued.append(message)
+            else:
+                send(type="message_end", message={"role": "assistant", "content": [
+                    {"type": "text", "text": reply(message)},
+                ]})
+                send(type="agent_settled", aborted=False)
+                held = None
+            continue
+        assert request["type"] == "prompt" and not held
+        if request["message"] in HOLD_PROMPTS:
+            held = request["message"]
+            send(type="response", command="prompt", success=True)
+            send(type="message_end", message={"role": "assistant", "content": [PARTIAL]})
+            continue
         result = reply(request["message"])
         send(type="response", command="prompt", success=True)
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
@@ -95,7 +142,23 @@ for line in sys.stdin:
                 config = params["configId"]
                 assert params["value"] == {"model": "gemini-4-neon", "thought_level": "xhigh"}[config]
                 result = {"configOptions": [{"id": config, "currentValue": params["value"]}]}
+            case "session/cancel":
+                assert held and "id" not in request and params["sessionId"] == "test-session"
+                held_id, held_text = held
+                if held_text == "Delay cancellation":
+                    wait_for_file("build/cancel-release")
+                send(jsonrpc="2.0", id=held_id, result={"stopReason": "cancelled"})
+                held = None
+                continue
             case "session/prompt":
+                assert not held
+                if params["prompt"][0]["text"] in HOLD_PROMPTS:
+                    held = (request["id"], params["prompt"][0]["text"])
+                    send(jsonrpc="2.0", method="session/update", params={
+                        "sessionId": "test-session",
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": PARTIAL},
+                    })
+                    continue
                 send(jsonrpc="2.0", id="permission", method="session/request_permission", params={})
                 response = json.loads(sys.stdin.readline())
                 assert response["id"] == "permission"

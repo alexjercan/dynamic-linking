@@ -14,11 +14,10 @@
 #define PI_BIN "pi"
 #define AGY_BIN "agy"
 
-/* CLI arguments. Claude's default permission mode denies tools that need approval. */
+/* CLI arguments. */
 #define CLAUDE_ARG_PRINT "--print"
 #define CLAUDE_ARG_VERBOSE "--verbose"
-#define CLAUDE_ARG_PERMISSION_MODE "--permission-mode"
-#define CLAUDE_PERMISSION_MODE "default"
+#define CLAUDE_ARG_SKIP_PERMISSIONS "--dangerously-skip-permissions"
 #define CLAUDE_ARG_INPUT_FORMAT "--input-format"
 #define CLAUDE_ARG_OUTPUT_FORMAT "--output-format"
 #define CLAUDE_STREAM_FORMAT "stream-json"
@@ -34,6 +33,7 @@
 #define AGY_ARG_STDIO "--stdio"
 
 /* Shared JSON keys. */
+#define REQUEST_ID_TEXT_CAP 21
 #define KEY_ID "id"
 #define KEY_TYPE "type"
 #define KEY_TEXT "text"
@@ -71,6 +71,15 @@
 #define CLAUDE_TYPE_ASSISTANT "assistant"
 #define CLAUDE_TYPE_RESULT "result"
 #define CLAUDE_TYPE_SYSTEM "system"
+#define CLAUDE_TYPE_CONTROL_REQUEST "control_request"
+#define CLAUDE_TYPE_CONTROL_RESPONSE "control_response"
+#define CLAUDE_KEY_REQUEST "request"
+#define CLAUDE_KEY_REQUEST_ID "request_id"
+#define CLAUDE_KEY_RESPONSE "response"
+#define CLAUDE_KEY_TERMINAL_REASON "terminal_reason"
+#define CLAUDE_SUBTYPE_INTERRUPT "interrupt"
+#define CLAUDE_ABORTED_STREAMING "aborted_streaming"
+#define CLAUDE_ABORTED_TOOLS "aborted_tools"
 #define CLAUDE_EVENT_MESSAGE_START "message_start"
 #define CLAUDE_EVENT_BLOCK_DELTA "content_block_delta"
 #define CLAUDE_DELTA_TEXT "text_delta"
@@ -102,10 +111,13 @@
 #define PI_KEY_TOOL_RESULT "result"
 #define PI_KEY_IS_ERROR "isError"
 #define PI_COMMAND_PROMPT "prompt"
+#define PI_COMMAND_STEER "steer"
+#define PI_COMMAND_ABORT "abort"
+#define PI_COMMAND_CLEAR_QUEUE "clear_queue"
+#define PI_KEY_ABORTED "aborted"
 #define PI_COMMAND_SESSION_STATS "get_session_stats"
 #define PI_KEY_CONTEXT_USAGE "contextUsage"
 #define PI_KEY_TOKENS "tokens"
-#define PI_REQUEST_ID_CAP 21
 #define PI_DELTA_TEXT "text_delta"
 #define PI_KEY_SUCCESS "success"
 #define PI_KEY_DATA "data"
@@ -130,6 +142,7 @@
 #define ACP_METHOD_NEW_SESSION "session/new"
 #define ACP_METHOD_SET_CONFIG "session/set_config_option"
 #define ACP_METHOD_PROMPT "session/prompt"
+#define ACP_METHOD_CANCEL "session/cancel"
 #define ACP_METHOD_UPDATE "session/update"
 #define ACP_METHOD_PERMISSION "session/request_permission"
 #define ACP_KEY_PROTOCOL_VERSION "protocolVersion"
@@ -238,7 +251,7 @@ bool agent_protocol_argv(const char *provider, const char *model,
     switch (backend) {
     case CLAUDE:
         SET_ARGV(argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
-                 CLAUDE_ARG_PERMISSION_MODE, CLAUDE_PERMISSION_MODE,
+                 CLAUDE_ARG_SKIP_PERMISSIONS,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t);
@@ -349,10 +362,17 @@ static void ready(Agent_Protocol *p)
     p->io.ready(p->io.context);
 }
 
-static void done(Agent_Protocol *p)
+static void done(Agent_Protocol *p, bool cancelled)
 {
     p->phase = IDLE;
-    p->io.done(p->io.context);
+    p->cancel_requested = false;
+    p->io.done(p->io.context, cancelled);
+}
+
+static void control_error(Agent_Protocol *p, bool cancel_rejected, const char *message)
+{
+    if (cancel_rejected) p->cancel_requested = false;
+    p->io.control_error(p->io.context, cancel_rejected, message);
 }
 
 static void text(Agent_Protocol *p, const char *value, bool append)
@@ -417,16 +437,16 @@ static void acp_config(Agent_Protocol *p, unsigned phase, const char *id, const 
     acp_request(p, phase, ACP_METHOD_SET_CONFIG, params);
 }
 
-static void pi_request_id(Agent_Protocol *p, char id[PI_REQUEST_ID_CAP])
+static void format_request_id(const Agent_Protocol *p, char id[REQUEST_ID_TEXT_CAP])
 {
-    snprintf(id, PI_REQUEST_ID_CAP, "%" PRId64, p->request_id);
+    snprintf(id, REQUEST_ID_TEXT_CAP, "%" PRId64, p->request_id);
 }
 
 static bool pi_request_usage(Agent_Protocol *p)
 {
-    char id[PI_REQUEST_ID_CAP];
+    char id[REQUEST_ID_TEXT_CAP];
     ++p->request_id;
-    pi_request_id(p, id);
+    format_request_id(p, id);
     Json *frame = json_object_new_object();
     put_string(frame, KEY_TYPE, PI_COMMAND_SESSION_STATS);
     put_string(frame, KEY_ID, id);
@@ -444,8 +464,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, Agent_Protocol_IO io)
 {
-    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage || !io.tool)
-        return false;
+    if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
+        !io.tool || !io.control_error) return false;
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || (backend == AGY && !present(cwd))) return false;
     p->backend = backend;
@@ -496,6 +516,51 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
     return send_frame(p, frame);
 }
 
+static bool pi_input(Agent_Protocol *p, const char *command, const char *message)
+{
+    Json *frame = json_object_new_object();
+    put_string(frame, KEY_TYPE, command);
+    if (message) put_string(frame, KEY_MESSAGE, message);
+    return send_frame(p, frame);
+}
+
+bool agent_protocol_can_steer(const Agent_Protocol *p)
+{
+    return p->backend == PI;
+}
+
+bool agent_protocol_steer(Agent_Protocol *p, const char *message)
+{
+    return p->phase == TURN && !p->cancel_requested && agent_protocol_can_steer(p) &&
+           present(message) && pi_input(p, PI_COMMAND_STEER, message);
+}
+
+bool agent_protocol_cancel(Agent_Protocol *p)
+{
+    if (p->phase != TURN || p->cancel_requested) return false;
+    p->cancel_requested = true;
+    if (p->backend == PI) {
+        // Pi may continue queued steering after abort unless the queue is cleared first.
+        return pi_input(p, PI_COMMAND_CLEAR_QUEUE, NULL) && pi_input(p, PI_COMMAND_ABORT, NULL);
+    }
+    if (p->backend == AGY) {
+        Json *frame = acp_frame();
+        put_string(frame, JSONRPC_KEY_METHOD, ACP_METHOD_CANCEL);
+        json_object_object_add(frame, JSONRPC_KEY_PARAMS, session_params(p));
+        return send_frame(p, frame);
+    }
+    char id[REQUEST_ID_TEXT_CAP];
+    ++p->request_id;
+    format_request_id(p, id);
+    Json *frame = json_object_new_object();
+    Json *request = json_object_new_object();
+    put_string(frame, KEY_TYPE, CLAUDE_TYPE_CONTROL_REQUEST);
+    put_string(frame, CLAUDE_KEY_REQUEST_ID, id);
+    put_string(request, CLAUDE_KEY_SUBTYPE, CLAUDE_SUBTYPE_INTERRUPT);
+    json_object_object_add(frame, CLAUDE_KEY_REQUEST, request);
+    return send_frame(p, frame);
+}
+
 /* Claude's result usage totals can span several model calls. The last main
  * assistant message reports the tokens for one context, including cached input. */
 static void claude_record_usage(Agent_Protocol *p, Json *message)
@@ -541,7 +606,15 @@ static void claude_line(Agent_Protocol *p, Json *frame)
 {
     if (p->phase != TURN) return;
     const char *type = field(frame, KEY_TYPE);
-    if (eq(type, CLAUDE_TYPE_STREAM_EVENT)) {
+    if (eq(type, CLAUDE_TYPE_CONTROL_RESPONSE) && p->cancel_requested) {
+        Json *response = get(frame, CLAUDE_KEY_RESPONSE);
+        char id[REQUEST_ID_TEXT_CAP];
+        format_request_id(p, id);
+        if (eq(field(response, CLAUDE_KEY_REQUEST_ID), id) &&
+            !eq(field(response, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS)) {
+            control_error(p, true, error_text(field(response, KEY_ERROR), NULL, "Claude rejected the interrupt"));
+        }
+    } else if (eq(type, CLAUDE_TYPE_STREAM_EVENT)) {
         Json *event = get(frame, CLAUDE_KEY_EVENT);
         const char *event_type = field(event, KEY_TYPE);
         if (eq(event_type, CLAUDE_EVENT_MESSAGE_START)) p->streaming_text = false;
@@ -563,7 +636,10 @@ static void claude_line(Agent_Protocol *p, Json *frame)
         p->io.usage(p->io.context, 0, 0);
     } else if (eq(type, CLAUDE_TYPE_RESULT)) {
         const char *result = field(frame, CLAUDE_KEY_RESULT);
-        if (json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR)) ||
+        const char *reason = field(frame, CLAUDE_KEY_TERMINAL_REASON);
+        if (p->cancel_requested && (eq(reason, CLAUDE_ABORTED_STREAMING) || eq(reason, CLAUDE_ABORTED_TOOLS))) {
+            done(p, true);
+        } else if (json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR)) ||
             !eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS)) {
             Json *errors = get(frame, CLAUDE_KEY_ERRORS);
             const char *first = json_object_is_type(errors, json_type_array)
@@ -577,7 +653,7 @@ static void claude_line(Agent_Protocol *p, Json *frame)
             }
             p->io.usage(p->io.context, p->claude_used, capacity);
             text(p, result, false);
-            done(p);
+            done(p, false);
         }
     }
 }
@@ -586,8 +662,8 @@ static void pi_line(Agent_Protocol *p, Json *frame)
 {
     const char *type = field(frame, KEY_TYPE);
     if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
-        char id[PI_REQUEST_ID_CAP];
-        pi_request_id(p, id);
+        char id[REQUEST_ID_TEXT_CAP];
+        format_request_id(p, id);
         if (eq(field(frame, KEY_ID), id)) {
             Json *usage = json_object_get_boolean(get(frame, PI_KEY_SUCCESS)) ?
                           get(get(frame, PI_KEY_DATA), PI_KEY_CONTEXT_USAGE) : NULL;
@@ -595,13 +671,22 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         }
         return;
     }
+    const char *command = field(frame, KEY_COMMAND);
+    if (eq(type, PI_TYPE_RESPONSE) && !json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
+        if (eq(command, PI_COMMAND_STEER))
+            control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected steering"));
+        else if (eq(command, PI_COMMAND_CLEAR_QUEUE))
+            control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi could not clear queued messages"));
+        else if (eq(command, PI_COMMAND_ABORT) && p->cancel_requested)
+            control_error(p, true, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the abort"));
+    }
     if (p->phase != TURN) return;
     Json *message = get(frame, KEY_MESSAGE);
-    if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_PROMPT)) {
+    if (eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_PROMPT)) {
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
             fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
         else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED) &&
-                 pi_request_usage(p)) done(p);
+                 pi_request_usage(p)) done(p, false);
     } else if (eq(type, PI_TYPE_MESSAGE_START) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
         p->streaming_text = false;
     } else if (eq(type, PI_TYPE_MESSAGE_UPDATE)) {
@@ -622,8 +707,14 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         tool(p, field(frame, KEY_TOOL_CALL_ID), field(frame, PI_KEY_TOOL_NAME), state,
              NULL, get(frame, PI_KEY_TOOL_RESULT));
     } else if (eq(type, PI_TYPE_AGENT_SETTLED)) {
-        if (p->pi_error) fail(p, error_text(field(p->pi_error, PI_KEY_ERROR_MESSAGE), NULL, "Pi turn failed"));
-        else if (pi_request_usage(p)) done(p);
+        bool aborted = json_object_get_boolean(get(frame, PI_KEY_ABORTED));
+        if (!aborted && p->pi_error)
+            fail(p, error_text(field(p->pi_error, PI_KEY_ERROR_MESSAGE), NULL, "Pi turn failed"));
+        else {
+            json_object_put(p->pi_error);
+            p->pi_error = NULL;
+            if (pi_request_usage(p)) done(p, aborted);
+        }
     }
 }
 
@@ -739,12 +830,13 @@ static void acp_line(Agent_Protocol *p, Json *frame)
             break;
         }
         if (p->denied_permission) text(p, "\n[AGY requested permission; chat did not grant it.]", true);
-        if (!eq(reason, ACP_STOP_END_TURN)) {
+        bool cancelled = eq(reason, ACP_OUTCOME_CANCELLED);
+        if (!cancelled && !eq(reason, ACP_STOP_END_TURN)) {
             text(p, "\n[AGY stopped: ", true);
             text(p, reason, true);
             text(p, "]", true);
         }
-        done(p);
+        done(p, cancelled);
         break;
     }
     }

@@ -29,17 +29,17 @@
 #define LINE_LIMIT (8u * 1024u * 1024u)
 #define SERVICE_TICK_MS 15
 #define CLIENT_TICKS 120
+#define CLIENT_PACKETS_PER_TICK 8
 #define SHUTDOWN_TICKS 20
 #define AGENT_TIMEOUT_MS 600000u
 #define AGENT_TIMEOUT_TICKS (AGENT_TIMEOUT_MS / SERVICE_TICK_MS)
 #define LOCK_MODE 0600
 
 #define TRANSCRIPT_NO_TEXT "[No text]"
-#define TOOL_LIMIT 32
-#define TOOL_ID_CAP 256
-#define TOOL_DETAIL_CAP 2048
-#define TOOL_TRUNCATED "\n[Detail truncated]"
+#define HISTORY_ERROR "Could not allocate chat history."
 #define TRANSCRIPT_INTERRUPTED "\n[Turn interrupted]"
+#define TRANSCRIPT_CANCELLED "[Turn cancelled]"
+#define PROMPT_NOT_SENT "Agent is not ready to accept a prompt"
 #define INVALID_AGENT_NAME "Enter a non-blank name on one line."
 #define INVALID_AGENT_CONFIG "Invalid agent configuration"
 
@@ -48,17 +48,17 @@ extern char **environ;
 typedef struct {
     uint64_t serial;
     Agent_Tool_State state;
-    char id[TOOL_ID_CAP], name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
-    char input[TOOL_DETAIL_CAP], output[TOOL_DETAIL_CAP];
+    char *id, *input, *output;
+    char name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
 } Tool_Call;
 
 typedef struct {
     Agent_Summary info;
     char status[AGENT_STATUS_CAP];
-    char transcript[AGENT_TRANSCRIPT_CAP];
-    char answer[AGENT_TRANSCRIPT_CAP];
-    Tool_Call tools[TOOL_LIMIT];
-    size_t tool_count;
+    char redirect[AGENT_PROMPT_CAP];
+    Aids_String_Builder transcript, answer;
+    Aids_Array tools;
+    bool history_failed;
     uint64_t tool_serial;
     const char *cwd;
     Agent_Protocol protocol;
@@ -75,23 +75,12 @@ typedef struct {
 typedef struct {
     int fd;
     unsigned age;
+    bool replying, header_sent;
+    Agent_Reply reply;
+    const Aids_String_Builder *history;
+    Aids_String_Builder live;
+    size_t committed_at, live_at;
 } Client;
-
-static void tail_append(char *dst, size_t cap, const char *text) {
-    size_t len = strlen(text), old = strlen(dst);
-    if (len >= cap) {
-        text += len - cap + 1;
-        while (((unsigned char)*text & 0xc0) == 0x80) ++text;
-        len = strlen(text);
-        old = 0;
-    } else if (old + len >= cap) {
-        size_t start = old + len - cap + 1;
-        while (start < old && ((unsigned char)dst[start] & 0xc0) == 0x80) ++start;
-        old -= start;
-        memmove(dst, dst + start, old);
-    }
-    memcpy(dst + old, text, len + 1);
-}
 
 static void status(Agent *a, const char *text) {
     snprintf(a->status, sizeof a->status, "%s", text);
@@ -110,47 +99,55 @@ static bool queue_json(void *context, const char *line) {
            aids_string_builder_appendc(&a->pending, '\n') == AIDS_OK;
 }
 
+static void history_error(Agent *a) {
+    a->failed = a->history_failed = true;
+    status(a, HISTORY_ERROR);
+}
+
+static bool append_slice(Aids_String_Builder *dst, Aids_String_Slice text) {
+    return !text.len || aids_string_builder_append_slice(dst, text) == AIDS_OK;
+}
+
+static bool append_text(Aids_String_Builder *dst, const char *text) {
+    return append_slice(dst, aids_string_slice_from_cstr(text));
+}
+
 static void answer(void *context, const char *text, bool append) {
     Agent *a = context;
-    if (!append) a->answer[0] = '\0';
-    tail_append(a->answer, sizeof a->answer, text);
+    if (!append) aids_string_builder_clear(&a->answer);
+    if (!append_text(&a->answer, text)) history_error(a);
 }
 
-/* Keep only complete records so a trimmed tool result cannot appear as reply text. */
-static void append_record(char *dst, const char *prefix, const char *text) {
-    Aids_String_Slice body = aids_string_slice_from_cstr(text);
-    size_t prefix_len = strlen(prefix), old = strlen(dst);
-    size_t limit = AGENT_TRANSCRIPT_CAP - 1 - prefix_len;
-    if (body.len > limit) {
-        size_t skip = body.len - limit;
-        while ((body.str[skip] & 0xc0) == 0x80) ++skip;
-        body.str += skip;
-        body.len -= skip;
+static void sanitize_body(Aids_String_Builder *dst, size_t start) {
+    for (size_t i = start; i < dst->items.count; ++i) {
+        if (dst->items.items[i] == AGENT_RECORD_SEPARATOR) dst->items.items[i] = '?';
     }
-    size_t need = prefix_len + body.len;
-    if (old + need >= AGENT_TRANSCRIPT_CAP) {
-        const char *keep = strchr(dst + old + need - (AGENT_TRANSCRIPT_CAP - 1), AGENT_RECORD_SEPARATOR);
-        old = keep ? strlen(keep) : 0;
-        if (old) memmove(dst, keep, old);
-    }
-    memcpy(dst + old, prefix, prefix_len);
-    old += prefix_len;
-    for (size_t i = 0; i < body.len; ++i) {
-        dst[old + i] = body.str[i] == AGENT_RECORD_SEPARATOR ? '?' : (char)body.str[i];
-    }
-    dst[old + body.len] = '\0';
 }
 
-static void copy_detail(char dst[TOOL_DETAIL_CAP], const char *text) {
-    size_t len = strlen(text);
-    if (len < TOOL_DETAIL_CAP) {
-        memcpy(dst, text, len + 1);
-        return;
+static bool append_record(Aids_String_Builder *dst, const char *prefix, Aids_String_Slice body) {
+    size_t start = dst->items.count;
+    if (!append_text(dst, prefix) || !append_slice(dst, body)) {
+        dst->items.count = start;
+        return false;
     }
-    len = TOOL_DETAIL_CAP - sizeof TOOL_TRUNCATED;
-    while (((unsigned char)text[len] & 0xc0) == 0x80) --len;
-    memcpy(dst, text, len);
-    memcpy(dst + len, TOOL_TRUNCATED, sizeof TOOL_TRUNCATED);
+    sanitize_body(dst, start + strlen(prefix));
+    return true;
+}
+
+static bool append_answer(Aids_String_Builder *dst, const Agent *a) {
+    Aids_String_Slice body = a->answer.items.count ?
+        aids_string_slice_from_parts(a->answer.items.items, a->answer.items.count) :
+        aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT);
+    return append_record(dst, AGENT_TRANSCRIPT_ASSISTANT, body);
+}
+
+static bool replace_detail(char **dst, const char *text) {
+    if (!text) return true;
+    char *copy = strdup(text);
+    if (!copy) return false;
+    free(*dst);
+    *dst = copy;
+    return true;
 }
 
 static void copy_preview(char dst[AGENT_TOOL_PREVIEW_CAP], const char *text) {
@@ -167,36 +164,44 @@ static void copy_preview(char dst[AGENT_TOOL_PREVIEW_CAP], const char *text) {
     else dst[len] = '\0';
 }
 
-static void append_tool(char *transcript, const Tool_Call *call, bool busy) {
+static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, bool busy) {
     static const char *const states[] = {
         [AGENT_TOOL_RUNNING] = " [Running]", [AGENT_TOOL_COMPLETE] = " [Done]",
         [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = " [Unfinished]",
     };
     Agent_Tool_State state = !busy && call->state == AGENT_TOOL_RUNNING ? AGENT_TOOL_UNFINISHED : call->state;
-    char body[AGENT_TOOL_HEADING_CAP + AGENT_TOOL_PREVIEW_CAP + 2 * TOOL_DETAIL_CAP + 64];
-    snprintf(body, sizeof body, "%" PRIu64 " %s%s\n%s\n%s%s%s%s%s", call->serial, call->name,
-             states[state], call->preview, call->input[0] ? "Input:\n" : "", call->input,
-             call->input[0] && call->output[0] ? "\n\n" : "", call->output[0] ? "Output:\n" : "", call->output);
-    append_record(transcript, AGENT_TRANSCRIPT_TOOL, body);
+    bool input = call->input && *call->input, output = call->output && *call->output;
+    size_t start = transcript->items.count;
+    if (!append_text(transcript, AGENT_TRANSCRIPT_TOOL) ||
+        aids_string_builder_append(transcript, "%" PRIu64 " %s%s\n%s\n", call->serial, call->name,
+                                   states[state], call->preview) != AIDS_OK ||
+        (input && (!append_text(transcript, "Input:\n") || !append_text(transcript, call->input))) ||
+        (input && output && !append_text(transcript, "\n\n")) ||
+        (output && (!append_text(transcript, "Output:\n") || !append_text(transcript, call->output)))) {
+        transcript->items.count = start;
+        return false;
+    }
+    sanitize_body(transcript, start + sizeof AGENT_TRANSCRIPT_TOOL - 1);
+    return true;
 }
 
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
                         const char *preview, const char *input, const char *output) {
     Agent *a = context;
-    if (!a->info.busy || strlen(id) >= TOOL_ID_CAP) return;
+    if (!a->info.busy) return;
+    Tool_Call *tools = (Tool_Call *)a->tools.items;
     size_t index = 0;
-    while (index < a->tool_count && strcmp(a->tools[index].id, id)) ++index;
-    if (index == a->tool_count) {
+    while (index < a->tools.count && strcmp(tools[index].id, id)) ++index;
+    if (index == a->tools.count) {
         if (!name || !*name) return;
-        if (index == TOOL_LIMIT) {
-            append_tool(a->transcript, &a->tools[0], false);
-            memmove(a->tools, a->tools + 1, (TOOL_LIMIT - 1) * sizeof a->tools[0]);
-            --index;
-        } else ++a->tool_count;
-        a->tools[index] = (Tool_Call){.serial = ++a->tool_serial};
-        memcpy(a->tools[index].id, id, strlen(id) + 1);
+        Tool_Call entry = {.serial = ++a->tool_serial, .id = strdup(id)};
+        if (!entry.id || aids_array_append(&a->tools, &entry) != AIDS_OK) {
+            free(entry.id);
+            history_error(a);
+            return;
+        }
     }
-    Tool_Call *call = &a->tools[index];
+    Tool_Call *call = &((Tool_Call *)a->tools.items)[index];
     if (name && *name) {
         size_t len = strlen(name);
         if (len >= sizeof call->name) {
@@ -208,8 +213,7 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
     }
     if (state != AGENT_TOOL_RUNNING) call->state = state;
     if (preview) copy_preview(call->preview, preview);
-    if (input) copy_detail(call->input, input);
-    if (output) copy_detail(call->output, output);
+    if (!replace_detail(&call->input, input) || !replace_detail(&call->output, output)) history_error(a);
 }
 
 static void ready(void *context) {
@@ -220,17 +224,64 @@ static void ready(void *context) {
 
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
-    for (size_t i = 0; i < a->tool_count; ++i) append_tool(a->transcript, &a->tools[i], false);
-    a->tool_count = 0;
-    append_record(a->transcript, AGENT_TRANSCRIPT_ASSISTANT, a->answer[0] ? a->answer : TRANSCRIPT_NO_TEXT);
-    a->answer[0] = '\0';
-    a->info.busy = 0;
+    Tool_Call *tools = (Tool_Call *)a->tools.items;
+    for (size_t i = 0; i < a->tools.count; ++i) {
+        if (!append_tool(&a->transcript, &tools[i], false)) history_error(a);
+        free(tools[i].id);
+        free(tools[i].input);
+        free(tools[i].output);
+    }
+    a->tools.count = 0;
+    if (!append_answer(&a->transcript, a)) history_error(a);
+    aids_string_builder_clear(&a->answer);
+    a->info.busy = AGENT_IDLE;
 }
 
-static void done(void *context) {
+static const char *submit_prompt(Agent *a, const char *prompt, bool steer) {
+    size_t start = a->transcript.items.count;
+    if (!append_record(&a->transcript, AGENT_TRANSCRIPT_USER, aids_string_slice_from_cstr(prompt))) {
+        history_error(a);
+        return HISTORY_ERROR;
+    }
+    bool sent = steer ? agent_protocol_steer(&a->protocol, prompt) : agent_protocol_prompt(&a->protocol, prompt);
+    if (!sent) {
+        a->transcript.items.count = start;
+        return a->failed ? a->status : PROMPT_NOT_SENT;
+    }
+    a->info.busy = AGENT_ACTIVE;
+    a->idle = 0;
+    status(a, AGENT_STATUS_WORKING);
+    return NULL;
+}
+
+static void done(void *context, bool cancelled) {
     Agent *a = context;
+    if (cancelled) {
+        if (a->answer.items.count) answer(a, "\n", true);
+        answer(a, TRANSCRIPT_CANCELLED, true);
+    }
     finish_turn(a);
-    status(a, AGENT_STATUS_READY);
+    if (!a->history_failed) {
+        status(a, AGENT_STATUS_READY);
+        if (a->redirect[0]) {
+            const char *error = submit_prompt(a, a->redirect, false);
+            if (error && error != a->status) status(a, error);
+        }
+    }
+    a->redirect[0] = '\0';
+}
+
+static void control_error(void *context, bool cancel_rejected, const char *message) {
+    Agent *a = context;
+    if (cancel_rejected) {
+        if (a->info.busy) a->info.busy = AGENT_ACTIVE;
+        if (a->redirect[0]) {
+            a->redirect[0] = '\0';
+            snprintf(a->status, sizeof a->status, "Steering not sent: %s", message);
+            return;
+        }
+    }
+    status(a, message);
 }
 
 static void context_usage(void *context, uint64_t used, uint64_t capacity) {
@@ -251,7 +302,7 @@ static void pause_tick(void) {
 
 static void stop_agent(Agent *a) {
     if (a->info.busy) {
-        tail_append(a->answer, sizeof a->answer, TRANSCRIPT_INTERRUPTED);
+        answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
     }
     if (a->pid > 0) {
@@ -269,6 +320,7 @@ static void stop_agent(Agent *a) {
         }
     }
     a->pid = 0;
+    a->redirect[0] = '\0';
     a->info.running = 0;
     context_usage(a, 0, 0);
     a->failed = false;
@@ -341,7 +393,8 @@ static void start_agent(Agent *a) {
     a->info.running = 1;
     a->idle = 0;
     Agent_Protocol_IO io = { .context = a, .send = queue_json, .text = answer,
-                             .ready = ready, .done = done, .error = protocol_error,
+                             .ready = ready, .done = done, .control_error = control_error,
+                             .error = protocol_error,
                              .usage = context_usage, .tool = record_tool };
     if (!agent_protocol_start(&a->protocol, a->info.provider, a->info.model,
                               a->info.thinking, a->cwd, io) && !a->failed) {
@@ -425,8 +478,8 @@ static bool config_changed(const Agent *a, const Agent_Request *r) {
            strcmp(a->info.thinking, r->thinking) != 0;
 }
 
-static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
-                   uint32_t *selected, const char *cwd) {
+static Agent *handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
+                     uint32_t *selected, const char *cwd) {
     const char *error = NULL;
     uint32_t id = r->id != AGENT_SELECTED_ID ? r->id : *selected;
     Agent **items = (Agent **)agents->items;
@@ -449,6 +502,9 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
                 a->cwd = cwd;
                 aids_string_builder_init(&a->line);
                 aids_string_builder_init(&a->pending);
+                aids_string_builder_init(&a->transcript);
+                aids_string_builder_init(&a->answer);
+                aids_array_init(&a->tools, sizeof(Tool_Call));
                 set_name(a, name);
                 set_config(a, r);
                 start_agent(a);
@@ -476,16 +532,30 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
         }
     } else if (a == NULL) {
         error = "Select an agent first";
+    } else if (r->command == AGENT_CANCEL) {
+        if (a->info.busy == AGENT_REDIRECTING) {
+            a->redirect[0] = '\0';
+            a->info.busy = AGENT_CANCELLING;
+            status(a, AGENT_STATUS_CANCELLING);
+        } else if (a->info.busy == AGENT_ACTIVE && !agent_protocol_cancel(&a->protocol)) {
+            error = a->failed ? a->status : "Agent could not cancel the turn";
+        } else if (a->info.busy == AGENT_ACTIVE) {
+            a->info.busy = AGENT_CANCELLING;
+            status(a, AGENT_STATUS_CANCELLING);
+        }
     } else if (r->command == AGENT_PROMPT) {
-        if (!a->info.running) error = "Agent is not running";
-        else if (a->info.busy) error = "Agent is already working";
+        if (a->history_failed) error = HISTORY_ERROR;
+        else if (!a->info.running) error = "Agent is not running";
         else if (r->prompt[0] == '\0') error = "Enter a prompt first";
-        else if (!agent_protocol_prompt(&a->protocol, r->prompt)) error = "Agent is not ready to accept a prompt";
+        else if (a->info.busy == AGENT_IDLE) error = submit_prompt(a, r->prompt, false);
+        else if (a->info.busy != AGENT_ACTIVE) error = "Wait for the agent to stop";
+        else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true);
+        // Claude and AGY redirect within the same session after the active turn stops.
+        else if (!agent_protocol_cancel(&a->protocol)) error = a->failed ? a->status : "Agent could not redirect";
         else {
-            a->info.busy = 1;
-            a->idle = 0;
-            status(a, AGENT_STATUS_WORKING);
-            append_record(a->transcript, AGENT_TRANSCRIPT_USER, r->prompt);
+            memcpy(a->redirect, r->prompt, strlen(r->prompt) + 1);
+            a->info.busy = AGENT_REDIRECTING;
+            status(a, AGENT_STATUS_REDIRECTING);
         }
     } else error = "Unknown command";
     items = (Agent **)agents->items;
@@ -497,15 +567,15 @@ static void handle(Agent_Request *r, Agent_Reply *reply, Aids_Array *agents,
     if (a != NULL) {
         reply->id = id;
         memcpy(reply->status, a->status, sizeof reply->status);
-        memcpy(reply->transcript, a->transcript, sizeof reply->transcript);
-        for (size_t i = 0; i < a->tool_count; ++i) append_tool(reply->transcript, &a->tools[i], true);
-        if (a->answer[0]) append_record(reply->transcript, AGENT_TRANSCRIPT_ASSISTANT, a->answer);
+        reply->history_end = a->transcript.items.count;
+        if (r->history_id == id && r->history_at <= reply->history_end) reply->history_at = r->history_at;
     }
     for (size_t i = 0; i < agents->count; ++i) reply->agents[i] = items[i]->info;
     reply->count = (uint32_t)agents->count;
     reply->selected = *selected;
     reply->ok = error == NULL;
     if (error != NULL) snprintf(reply->status, sizeof reply->status, "%s", error);
+    return a;
 }
 
 static int open_lock(const char *lock_path) {
@@ -534,6 +604,62 @@ static const char *text_of(const Aids_String_Builder *sb) {
     return (const char *)sb->items.items;
 }
 
+static bool send_client(Client *c) {
+    for (unsigned i = 0; i < CLIENT_PACKETS_PER_TICK; ++i) {
+        const void *data;
+        size_t size, *at = NULL;
+        if (!c->header_sent) {
+            data = &c->reply;
+            size = sizeof c->reply;
+        } else if (c->committed_at < c->reply.history_end) {
+            at = &c->committed_at;
+            data = c->history->items.items + *at;
+            size = c->reply.history_end - *at;
+        } else if (c->live_at < c->live.items.count) {
+            at = &c->live_at;
+            data = c->live.items.items + *at;
+            size = c->live.items.count - *at;
+        } else return false;
+        if (at && size > AGENT_HISTORY_CHUNK) size = AGENT_HISTORY_CHUNK;
+        ssize_t n = send(c->fd, data, size, MSG_NOSIGNAL);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return ++c->age < CLIENT_TICKS;
+        if (n != (ssize_t)size) return false;
+        c->age = 0;
+        if (at) *at += size;
+        else c->header_sent = true;
+    }
+    return true;
+}
+
+static bool begin_reply(Client *c, Agent_Request *r, Aids_Array *agents,
+                        uint32_t *selected, const char *cwd) {
+    Agent *a = handle(r, &c->reply, agents, selected, cwd);
+    if (a) {
+        c->history = &a->transcript;
+        // Finished records are immutable. Copy only the live records, which can
+        // change while the socket sends the reply.
+        Tool_Call *tools = (Tool_Call *)a->tools.items;
+        bool ok = true;
+        for (size_t i = 0; ok && i < a->tools.count; ++i) ok = append_tool(&c->live, &tools[i], true);
+        if (ok && a->answer.items.count) ok = append_answer(&c->live, a);
+        if (!ok) {
+            aids_log(AIDS_ERROR, "Agent service: %s", HISTORY_ERROR);
+            return false;
+        }
+    }
+    c->reply.live_size = c->live.items.count;
+    c->committed_at = c->reply.history_at;
+    c->replying = true;
+    c->age = 0;
+    return send_client(c);
+}
+
+static void close_client(Client *c) {
+    close(c->fd);
+    aids_string_builder_free(&c->live);
+    c->fd = -1;
+}
+
 /* Serve requests until the owner exits. */
 static void serve(int server, pid_t owner, const char *cwd) {
     Aids_Array agents;
@@ -545,34 +671,39 @@ static void serve(int server, pid_t owner, const char *cwd) {
         for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
             Client *c = &clients[i];
             if (c->fd < 0) {
-                c->fd = accept4(server, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
-                c->age = 0;
-                if (c->fd < 0) continue;
+                int fd = accept4(server, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+                if (fd < 0) continue;
+                *c = (Client){.fd = fd};
+                aids_string_builder_init(&c->live);
             }
-            Agent_Request request;
-            ssize_t n = recv(c->fd, &request, sizeof request, MSG_TRUNC);
-            if (n < 0 && (errno == EAGAIN || errno == EINTR) && ++c->age < CLIENT_TICKS) continue;
-            if (n == sizeof request) {
-                Agent_Reply reply = {0};
-                handle(&request, &reply, &agents, &selected, cwd);
-                send(c->fd, &reply, sizeof reply, MSG_NOSIGNAL);
-            } else if (n >= 0) {
-                aids_log(AIDS_WARNING, "Agent service: Rejected %zd-byte request; expected %zu",
-                         n, sizeof request);
+            if (c->replying) {
+                if (send_client(c)) continue;
+            } else {
+                Agent_Request request;
+                ssize_t n = recv(c->fd, &request, sizeof request, MSG_TRUNC);
+                if (n < 0 && (errno == EAGAIN || errno == EINTR) && ++c->age < CLIENT_TICKS) continue;
+                if (n == sizeof request) {
+                    if (begin_reply(c, &request, &agents, &selected, cwd)) continue;
+                } else if (n >= 0) {
+                    aids_log(AIDS_WARNING, "Agent service: Rejected %zd-byte request; expected %zu",
+                             n, sizeof request);
+                }
             }
-            close(c->fd);
-            c->fd = -1;
+            close_client(c);
         }
         Agent **items = (Agent **)agents.items;
         for (unsigned long i = 0; i < agents.count; ++i) poll_agent(items[i]);
         pause_tick();
     }
-    for (size_t i = 0; i < CLIENT_LIMIT; ++i) if (clients[i].fd >= 0) close(clients[i].fd);
+    for (size_t i = 0; i < CLIENT_LIMIT; ++i) if (clients[i].fd >= 0) close_client(&clients[i]);
     Agent **items = (Agent **)agents.items;
     for (unsigned long i = 0; i < agents.count; ++i) {
         stop_agent(items[i]);
         aids_string_builder_free(&items[i]->line);
         aids_string_builder_free(&items[i]->pending);
+        aids_string_builder_free(&items[i]->transcript);
+        aids_string_builder_free(&items[i]->answer);
+        aids_array_free(&items[i]->tools);
         free(items[i]);
     }
     aids_array_free(&agents);

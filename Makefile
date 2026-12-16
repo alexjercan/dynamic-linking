@@ -12,10 +12,10 @@ LOADER_HDR = src/module.h src/command.h src/ui.h
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
-CHAT_HDR = modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h
+CHAT_HDR = modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h modules/agent/connections.h
 
 .PHONY: all run test-chat-editor
-all: build/clanker build/agent-service build/voice-transcribe
+all: build/clanker build/agent-service build/voice-transcribe build/agent-connections
 
 run: all
 	printf '%s\n' 'register $(STATUS_MODULE) $(LOADER_HDR)' \
@@ -35,6 +35,10 @@ build/clanker: src/main.c $(LOADER_HDR) src/command_parse.h vendor/aids.h Makefi
 build/agent-service: $(AGENT_SRC) $(AGENT_HDR) vendor/aids.h Makefile
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(JSON_CFLAGS) $(LDFLAGS) $(AGENT_SRC) -o $@ $(JSON_LIBS)
+
+build/agent-connections: modules/agent/connection_probe.c modules/agent/connections.h vendor/aids.h Makefile
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(JSON_CFLAGS) $(LDFLAGS) $< -o $@ $(JSON_LIBS)
 
 build/voice-transcribe: modules/agent/voice_transcribe.c modules/agent/voice_ipc.h Makefile
 	mkdir -p build

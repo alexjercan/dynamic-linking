@@ -1,17 +1,20 @@
-# Proposal: Agent settings and tools
+# Agent settings and tools
 
 ## Login and settings
 
-Add a status and settings button that opens a page with the sign-in state
-for each harness or provider. For Pi, sign-in state is per provider. The
-page can live in the Agents module or in a separate settings plugin. It
-should not be part of the generic loader.
+Open **Settings** from the Agents sidebar. Clanker checks connections once
+when the dialog opens. Close and reopen it to check again. It does not poll
+provider accounts in the background.
 
-Keep the CLI responsible for credentials. Offer the official browser or
-device sign-in flow when the CLI supports it. Otherwise, show the login
-command to run in a terminal. Let users check the status again after signing
-in. Clanker should not store passwords or tokens, and it should show when
-it cannot check sign-in state.
+Codex usage and connection status come from the Codex CLI account. This may
+not be the same account that Pi uses for Codex. Claude Code reports its own
+sign-in state, 5-hour limit, and weekly limit. The usage check does not send a
+prompt or use tokens. Clanker shows limits only when the CLI reports them. The
+fill shows usage. The white mark shows elapsed time in the window, not a
+forecast. Reset times use the local clock.
+
+The CLIs own credentials. Sign in through the relevant CLI and reopen
+Settings. A GUI sign-in flow is future work.
 
 ## Clanker tools through MCP
 
@@ -26,4 +29,4 @@ agent IDs and sessions, so it can reject requests to busy agents and prevent
 circular waits. Start with one hop and a timeout. Do not spawn subagents or
 allow recursive delegation in the first version.
 
-This is a proposal. Login settings and MCP tools are not implemented.
+MCP tools are a proposal and are not implemented.

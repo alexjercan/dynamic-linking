@@ -20,12 +20,14 @@
 #define AGENT_MODEL_CAP 128
 #define AGENT_THINKING_CAP 16
 #define AGENT_PROMPT_CAP 4097
-#define AGENT_TRANSCRIPT_CAP 24001
+#define AGENT_HISTORY_CHUNK 32768
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the service and chat UI. */
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
+#define AGENT_STATUS_CANCELLING "Cancelling..."
+#define AGENT_STATUS_REDIRECTING "Redirecting..."
 #define AGENT_STATUS_STARTING "Starting CLI"
 #define AGENT_RECORD_SEPARATOR '\x1e'
 #define AGENT_RECORD_PREFIX "\x1e"
@@ -81,6 +83,14 @@ enum Agent_Command {
     AGENT_CREATE,
     AGENT_PROMPT,
     AGENT_EDIT,
+    AGENT_CANCEL,
+};
+
+enum Agent_Turn_State {
+    AGENT_IDLE,
+    AGENT_ACTIVE,
+    AGENT_CANCELLING,
+    AGENT_REDIRECTING,
 };
 
 /* CREATE and EDIT both require name, provider, model, and thinking. */
@@ -91,10 +101,12 @@ typedef struct {
     char thinking[AGENT_THINKING_CAP];
     char prompt[AGENT_PROMPT_CAP];
     char name[AGENT_NAME_CAP];
+    uint32_t history_id;
+    uint64_t history_at;
 } Agent_Request;
 
 typedef struct {
-    uint32_t running, busy;
+    uint32_t running, busy; // busy holds an Agent_Turn_State value.
     uint64_t context_used, context_capacity; // Token counts. Zero capacity means unknown usage.
     char name[AGENT_NAME_CAP];
     char provider[AGENT_PROVIDER_CAP];
@@ -106,7 +118,9 @@ typedef struct {
     uint32_t id, count, selected, ok;
     Agent_Summary agents[AGENT_LIMIT]; // Agent ID n is at index n - 1.
     char status[AGENT_STATUS_CAP];
-    char transcript[AGENT_TRANSCRIPT_CAP];
+    // The header is followed by packets up to AGENT_HISTORY_CHUNK bytes.
+    // Bytes [history_at, history_end) are committed; live bytes follow.
+    uint64_t history_at, history_end, live_size;
 } Agent_Reply;
 
 #endif

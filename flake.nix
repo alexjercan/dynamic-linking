@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = inputs @ {
@@ -31,6 +35,7 @@
         # system.
         _module.args.pkgs = import self.inputs.nixpkgs {
           inherit system;
+          overlays = [inputs.llm-agents.overlays.shared-nixpkgs];
           config.allowUnfree = true;
           config.cudaSupport.enable = true;
         };
@@ -39,7 +44,13 @@
           (pkgs.mkShell.override {
             stdenv = pkgs.llvmPackages.stdenv;
           }) {
-            nativeBuildInputs = [pkgs.pkg-config];
+            nativeBuildInputs = [
+              pkgs.pkg-config
+              pkgs.llm-agents.codex
+              pkgs.llm-agents.claude-code
+              pkgs.llm-agents.antigravity-cli
+              pkgs.llm-agents.pi
+            ];
             buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl];
           };
       };

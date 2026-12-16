@@ -20,7 +20,8 @@ typedef struct {
     bool (*send)(void *, const char *json_line_without_newline);
     void (*text)(void *, const char *text, bool append);
     void (*ready)(void *);
-    void (*done)(void *);
+    void (*done)(void *, bool cancelled);
+    void (*control_error)(void *, bool cancel_rejected, const char *message);
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
     void (*tool)(void *, const char *id, const char *name, Agent_Tool_State state,
@@ -42,6 +43,7 @@ typedef struct Agent_Protocol {
     unsigned phase;
     bool streaming_text;
     bool denied_permission;
+    bool cancel_requested;
 } Agent_Protocol;
 
 /* Model and thinking are required. No defaults are applied.
@@ -53,6 +55,9 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, Agent_Protocol_IO io);
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
+bool agent_protocol_cancel(Agent_Protocol *p);
+bool agent_protocol_can_steer(const Agent_Protocol *p);
+bool agent_protocol_steer(Agent_Protocol *p, const char *message);
 void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);

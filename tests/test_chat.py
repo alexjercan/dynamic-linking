@@ -13,15 +13,17 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT = range(1, 6)
+LIST, GET, CREATE, PROMPT, EDIT, CANCEL = range(1, 7)
 AGENT_LIMIT = 32
+HISTORY_CHUNK = 32768
 NAME_CAP = 64
 CONFIG_FIELDS = [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16)]
 
 
 class Request(Structure):
     _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
-                ("prompt", c_char * 4097), ("name", c_char * NAME_CAP)]
+                ("prompt", c_char * 4097), ("name", c_char * NAME_CAP),
+                ("history_id", c_uint32), ("history_at", c_uint64)]
 
 
 class Summary(Structure):
@@ -33,7 +35,7 @@ class Summary(Structure):
 class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
-                 ("transcript", c_char * 24001)]
+                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")]]
 
 
 def request(path, command, id=0, **kwargs):
@@ -42,9 +44,18 @@ def request(path, command, id=0, **kwargs):
         conn.settimeout(3)
         conn.connect(str(path))
         assert conn.send(data) == len(data)
-        reply = conn.recv(sizeof(Reply) + 1)
-    assert len(reply) == sizeof(Reply)
-    return Reply.from_buffer_copy(reply)
+        packet = conn.recv(sizeof(Reply) + 1)
+        assert len(packet) == sizeof(Reply)
+        reply = Reply.from_buffer_copy(packet)
+        history = bytearray()
+        size = reply.history_end - reply.history_at + reply.live_size
+        while len(history) < size:
+            packet = conn.recv(HISTORY_CHUNK)
+            assert packet, "Chat history ended early"
+            history.extend(packet)
+        assert len(history) == size
+        reply.transcript = bytes(history)
+        return reply
 
 
 def until(check, label):
@@ -93,7 +104,7 @@ def test_chat(work, display):
         try:
             font_loaded = wait_for(app, app_log, "Ready:")
             assert not list((work / "build").glob("**/agent.sock"))
-            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h "
+            send(app, "register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/connections.h "
                       "src/module.h src/command.h src/ui.h\n")
             wait_for(app, app_log, "modules/agent/chat.c: Activated generation 1")
             path, = until(lambda: list((work / "build").glob("**/agent.sock")), "service socket")
@@ -199,6 +210,34 @@ def test_chat(work, display):
                 prompt(path, 2, message, config["provider"] + b" turn 1: " + message)
                 expect_context(path, 2, *expected)
             expect_context(path, 4, 246, 100000)
+
+            for id, provider in ((1, b"claude"), (2, b"agy"), (4, b"pi")):
+                live = request(path, PROMPT, id, prompt=b"Wait for cancellation")
+                assert live.ok and live.agents[id - 1].busy
+                until(lambda: b"Partial answer" in request(path, GET, id).transcript, "partial answer")
+                if provider == b"pi":
+                    assert request(path, PROMPT, id, prompt=b"Queue without finishing").ok
+                assert request(path, CANCEL, id).ok
+                until(lambda: completed(path, id, b"Partial answer\n[Turn cancelled]"), "turn cancelled")
+                assert request(path, GET, id).agents[id - 1].running
+                assert request(path, CANCEL, id).ok  # The turn may already be done when Cancel arrives.
+
+                assert request(path, PROMPT, id, prompt=b"Wait for steering").ok
+                assert request(path, PROMPT, id, prompt=b"Change direction").ok
+                until(lambda: completed(path, id, b": Change direction"), "steered answer")
+                transcript = request(path, GET, id).transcript
+                assert transcript.count(b"\x1eYou: Change direction") == 1
+                assert transcript.count(b"[Turn cancelled]") == (1 if provider == b"pi" else 2)
+                prompt(path, id, b"Next prompt", b": Next prompt")
+
+            assert request(path, PROMPT, 2, prompt=b"Delay cancellation").ok
+            redirected = request(path, PROMPT, 2, prompt=b"Discard this redirect")
+            assert redirected.ok and redirected.status == b"Redirecting..."
+            stopped = request(path, CANCEL, 2)
+            assert stopped.ok and stopped.status == b"Cancelling..."
+            (work / "build/cancel-release").touch()
+            until(lambda: not request(path, GET, 2).agents[1].busy, "redirect cancelled")
+            assert b"Discard this redirect" not in request(path, GET, 2).transcript
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -236,7 +275,7 @@ def main():
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
-    print("PASS: agent create/edit, context usage, tool history, Iosevka, resize, and in-flight UI reload")
+    print("PASS: agent lifecycle, context, tools, resize, UI reload, cancellation, and steering")
 
 
 if __name__ == "__main__":

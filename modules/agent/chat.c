@@ -3,6 +3,7 @@
 #include "../../src/module.h"
 #include "../../src/ui.h"
 #include "agent_ipc.h"
+#include "connections.h"
 #include "voice_capture.h"
 
 #include <limits.h>
@@ -25,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHAT_MARGIN 18
@@ -36,6 +38,8 @@
 #define BUBBLE_GAP 8
 #define COPY_NOTICE_SECONDS 1.5
 #define TRANSCRIPT_SCROLL_STEP 48
+#define TRANSCRIPT_SCROLLBAR_WIDTH 4
+#define TRANSCRIPT_THUMB_MIN 24
 #define SIDEBAR_WIDTH 360
 #define COMPACT_SIDEBAR_WIDTH 280
 #define NARROW_SIDEBAR_WIDTH 220
@@ -49,6 +53,8 @@
 #define NARROW_TOOLTIP_WIDTH 190
 #define COMPOSER_GAP 8
 #define COMPOSER_ICON_WIDTH 30
+#define COMPOSER_CANCEL_WIDTH 68
+#define COMPOSER_CANCEL_LABEL "Cancel"
 enum {
     SMALL_TEXT_SIZE = 17,
     LABEL_SIZE = 19,
@@ -63,6 +69,11 @@ enum {
 #define DIALOG_PADDING 18
 #define DIALOG_LABEL_SIZE SMALL_TEXT_SIZE
 #define DIALOG_ROW_HEIGHT 42
+#define SETTINGS_WIDTH 640
+#define SETTINGS_BUTTON_HEIGHT 39
+#define SETTINGS_GAP 8
+#define SETTINGS_CARD_PADDING 14
+#define SETTINGS_QUOTA_HEIGHT 48
 #define ACTIVITY_DOT_SECONDS 0.35
 #define BASE_LINE_HEIGHT 29
 #define BASE_WINDOW_WIDTH 960.0f
@@ -71,6 +82,7 @@ enum {
 #define REFRESH_SECONDS 0.25
 #define RETRY_SECONDS 1.0
 #define REQUEST_SECONDS 3.0
+#define AGENT_HISTORY_PACKETS_PER_PUMP 16
 #define NULL_DEVICE "/dev/null"
 #define PROMPT_MAX_ROWS 5
 #define FIELD_PADDING 4
@@ -83,6 +95,12 @@ extern char **environ;
 
 // The service owns the agents, selection, and transcripts. This state is disposable.
 static Agent_Reply view;
+static Aids_String_Builder transcript = {.items.item_size = 1};
+static bool transcript_loading;
+static bool transcript_layout_dirty = true;
+typedef struct { size_t byte; int y; } Transcript_Row;
+static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
+static int transcript_layout_width, transcript_height;
 static bool connected;
 static const char *transport_notice;
 static const char *notice;
@@ -98,8 +116,11 @@ static char agent_socket[sizeof ((struct sockaddr_un *)0)->sun_path];
 
 static struct {
     int fd;
-    enum { CONNECTING, SENDING, RECEIVING } phase;
+    enum { CONNECTING, SENDING, RECEIVING, RECEIVING_HISTORY } phase;
     Agent_Request request;
+    Agent_Reply reply;
+    size_t history_left, live_left;
+    bool history_changed;
     double deadline;
 } ipc = {.fd = -1};
 static Agent_Request queued;
@@ -126,6 +147,13 @@ static struct {
     size_t existing_harness;
     Editor name_edit;
 } agent_editor;
+static Connections connections;
+static bool settings_open;
+static int settings_scroll;
+
+static bool chat_modal_open(void) {
+    return agent_editor.open || settings_open;
+}
 
 static const Agent_Summary *selected_agent(void) {
     static const Agent_Summary none;
@@ -133,7 +161,17 @@ static const Agent_Summary *selected_agent(void) {
 }
 static bool sidebar_open = true;
 static int sidebar_top;
-static int scroll;
+static struct {
+    int offset;
+    float grab;
+    bool detached, dragging;
+} transcript_scroll;
+
+static void follow_transcript(void) {
+    transcript_scroll.offset = 0;
+    transcript_scroll.detached = transcript_scroll.dragging = false;
+}
+
 static bool all_tools_open;
 static uint64_t tool_override;
 static const Color tool_fill = {0x1d, 0x2d, 0x23, 255};
@@ -261,8 +299,11 @@ static void close_request(void) {
 }
 
 __attribute__((destructor)) static void unload(void) {
+    connections_destroy(&connections);
     voice_cancel(&voice);
     close_request();
+    aids_string_builder_free(&transcript);
+    aids_array_free(&transcript_rows);
     reap_service();
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
         Font font = chat_fonts[chat_font_sizes[i]];
@@ -310,12 +351,18 @@ static bool is_action(const Agent_Request *request) {
 
 static void request_failed(const char *message, double now) {
     if (is_action(&ipc.request)) {
-        notice = ipc.phase == RECEIVING ? "No reply; action may have run. Not retried." : message;
+        notice = ipc.phase >= RECEIVING ? "No reply; action may have run. Not retried." : message;
     } else if (queued.command != 0) {
         notice = "Connection lost before action was sent.";
         queued.command = 0;
     }
     close_request();
+    if (transcript_loading) {
+        aids_string_builder_clear(&transcript);
+        transcript_loading = false;
+        transcript_layout_dirty = true;
+    }
+    view.history_end = 0;
     connected = false;
     transport_notice = message;
     next_refresh = now + RETRY_SECONDS;
@@ -329,6 +376,8 @@ static void connect_failed(int error, double now) {
 
 static void open_request(const Agent_Request *request, double now) {
     ipc.request = *request;
+    ipc.request.history_id = view.id;
+    ipc.request.history_at = view.history_end;
     ipc.phase = CONNECTING;
     ipc.deadline = now + REQUEST_SECONDS;
     struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -358,10 +407,6 @@ static void open_request(const Agent_Request *request, double now) {
 }
 
 static void accept_reply(Agent_Reply *reply, double now) {
-    if (reply->count > AGENT_LIMIT || reply->id > reply->count) {
-        request_failed("Invalid agent list.", now);
-        return;
-    }
     for (uint32_t i = 0; i < reply->count; ++i) {
         Agent_Summary *agent = &reply->agents[i];
         agent->name[sizeof agent->name - 1] = '\0';
@@ -370,11 +415,6 @@ static void accept_reply(Agent_Reply *reply, double now) {
         agent->thinking[sizeof agent->thinking - 1] = '\0';
     }
     reply->status[sizeof reply->status - 1] = '\0';
-    reply->transcript[sizeof reply->transcript - 1] = '\0';
-    if (reply->transcript[0] && reply->transcript[0] != AGENT_RECORD_SEPARATOR) {
-        request_failed("Invalid transcript format. Restart Clanker with the rebuilt agent service.", now);
-        return;
-    }
     if (reply->id != view.id) {
         all_tools_open = false;
         tool_override = 0;
@@ -382,7 +422,7 @@ static void accept_reply(Agent_Reply *reply, double now) {
             voice_cancel(&voice);
             notice = "Dictation stopped because the selected agent changed.";
         }
-        scroll = 0;
+        follow_transcript();
         draft[0] = '\0';
     }
     if (reply->id != view.id || (reply->ok && ipc.request.command == AGENT_PROMPT)) {
@@ -395,7 +435,7 @@ static void accept_reply(Agent_Reply *reply, double now) {
     }
     if (reply->ok && ipc.request.command == AGENT_PROMPT) {
         draft[0] = '\0';
-        scroll = 0;
+        follow_transcript();
     }
     if (is_action(&ipc.request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
@@ -438,14 +478,55 @@ static void pump_request(double now) {
         // Never send this packet again, even if the peer closes without a reply.
         ipc.phase = RECEIVING;
     }
-    Agent_Reply reply;
-    ssize_t size = recv(ipc.fd, &reply, sizeof reply, MSG_TRUNC);
-    if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    if (size != (ssize_t)sizeof reply) {
-        request_failed("Agent reply missing or invalid.", now);
+    if (ipc.phase == RECEIVING) {
+        Agent_Reply *r = &ipc.reply;
+        ssize_t size = recv(ipc.fd, r, sizeof *r, MSG_TRUNC);
+        if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        if (size != (ssize_t)sizeof *r || r->count > AGENT_LIMIT || r->id > r->count ||
+            r->history_at > r->history_end || r->history_end >= SIZE_MAX ||
+            r->live_size >= SIZE_MAX - r->history_end ||
+            (r->history_at && (r->id != view.id || r->history_at != view.history_end ||
+                              r->history_at >= transcript.items.count))) {
+            request_failed("Agent reply missing or invalid. Restart Clanker after rebuilding.", now);
+            return;
+        }
+        ipc.history_changed = r->id != view.id || r->history_end != r->history_at ||
+                              r->history_at + r->live_size + 1 != transcript.items.count;
+        ipc.history_left = r->history_end - r->history_at;
+        ipc.live_left = r->live_size;
+        transcript.items.count = r->history_at;
+        transcript_loading = true;
+        ipc.phase = RECEIVING_HISTORY;
+    }
+    for (unsigned i = 0; i < AGENT_HISTORY_PACKETS_PER_PUMP && (ipc.history_left || ipc.live_left); ++i) {
+        unsigned char bytes[AGENT_HISTORY_CHUNK];
+        size_t *left = ipc.history_left ? &ipc.history_left : &ipc.live_left;
+        size_t expected = *left > sizeof bytes ? sizeof bytes : *left;
+        ssize_t size = recv(ipc.fd, bytes, sizeof bytes, MSG_TRUNC);
+        if (size < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        if (size != (ssize_t)expected || (transcript.items.count == 0 && bytes[0] != AGENT_RECORD_SEPARATOR) ||
+            memchr(bytes, 0, expected)) {
+            request_failed("Agent transcript packet missing or invalid.", now);
+            return;
+        }
+        if (!ipc.history_changed) {
+            ipc.history_changed = memcmp(transcript.items.items + transcript.items.count, bytes, expected) != 0;
+        }
+        if (aids_string_builder_append_slice(&transcript, aids_string_slice_from_parts(bytes, expected)) != AIDS_OK) {
+            request_failed("Could not allocate chat transcript.", now);
+            return;
+        }
+        *left -= expected;
+        ipc.deadline = now + REQUEST_SECONDS;
+    }
+    if (ipc.history_left || ipc.live_left) return;
+    if (aids_string_builder_appendc(&transcript, '\0') != AIDS_OK) {
+        request_failed("Could not allocate chat transcript.", now);
         return;
     }
-    accept_reply(&reply, now);
+    transcript_loading = false;
+    transcript_layout_dirty |= ipc.history_changed;
+    accept_reply(&ipc.reply, now);
 }
 
 static bool action_pending(void) {
@@ -557,7 +638,7 @@ static bool append_dictation(const char *text) {
 }
 
 static void poll_voice(void) {
-    if (!agent_editor.open && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) &&
+    if (!chat_modal_open() && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) &&
         IsKeyPressed(KEY_R)) {
         if (voice.recording) {
             voice_stop(&voice);
@@ -890,11 +971,12 @@ static bool handle_message_hover(Aids_String_Slice text, Rectangle box, int top,
     Vector2 mouse = GetMousePosition();
     if (mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, box)) return false;
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        char copy[AGENT_TRANSCRIPT_CAP];
-        memcpy(copy, text.str, text.len);
-        copy[text.len] = '\0';
-        SetClipboardText(copy);
-        copy_notice_until = GetTime() + COPY_NOTICE_SECONDS;
+        char *copy;
+        if (aids_string_slice_to_cstr(&text, &copy) == AIDS_OK) {
+            SetClipboardText(copy);
+            free(copy);
+            copy_notice_until = GetTime() + COPY_NOTICE_SECONDS;
+        } else notice = "Could not copy message.";
     }
     return true;
 }
@@ -903,7 +985,7 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
     if (!message.text.len) return 0;
     const char *text = (const char *)message.text.str;
     int padding = ui(BUBBLE_PADDING);
-    int columns = clamp((chat_width - 2 * padding) / cell_width, 1, AGENT_TRANSCRIPT_CAP);
+    int columns = clamp((chat_width - 2 * padding) / cell_width, 1, INT_MAX);
     int rows = 0;
     for (size_t pos = 0; pos < message.text.len; ++rows) {
         pos = bubble_row(text, pos, message.text.len, columns);
@@ -914,7 +996,7 @@ static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool 
         int x = chat_margin;
         Rectangle box = {x, y, chat_width, height};
         bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
-        bool hover = !agent_editor.open && !under_toggle &&
+        bool hover = !chat_modal_open() && !under_toggle &&
                      handle_message_hover(message.text, box, top, bottom);
         over_message |= hover;
         Color fill = message.tool_serial ? (message.tool_failed ? failed_tool_fill : tool_fill) :
@@ -955,11 +1037,12 @@ static int layout_transcript_row(Chat_Message message, int y, int top, int botto
         Rectangle box = {chat_margin, y, chat_width, height};
         Vector2 mouse = GetMousePosition();
         bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
-        bool hover = message.text.len && !agent_editor.open && !under_toggle &&
+        bool hover = message.text.len && !chat_modal_open() && !under_toggle &&
                      mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
         over_message |= hover;
         if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
+            transcript_layout_dirty = true;
         }
         Color fill = message.tool_failed ? failed_tool_fill : tool_fill;
         Color accent = message.tool_failed ? error_color : tool_accent;
@@ -976,28 +1059,115 @@ static int layout_transcript_row(Chat_Message message, int y, int top, int botto
     return height + gap + (expanded ? layout_bubble(message, y + height + gap, top, bottom, draw) : 0);
 }
 
+static Rectangle transcript_thumb(Rectangle track, int content_height, int max_offset) {
+    Rectangle thumb = track;
+    float height = track.height * track.height / content_height;
+    float minimum = ui(TRANSCRIPT_THUMB_MIN);
+    // Leave room to drag, even when the viewport is very short.
+    if (minimum > track.height / 2) minimum = track.height / 2;
+    thumb.height = height < minimum ? minimum : height;
+    thumb.y += (track.height - thumb.height) * transcript_scroll.offset / max_offset;
+    return thumb;
+}
+
+static void set_transcript_offset(int offset, int max_offset) {
+    transcript_scroll.offset = clamp(offset, 0, max_offset);
+    transcript_scroll.detached = transcript_scroll.offset < max_offset;
+}
+
+static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle track,
+                                     int content_height, bool enabled) {
+    int max_offset = content_height > (int)area.height ? content_height - (int)area.height : 0;
+    transcript_scroll.offset = transcript_scroll.detached ? clamp(transcript_scroll.offset, 0, max_offset) : max_offset;
+    if (!enabled || !max_offset || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) transcript_scroll.dragging = false;
+    if (!enabled || !max_offset) return false;
+
+    Vector2 mouse = GetMousePosition();
+    bool hover = CheckCollisionPointRec(mouse, gutter);
+    float wheel = hover || CheckCollisionPointRec(mouse, area) ? GetMouseWheelMove() : 0;
+    if (wheel) set_transcript_offset(transcript_scroll.offset - (int)(wheel * ui(TRANSCRIPT_SCROLL_STEP)), max_offset);
+    if (key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
+    if (key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
+
+    Rectangle thumb = transcript_thumb(track, content_height, max_offset);
+    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        transcript_scroll.dragging = true;
+        transcript_scroll.grab = mouse.y >= thumb.y && mouse.y < thumb.y + thumb.height ?
+                                 mouse.y - thumb.y : thumb.height / 2;
+    }
+    if (transcript_scroll.dragging) {
+        float fraction = (mouse.y - track.y - transcript_scroll.grab) / (track.height - thumb.height);
+        int offset = fraction <= 0 ? 0 : fraction >= 1 ? max_offset : (int)(fraction * max_offset + 0.5f);
+        set_transcript_offset(offset, max_offset);
+    }
+    return hover || transcript_scroll.dragging;
+}
+
+static bool measure_transcript(const char *text, int top, int bottom) {
+    transcript_rows.count = 0;
+    transcript_height = 0;
+    for (const char *p = text; *p;) {
+        Transcript_Row row = {.byte = (size_t)(p - text), .y = transcript_height};
+        int height = layout_transcript_row(next_message(&p), 0, top, bottom, false);
+        if (!height) continue;
+        if (aids_array_append(&transcript_rows, &row) != AIDS_OK) {
+            notice = "Could not lay out chat transcript.";
+            return false;
+        }
+        transcript_height += height;
+    }
+    transcript_layout_width = chat_width;
+    transcript_layout_dirty = false;
+    return true;
+}
+
+static size_t first_visible_row(const Transcript_Row *rows, size_t count, int offset) {
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (rows[mid].y <= offset) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? lo - 1 : 0;
+}
+
 static void draw_transcript(int top, int bottom) {
-    if (bottom <= top || !view.transcript[0]) return;
-    if (!agent_editor.open && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
+    if (transcript_loading) return;
+    const char *text = (const char *)transcript.items.items;
+    if (bottom <= top || !transcript.items.count || !*text) {
+        transcript_scroll.dragging = false;
+        return;
+    }
+    bool modal = chat_modal_open();
+    if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
         all_tools_open = !all_tools_open;
         tool_override = 0;
+        transcript_layout_dirty = true;
     }
+    if ((transcript_layout_dirty || transcript_layout_width != chat_width) && !measure_transcript(text, top, bottom)) return;
     Rectangle area = {chat_margin, top, chat_width, bottom - top};
-    if (!agent_editor.open && CheckCollisionPointRec(GetMousePosition(), area)) {
-        scroll += (int)(GetMouseWheelMove() * ui(TRANSCRIPT_SCROLL_STEP));
-    }
-    int height = 0;
-    for (const char *p = view.transcript; *p;) {
-        height += layout_transcript_row(next_message(&p), 0, top, bottom, false);
-    }
-    int max_scroll = height > bottom - top ? height - (bottom - top) : 0;
-    scroll = clamp(scroll, 0, max_scroll);
+    Rectangle gutter = {area.x + area.width, top, chat_margin, area.height};
+    Rectangle track = {gutter.x + (chat_margin - ui(TRANSCRIPT_SCROLLBAR_WIDTH)) / 2, top,
+                       ui(TRANSCRIPT_SCROLLBAR_WIDTH), area.height};
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
+    bool active = update_transcript_scroll(area, gutter, track, transcript_height,
+                                           !modal && (!under_toggle || transcript_scroll.dragging));
+    over_control |= active;
     BeginScissorMode(chat_margin, top, chat_width, bottom - top);
-    int y = top - max_scroll + scroll;
-    for (const char *p = view.transcript; *p && y < bottom;) {
-        y += layout_transcript_row(next_message(&p), y, top, bottom, true);
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    size_t first = first_visible_row(rows, transcript_rows.count, transcript_scroll.offset);
+    for (size_t i = first; i < transcript_rows.count; ++i) {
+        int y = top - transcript_scroll.offset + rows[i].y;
+        if (y >= bottom) break;
+        const char *p = text + rows[i].byte;
+        layout_transcript_row(next_message(&p), y, top, bottom, true);
     }
     EndScissorMode();
+    if (transcript_height > bottom - top) {
+        DrawRectangleRec(track, clanker_gruber.panel);
+        DrawRectangleRec(transcript_thumb(track, transcript_height, transcript_height - (bottom - top)),
+                         active ? clanker_gruber.muted : clanker_gruber.border);
+    }
 }
 
 static const char *status_message(void) {
@@ -1333,6 +1503,178 @@ static Activity agent_activity(const Agent_Summary *agent) {
     return (Activity){"Idle", clanker_gruber.accent};
 }
 
+static void open_settings(void) {
+    settings_open = true;
+    settings_scroll = 0;
+    connections_start(&connections);
+}
+
+static Activity connection_activity(const ConnectionAccount *account) {
+    switch (account->status) {
+        case CONNECTION_CHECKING: return (Activity){"Checking...", clanker_gruber.muted};
+        case CONNECTION_SIGNED_OUT: return (Activity){"Sign-in required", clanker_gruber.accent};
+        case CONNECTION_CONNECTED: return (Activity){"Connected", working_color};
+        case CONNECTION_UNAVAILABLE: break;
+    }
+    return (Activity){"Unavailable", clanker_gruber.muted};
+}
+
+static void format_quota_period(char *out, size_t cap, int64_t seconds) {
+    enum { MINUTE = 60, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY };
+    if (seconds <= 0) snprintf(out, cap, "Usage limit");
+    else if (seconds == WEEK) snprintf(out, cap, "Weekly limit");
+    else if (seconds % DAY == 0) snprintf(out, cap, "%" PRId64 "-day limit", seconds / DAY);
+    else if (seconds % HOUR == 0) snprintf(out, cap, "%" PRId64 "-hour limit", seconds / HOUR);
+    else if (seconds % MINUTE == 0) snprintf(out, cap, "%" PRId64 "-min limit", seconds / MINUTE);
+    else snprintf(out, cap, "%" PRId64 "-sec limit", seconds);
+}
+
+static bool format_quota_reset(char *out, size_t cap, int64_t reset_unix, time_t now) {
+    if (reset_unix <= 0) return false;
+    time_t deadline = (time_t)reset_unix;
+    struct tm reset, today;
+    if ((int64_t)deadline != reset_unix || !localtime_r(&deadline, &reset)) return false;
+    const char *format = "Resets %Y-%m-%d %H:%M";
+    if (now != (time_t)-1 && localtime_r(&now, &today) && reset.tm_year == today.tm_year) {
+        format = reset.tm_yday == today.tm_yday ? "Resets at %H:%M" : "Resets %a, %b %d %H:%M";
+    }
+    return strftime(out, cap, format, &reset) != 0;
+}
+
+static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, time_t now) {
+    double percent = quota->percent_used;
+    int64_t period = quota->period_seconds, reset = quota->reset_unix;
+    char period_label[48], reset_label[96], used[24];
+    format_quota_period(period_label, sizeof period_label, period);
+    snprintf(used, sizeof used, "%.0f%% used", percent);
+    int left_width = width * 46 / 100;
+    int used_width = text_width("100% used", SMALL_TEXT_SIZE);
+    int track_x = x + left_width + SETTINGS_GAP;
+    int track_width = width - left_width - used_width - 2 * SETTINGS_GAP;
+    int cy = y + SMALL_TEXT_SIZE / 2;
+    fitted_label(period_label, x, cy, left_width, SMALL_TEXT_SIZE, clanker_gruber.text);
+    if (format_quota_reset(reset_label, sizeof reset_label, reset, now)) {
+        fitted_label(reset_label, x, cy + SMALL_TEXT_SIZE + 4, left_width,
+                     SMALL_TEXT_SIZE, clanker_gruber.muted);
+    }
+    label(used, x + width - text_width(used, SMALL_TEXT_SIZE), cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    if (track_width <= 0) return;
+    DrawRectangle(track_x, cy - 3, track_width, 6, clanker_gruber.panel);
+    DrawRectangle(track_x, cy - 3, (int)(track_width * percent / 100 + 0.5), 6, clanker_gruber.accent);
+    if (period > 0 && reset > 0 && now != (time_t)-1) {
+        // The deadline is the end of the reported window, not the probe time.
+        double elapsed = 1.0 - ((double)reset - (double)now) / (double)period;
+        int offset = elapsed <= 0 ? 0 : elapsed >= 1 ? track_width - 1 :
+                     (int)(elapsed * (track_width - 1) + 0.5);
+        DrawRectangle(track_x + offset, cy - 7, 2, 14, WHITE);
+    }
+}
+
+static int layout_settings_body(int x, int y, int width, time_t now, bool draw) {
+    static const struct {
+        const char *name, *meta;
+        const ConnectionAccount *account;
+        const ConnectionProbe *probe;
+    } accounts[] = {
+        {"OpenAI Codex", "Pi / openai-codex", &connections.codex, &connections.codex_probe},
+        {"Claude Code", "Claude Code / Anthropic", &connections.claude, &connections.claude_probe},
+        {"Gemini (AGY)", "AGY / Google", &connections.agy, NULL},
+    };
+    int top = y;
+    if (draw) label("Connections", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
+    y += LABEL_SIZE + SETTINGS_GAP;
+    int left = x + SETTINGS_CARD_PADDING, inner = width - 2 * SETTINGS_CARD_PADDING;
+    for (size_t i = 0; i < COUNT_OF(accounts); ++i) {
+        const ConnectionAccount *account = accounts[i].account;
+        const ConnectionQuota *quotas[COUNT_OF(account->quotas)];
+        int count = 0;
+        if (account->status == CONNECTION_CONNECTED) {
+            for (size_t j = 0; j < account->quota_count && j < COUNT_OF(account->quotas); ++j) {
+                const ConnectionQuota *quota = &account->quotas[j];
+                if (quota->percent_used >= 0 && quota->percent_used <= 100) quotas[count++] = quota;
+            }
+        }
+        const char *message = NULL;
+        if (!count && account->status != CONNECTION_CHECKING) {
+            message = account->status == CONNECTION_CONNECTED && !account->quota_count ?
+                      "Usage limits not reported" : "Usage limits unavailable";
+            if (account->status == CONNECTION_CONNECTED && accounts[i].probe &&
+                connection_probe_running(accounts[i].probe)) message = "Checking usage limits...";
+        }
+        int usage_y = y + SETTINGS_CARD_PADDING + LABEL_SIZE + SMALL_TEXT_SIZE + SETTINGS_GAP;
+        int height = usage_y - y + (message ? SMALL_TEXT_SIZE + 4 : count * SETTINGS_QUOTA_HEIGHT) +
+                     SETTINGS_CARD_PADDING;
+        if (draw) {
+            Rectangle card = {x, y, width, height};
+            DrawRectangleRec(card, clanker_gruber.surface);
+            DrawRectangleLinesEx(card, 1, clanker_gruber.border);
+            Activity activity = connection_activity(account);
+            int cy = y + SETTINGS_CARD_PADDING + LABEL_SIZE / 2;
+            int state_x = left + inner - text_width(activity.label, SMALL_TEXT_SIZE);
+            fitted_label(accounts[i].name, left, cy, state_x - left - 22, LABEL_SIZE, clanker_gruber.text);
+            DrawCircle(state_x - 10, cy, 3.5f, activity.color);
+            label(activity.label, state_x, cy, SMALL_TEXT_SIZE, activity.color);
+            label(accounts[i].meta, left, cy + LABEL_SIZE, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            if (message) label(message, left, usage_y + SMALL_TEXT_SIZE / 2,
+                               SMALL_TEXT_SIZE, clanker_gruber.muted);
+            for (int j = 0; j < count; ++j) {
+                draw_quota(left, usage_y + j * SETTINGS_QUOTA_HEIGHT, inner, quotas[j], now);
+            }
+        }
+        y += height + SETTINGS_GAP;
+    }
+    return y - SETTINGS_GAP - top;
+}
+
+static void draw_settings(int bottom, bool accept_input) {
+    const int margin = 16, header = 44, footer = 54;
+    int w = clamp(GetScreenWidth() - 2 * margin, 1, SETTINGS_WIDTH), x = (GetScreenWidth() - w) / 2;
+    int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING;
+    int inner = right - left;
+    time_t now = time(NULL);
+    int content = layout_settings_body(left, 0, inner, now, false);
+    int body = clamp(bottom - 2 * margin - header - footer, 1, content + 2 * DIALOG_PADDING);
+    int height = header + body + footer, y = (bottom - height) / 2;
+    int body_y = y + header, actions_y = body_y + body;
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
+    DrawRectangle(x, y, w, height, clanker_gruber.bg);
+    DrawRectangle(x, y, w, header, clanker_gruber.panel);
+    label("Settings", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
+    bool close_hover = control_hover(close, accept_input);
+    label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
+          close_hover ? clanker_gruber.accent : clanker_gruber.muted);
+
+    int max_scroll = content + 2 * DIALOG_PADDING - body;
+    Rectangle area = {x, body_y, w, body};
+    if (accept_input && max_scroll > 0) {
+        if (CheckCollisionPointRec(GetMousePosition(), area)) {
+            settings_scroll -= (int)(GetMouseWheelMove() * SETTINGS_QUOTA_HEIGHT);
+        }
+        if (key_step(KEY_UP)) settings_scroll -= SETTINGS_QUOTA_HEIGHT;
+        if (key_step(KEY_DOWN)) settings_scroll += SETTINGS_QUOTA_HEIGHT;
+        if (key_step(KEY_PAGE_UP)) settings_scroll -= body;
+        if (key_step(KEY_PAGE_DOWN)) settings_scroll += body;
+    }
+    settings_scroll = clamp(settings_scroll, 0, max_scroll);
+    int content_y = body_y + DIALOG_PADDING - settings_scroll;
+    BeginScissorMode(x + 1, body_y, w - 2, body);
+    layout_settings_body(left, content_y, inner, now, true);
+    EndScissorMode();
+    if (max_scroll > 0) {
+        float thumb = (float)body * body / (body + max_scroll);
+        float offset = (body - thumb) * settings_scroll / max_scroll;
+        DrawRectangleRec((Rectangle){right + DIALOG_PADDING / 2, body_y + offset, 2, thumb},
+                         clanker_gruber.muted);
+    }
+
+    DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
+    bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
+                              "Done", accept_input, false);
+    DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
+    if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) settings_open = false;
+}
+
 typedef struct { uint32_t id; int y; } Agent_Tooltip;
 
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
@@ -1342,10 +1684,14 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
     int total = (int)view.count + 1; // The last entry is New Agent.
-    int rows = clamp((bottom - SIDEBAR_PADDING - list_y - 8) / stride, 0, total);
+    int reserved = SIDEBAR_PADDING + 2 * SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT;
+    int rows = clamp((bottom - reserved - list_y) / stride, 0, total);
     Rectangle panel = {x, 0, sidebar_width, bottom};
     DrawRectangleRec(panel, clanker_gruber.panel);
     label("Agents", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
+    int settings_y = list_y + rows * stride + 2 * SETTINGS_GAP;
+    if (action_button((Rectangle){left, settings_y, width, SETTINGS_BUTTON_HEIGHT},
+                      "Settings", interactive, false)) open_settings();
     if (!rows) return tip;
     Vector2 mouse = GetMousePosition();
     float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? GetMouseWheelMove() : 0;
@@ -1526,27 +1872,36 @@ static const char *chat_status(void) {
     return TextFormat("Thinking%.*s", dots, "...");
 }
 
+static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
+    if (can_cancel && (cancel_clicked || IsKeyPressed(KEY_ESCAPE))) {
+        queue_action(AGENT_CANCEL, view.id);
+    } else if (can_send && (send_clicked || (focused && !shift_down() && IsKeyPressed(KEY_ENTER))) &&
+               queue_action(AGENT_PROMPT, view.id)) {
+        memcpy(queued.prompt, draft, strlen(draft) + 1);
+    }
+}
+
 static void draw_chat(int workspace_bottom) {
     Rectangle toggle = sidebar_toggle();
-    bool toggled = !agent_editor.open && click(CheckCollisionPointRec(GetMousePosition(), toggle));
+    bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
     bool draft_was_focused = draft_edit.focused;
     if (toggled) {
         sidebar_open = !sidebar_open;
         layout_chat();
     }
-    Agent_Tooltip tip = draw_sidebar(workspace_bottom, !agent_editor.open);
-    bool modal = agent_editor.open;
+    Agent_Tooltip tip = draw_sidebar(workspace_bottom, !chat_modal_open());
+    bool modal = chat_modal_open();
     int context_bottom = workspace_bottom - chat_margin;
     int prompt_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
     bool draft_enabled = view.id && !action_pending();
+    const Agent_Summary *agent = selected_agent();
     Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
-    int field_width = chat_width - 2 * COMPOSER_ICON_WIDTH;
+    int field_width = chat_width - 2 * COMPOSER_ICON_WIDTH - (view.id ? COMPOSER_CANCEL_WIDTH : 0);
     Editor preview = draft_edit;
     Editor *editor = modal ? &preview : &draft_edit;
     update_field(editor, draft, sizeof draft, &layout, prompt_bottom, field_width, draft_enabled && !modal, true);
     if (toggled) draft_edit.focused = draft_was_focused;
     int meta_bottom = (int)layout.rect.y - COMPOSER_GAP;
-    const Agent_Summary *agent = selected_agent();
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
     int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
@@ -1569,8 +1924,10 @@ static void draw_chat(int workspace_bottom) {
     text_field(editor, &layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
     Aids_String_Slice prompt = aids_string_slice_from_cstr(draft);
     aids_string_slice_trim(&prompt);
-    bool can_send = !modal && connected && draft_enabled && !voice_active(&voice) &&
-                    agent->running && !agent->busy && prompt.len;
+    bool controls = !modal && connected && draft_enabled && agent->running;
+    bool can_send = controls && !voice_active(&voice) &&
+                    (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
+    bool can_cancel = controls && (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
     Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - 13, COMPOSER_ICON_WIDTH - 4, 26};
     bool send_hover = control_hover(send, can_send);
     if (send_hover) DrawRectangleRec(send, clanker_gruber.hover);
@@ -1578,15 +1935,18 @@ static void draw_chat(int workspace_bottom) {
         label("\xe2\x86\xb5", (int)send.x + 7, cy, LABEL_SIZE,
               send_hover ? clanker_gruber.accent : clanker_gruber.muted);
     }
-    if (can_send && (click(send_hover) || (focused && !shift_down() && IsKeyPressed(KEY_ENTER))) &&
-        queue_action(AGENT_PROMPT, view.id)) {
-        memcpy(queued.prompt, draft, strlen(draft) + 1);
+    bool cancel_clicked = false;
+    if (agent->busy) {
+        Rectangle cancel = {send.x - COMPOSER_CANCEL_WIDTH, send.y, COMPOSER_CANCEL_WIDTH - 4, send.height};
+        cancel_clicked = action_button(cancel, COMPOSER_CANCEL_LABEL, can_cancel, false);
     }
+    composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
     draw_burger(toggle, !modal);
     if (tip.id && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }
 
 static void update(float delta_seconds) {
+    connections_pump(&connections);
     if (!load_chat_fonts()) return;
     int bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
@@ -1597,9 +1957,12 @@ static void update(float delta_seconds) {
     reap_service();
     pump_request(now);
     poll_voice();
-    bool editor_was_open = agent_editor.open;
+    bool editor_was_open = agent_editor.open, settings_was_open = settings_open;
     draw_chat(bottom);
-    if (agent_editor.open) {
+    if (settings_open) {
+        over_control = false;
+        draw_settings(bottom, settings_was_open);
+    } else if (agent_editor.open) {
         over_control = false;
         draw_editor(bottom, editor_was_open);
     }

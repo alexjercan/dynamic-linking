@@ -3,21 +3,22 @@
 From the repository root, build and launch with the status bar and Agents:
 
 ```fish
-nix develop path:. --command make run
+nix develop --command make run
 ```
 
 `make run` sends both registration commands and closes the loader's command
-input. For an interactive command terminal, use `nix develop path:. --command
+input. For an interactive command terminal, use `nix develop --command
 fish`, run `make` and `./build/clanker`, then type the registration commands.
 The loader itself starts empty. To register only Agents, type:
 
 ```text
-register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h src/module.h src/command.h src/ui.h
+register modules/agent/chat.c modules/agent/agent_ipc.h modules/agent/voice_capture.h modules/agent/voice_ipc.h modules/agent/connections.h src/module.h src/command.h src/ui.h
 ```
 
 The chat module starts the native agent service. You do not need a second
-terminal or Python. Install and sign in to the CLIs you want to use. See the
-[agent settings and tools proposal](agent-settings.md) for future plans.
+terminal or Python. The development shell provides the CLIs from
+`llm-agents.nix`. Sign in to the CLIs you want to use. See the
+[agent settings and tools notes](agent-settings.md) for details.
 
 ## Create an agent
 
@@ -32,14 +33,31 @@ session and keeps the visible messages. The fresh session does not get the
 old conversation as input. Wait until the current turn finishes before
 changing the session settings.
 
-The service passes the selected model and thinking settings to the CLI. It
-does not substitute other values or auto-approve permission requests.
+The service passes the selected model and thinking settings to the CLI without
+substituting other values. It starts Claude Code with
+`--dangerously-skip-permissions`, which bypasses Claude Code permission checks.
+Claude Code can run commands and modify files without asking. Use it only in
+an environment where you trust the agent to act without approval. Pi and AGY
+are unchanged.
 
 ## Talk to agents
 
 - Enter sends the prompt. Shift+Enter adds a line break.
+- While the selected agent works, press Esc or click **Cancel** next to the
+  return arrow to stop the turn. The session, partial reply, and unsent draft
+  stay open. Cancel does not undo changes the agent already made.
+- To steer the agent, send another message while it works. Pi uses the message
+  before its next model call. Claude Code and AGY stop the current turn, then
+  use the new message in the same session. The chat shows **Redirecting...**
+  while they stop. Click **Cancel** or press Esc during that step to discard
+  the redirect.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
-  to scroll longer drafts. Use the wheel over the chat to scroll the message boxes.
+  to scroll longer drafts.
+- To scroll the chat, use the mouse wheel, Page Up and Page Down, or the thin
+  scrollbar on the right. Click the track to jump or drag the thumb to the top
+  or bottom. New replies follow the bottom only when you are already there.
+  The top shows the oldest retained message. The service keeps about 24 KB of
+  history per agent, including tool details, and drops older records as it fills.
 - Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
   and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.

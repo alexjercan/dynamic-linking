@@ -1,0 +1,238 @@
+"""Check one-shot connection probes with fake CLI executables only."""
+
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TIMEOUT_MS = 1200
+HANDSHAKE = ["initialize", "initialized", "account/read"]
+RATE_LIMITS = "account/rateLimits/read"
+
+FAKE = r'''
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+name = Path(sys.argv[0]).name
+mode = os.environ[name.upper() + "_MODE"]
+with open(name + ".invocations", "a") as out:
+    out.write("started\n")
+if mode == "hang":
+    child = os.fork()
+    if child:
+        Path(name + ".tmp").write_text(f"{os.getpid()} {child}")
+        Path(name + ".tmp").rename(name + ".pids")
+    while True:
+        signal.pause()
+if name == "claude" and sys.argv[1] != "auth":
+    assert sys.argv[1:] == ["--print", "--input-format", "stream-json", "--output-format", "stream-json",
+                            "--verbose", "--safe-mode", "--no-session-persistence"]
+    request = json.loads(sys.stdin.readline())
+    assert request["type"] == "control_request" and request["request"] == {"subtype": "get_usage"}
+    with open("claude.usage", "a") as out:
+        out.write("get_usage\n")
+    if mode == "quota_hang":
+        signal.pause()
+    weekly = {"utilization": 62.5, "resets_at": "2028-03-01T00:00:00.243297+00:00"}
+    if mode == "partial":
+        weekly["resets_at"] = "2028-03-01T00:00:00+02:00"  # Not UTC.
+    limits = {"five_hour": {"utilization": 23, "resets_at": "2026-12-16T16:59:59.943256+00:00"},
+              "seven_day": weekly, "seven_day_opus": None}
+    response = {"subtype": "success", "request_id": request["request_id"],
+                "response": {"rate_limits": None if mode == "no_limits" else limits}}
+    if mode == "quota_error":
+        response = {"subtype": "error", "request_id": request["request_id"], "error": "offline"}
+    print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
+    print(json.dumps({"type": "control_response", "response": {**response, "request_id": "other"}}), flush=True)
+    line = json.dumps({"type": "control_response", "response": response})
+    print(line[:10], end="", flush=True)
+    time.sleep(0.01)
+    print(line[10:], flush=True)
+    sys.stdin.read()
+    sys.exit(0)
+if name == "claude":
+    assert sys.argv[1:] == ["auth", "status", "--json"]
+    assert not sys.stdin.read()
+    if mode == "bad":
+        print('{"loggedIn":true}extra')
+        sys.exit(0)
+    logged_in = mode != "out"
+    print(json.dumps({"loggedIn": logged_in, "authMethod": "claude.ai" if logged_in else "none"}, indent=2))
+    sys.exit(0 if logged_in else 1)
+
+assert name == "codex" and sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+for line in sys.stdin:
+    request = json.loads(line)
+    assert "jsonrpc" not in request
+    method = request["method"]
+    with open("codex.methods", "a") as out:
+        out.write(method + "\n")
+    if method == "initialized":
+        assert "id" not in request
+        continue
+    request_id = request["id"]
+    if method == "initialize":
+        assert request["params"]["clientInfo"]["name"] == "clanker"
+        reply = {"userAgent": "fake-codex"}
+    elif method == "account/read":
+        assert request["params"] == {"refreshToken": False}
+        if mode == "bad":
+            reply = {}  # Missing account is a failure, not signed out.
+        else:
+            reply = {"account": None if mode == "out" else {"type": "chatgpt"}}
+    else:
+        assert method == "account/rateLimits/read"
+        if mode == "quota_error":
+            print(json.dumps({"id": request_id, "error": {"code": -32603, "message": "offline"}}), flush=True)
+            continue
+        if mode == "oversize":
+            print("{" + " " * (64 * 1024), flush=True)
+            continue
+        if mode == "quota_hang":
+            signal.pause()
+        secondary = {"usedPercent": 52.5, "windowDurationMins": 10080, "resetsAt": 4000000000}
+        if mode == "partial":
+            secondary["resetsAt"] = None
+        reply = {"rateLimits": {
+            "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1730947200},
+            "secondary": secondary,
+        }}
+        print(json.dumps({"method": "account/rateLimits/updated", "params": {"rateLimits": None}}), flush=True)
+    # Methods from the server with the same ID are not responses. Split the real
+    # response across writes to exercise framing independently of line parsing.
+    print(json.dumps({"id": request_id, "method": "fake/serverRequest"}), flush=True)
+    response = json.dumps({"id": request_id, "result": reply})
+    print(response[:10], end="", flush=True)
+    time.sleep(0.01)
+    print(response[10:], flush=True)
+'''
+
+
+def build(work):
+    cc = shlex.split(os.environ.get("CC", "clang"))
+    pkg_config = shlex.split(os.environ.get("PKG_CONFIG", "pkg-config"))
+    json_flags = shlex.split(subprocess.check_output([*pkg_config, "--cflags", "--libs", "json-c"], text=True))
+    flags = ["-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", f"-DCONNECTION_TIMEOUT_MS={TIMEOUT_MS}"]
+    helper = work / "agent-connections"
+    harness = work / "test-connections"
+    subprocess.run([*cc, *flags, ROOT / "modules/agent/connection_probe.c", "-o", helper, *json_flags], check=True)
+    subprocess.run([*cc, *flags, ROOT / "tests/fixtures/connections.c", "-o", harness], check=True)
+    return helper, harness
+
+
+def fixture(work, helper, codex, claude):
+    (work / "bin").mkdir(parents=True)
+    if helper is not None:
+        (work / "build").mkdir()
+        (work / "build/agent-connections").symlink_to(helper)
+    for name, mode in (("codex", codex), ("claude", claude)):
+        if mode != "missing":
+            script = work / "bin" / name
+            script.write_text(f"#!{sys.executable}\n{FAKE}")
+            script.chmod(0o700)
+    # The sole PATH entry makes accidental real account calls impossible.
+    return {**os.environ, "PATH": str(work / "bin"), "CODEX_MODE": codex, "CLAUDE_MODE": claude}
+
+
+def pids(work):
+    return [int(pid) for name in ("codex", "claude") for pid in (work / f"{name}.pids").read_text().split()]
+
+
+def assert_stopped(pids, timeout=2):
+    deadline = time.monotonic() + timeout
+    while True:
+        alive = []
+        for pid in pids:
+            state = Path(f"/proc/{pid}/stat")
+            try:
+                info = state.read_text().rsplit(")", 1)[1].split()
+            except FileNotFoundError:
+                continue
+            # PID 1 may not immediately reap orphaned grandchildren.
+            if info[0] not in {"Z", "X"}:
+                alive.append(pid)
+        if not alive:
+            return
+        assert time.monotonic() < deadline, alive
+        time.sleep(0.01)
+
+
+def check_connections(work):
+    helper, harness = build(work)
+
+    def run(case, codex, claude, *args, installed=True):
+        path = work / case
+        env = fixture(path, helper if installed else None, codex, claude)
+        result = subprocess.check_output([harness, *args], env=env, cwd=path, text=True, timeout=5)
+        return result.splitlines(), path
+
+    windows = "3 2 25 18000 1730947200 52.5 604800 4000000000"
+    claude_session = "3 2 23 18000 1797440400"
+    claude_windows = claude_session + " 62.5 604800 1835481600"
+    result, path = run("normal", "yes", "yes", "reopen")
+    assert result == [windows, claude_windows, "0 0"] * 2
+    assert (path / "codex.methods").read_text().splitlines() == [*HANDSHAKE, RATE_LIMITS] * 2
+    assert (path / "claude.invocations").read_text().splitlines() == ["started"] * 4
+    assert (path / "codex.invocations").read_text().splitlines() == ["started"] * 2
+
+    result, path = run("out", "out", "out")
+    assert result == ["2 0", "2 0", "0 0"]
+    assert not (path / "claude.usage").exists()
+    assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
+    result, path = run("bad", "bad", "bad")
+    assert result == ["0 0"] * 3
+    assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
+
+    result, _ = run("partial", "partial", "partial")
+    assert result == ["3 1 25 18000 1730947200", "3 1 23 18000 1797440400", "0 0"]
+    result, _ = run("quota-error", "quota_error", "quota_error")
+    assert result == ["3 0", "3 0", "0 0"]
+    result, _ = run("no-limits", "missing", "no_limits")
+    assert result == ["0 0", "3 0", "0 0"]
+    result, _ = run("oversize", "oversize", "missing")
+    assert result == ["3 0", "0 0", "0 0"]
+    result, _ = run("quota-timeout", "quota_hang", "quota_hang")
+    assert result == ["3 0", "3 0", "0 0"]
+    result, _ = run("missing-providers", "missing", "missing")
+    assert result == ["0 0"] * 3
+    result, path = run("missing-helper", "yes", "yes", installed=False)
+    assert result == ["0 0"] * 3 and not list(path.glob("*.invocations"))
+
+    result, path = run("timeout", "hang", "hang")
+    assert result == ["0 0"] * 3
+    assert_stopped(pids(path))
+    result, path = run("destroy", "hang", "hang", "destroy")
+    assert result == []
+    assert_stopped(pids(path))
+
+    path = work / "orphan"
+    env = fixture(path, helper, "hang", "hang")
+    with subprocess.Popen([harness, "orphan"], cwd=path, env=env) as loader:
+        try:
+            deadline = time.monotonic() + TIMEOUT_MS / 1000
+            while not all((path / f"{name}.pids").exists() for name in ("codex", "claude")):
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+        finally:
+            loader.kill()
+        assert loader.wait(timeout=2) == -signal.SIGKILL
+        assert_stopped(pids(path), timeout=0.5)
+
+
+def test_connections():
+    with tempfile.TemporaryDirectory(prefix="clanker-connections-") as temp:
+        check_connections(Path(temp))
+
+
+if __name__ == "__main__":
+    test_connections()
+    print("PASS: one-shot CLI probes, status and usage parsing, failure and process cleanup")

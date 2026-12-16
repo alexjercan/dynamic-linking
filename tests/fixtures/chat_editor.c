@@ -13,7 +13,7 @@
 
 #include <assert.h>
 
-static char clipboard[AGENT_TRANSCRIPT_CAP];
+static char clipboard[AGENT_PROMPT_CAP];
 static int key, typed;
 static bool ctrl, shift, mouse_down, mouse_pressed;
 static Vector2 mouse;
@@ -41,6 +41,78 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
     ctrl = control;
     shift = extend;
     update_field(&editor, text, sizeof text, &layout, bottom, 63, true, multiline);
+}
+
+static void test_composer_actions(void) {
+    connected = true;
+    view.id = 1;
+    strcpy(draft, "Keep this draft");
+    key = KEY_ESCAPE;
+    composer_action(true, true, false, false, false);
+    assert(queued.command == AGENT_CANCEL && queued.id == 1 && strcmp(draft, "Keep this draft") == 0);
+    queued.command = 0;
+    key = 0;
+    composer_action(true, true, true, false, true);
+    assert(queued.command == AGENT_CANCEL);
+    queued.command = 0;
+    key = KEY_ESCAPE;
+    composer_action(false, false, true, false, false);
+    assert(queued.command == 0);
+    key = KEY_ENTER;
+    shift = true;
+    composer_action(true, true, true, false, false);
+    assert(queued.command == 0);
+    shift = false;
+    composer_action(true, true, true, false, false);
+    assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, draft) == 0);
+}
+
+static void test_transcript_scroll(void) {
+    Rectangle area = {10, 20, 200, 100};
+    Rectangle gutter = {210, 20, 12, 100};
+    Rectangle track = {214, 20, 4, 100};
+    follow_transcript();
+    update_transcript_scroll(area, gutter, track, 500, true);
+    Rectangle thumb = transcript_thumb(track, 500, 400);
+    assert(thumb.height == TRANSCRIPT_THUMB_MIN && thumb.y + thumb.height == 120);
+
+    mouse = (Vector2){100, 50};
+    wheel = 1;
+    update_transcript_scroll(area, gutter, track, 500, true);
+    assert(transcript_scroll.detached && transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
+    wheel = 0;
+    update_transcript_scroll(area, gutter, track, 700, true);
+    assert(transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
+
+    thumb = transcript_thumb(track, 700, 600);
+    mouse = (Vector2){215, thumb.y + 4};
+    mouse_pressed = mouse_down = true;
+    assert(update_transcript_scroll(area, gutter, track, 700, true));
+    assert(transcript_scroll.dragging && transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
+    mouse_pressed = false;
+    mouse = (Vector2){100, 0}; // Keep dragging outside the gutter.
+    update_transcript_scroll(area, gutter, track, 700, true);
+    assert(transcript_scroll.offset == 0 && transcript_thumb(track, 700, 600).y == track.y);
+    mouse.y = 140;
+    update_transcript_scroll(area, gutter, track, 700, true);
+    assert(transcript_scroll.offset == 600 && !transcript_scroll.detached);
+    mouse_down = false;
+    update_transcript_scroll(area, gutter, track, 800, true);
+    assert(!transcript_scroll.dragging && transcript_scroll.offset == 700);
+
+    mouse = (Vector2){215, 20};
+    mouse_pressed = mouse_down = true;
+    update_transcript_scroll(area, gutter, track, 800, true);
+    assert(transcript_scroll.offset == 0);
+    mouse_pressed = mouse_down = false;
+    key = KEY_PAGE_DOWN;
+    update_transcript_scroll(area, gutter, track, 800, true);
+    assert(transcript_scroll.offset == 100);
+    key = KEY_PAGE_UP;
+    update_transcript_scroll(area, gutter, track, 800, false);
+    assert(transcript_scroll.offset == 100);
+    update_transcript_scroll(area, gutter, track, 800, true);
+    assert(transcript_scroll.offset == 0);
 }
 
 int main(void) {
@@ -103,11 +175,11 @@ int main(void) {
     assert(strcmp(text, "model name") == 0 && layout.count == 1 && editor.left > 0);
     frame(KEY_HOME, false, false, false);
     assert(editor.left == 0 && editor.caret == 0);
-    strcpy(view.transcript, AGENT_TRANSCRIPT_ASSISTANT "earlier reply" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
-           AGENT_TRANSCRIPT_TOOL "1 Read [Failed]\nnotes.txt\nOutput:\nuseful text" AGENT_TRANSCRIPT_ASSISTANT "streaming");
+    const char *cursor = AGENT_TRANSCRIPT_ASSISTANT "earlier reply" AGENT_TRANSCRIPT_USER "one\ncaf\xc3\xa9"
+                         AGENT_TRANSCRIPT_TOOL "1 Read [Failed]\nnotes.txt\nOutput:\nuseful text"
+                         AGENT_TRANSCRIPT_ASSISTANT "streaming";
     view.id = 1;
-    view.agents[0].busy = 1;
-    const char *cursor = view.transcript;
+    view.agents[0].busy = AGENT_ACTIVE;
     Chat_Message message = next_message(&cursor);
     assert(!message.user && message.text.len == strlen("earlier reply"));
     message = next_message(&cursor);
@@ -157,7 +229,7 @@ int main(void) {
     assert(strcmp(chat_status(), "Thinking.") == 0);
     strcpy(view.status, "CLI exited");
     assert(strcmp(chat_status(), view.status) == 0);
-    view.agents[0].busy = 0;
+    view.agents[0].busy = AGENT_IDLE;
     strcpy(view.status, AGENT_STATUS_READY);
     assert(!chat_status());
     strcpy(draft, "typed");
@@ -172,5 +244,7 @@ int main(void) {
     draft[sizeof draft - 1] = '\0';
     assert(!append_dictation(" overflow"));
     assert(strlen(draft) == sizeof draft - 1);
-    puts("PASS: chat editor, message layout and copy, status filtering, and dictation insertion");
+    test_transcript_scroll();
+    test_composer_actions();
+    puts("PASS: chat editor, message layout and copy, scrolling, status, dictation, and composer actions");
 }
