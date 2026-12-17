@@ -379,6 +379,26 @@ static void done(void *context, bool cancelled) {
     a->redirect = NULL;
 }
 
+static void compacted(void *context, const char *error) {
+    Agent *a = context;
+    a->info.busy = AGENT_IDLE;
+    status(a, error ? error : AGENT_STATUS_COMPACTED);
+}
+
+static const char *compact_agent(Agent *a, const char *instructions) {
+    if (!a->info.running || a->starting) return "Start the agent and wait for it to be ready before compacting.";
+    if (a->info.busy || a->opening_prompt) return "Wait for the agent to be idle before compacting.";
+    if (instructions && strpbrk(instructions, "\r\n")) return "Use one line for /compact instructions.";
+    if (instructions && !prompt_fits(instructions)) return PROMPT_TOO_LARGE;
+    const char *error = agent_protocol_compact(&a->protocol, instructions, a->info.context_used,
+                                               a->info.context_capacity);
+    if (error) return a->failed ? a->status : error;
+    a->info.busy = AGENT_COMPACTING;
+    a->last_output = now_ms();
+    status(a, AGENT_STATUS_COMPACTING);
+    return NULL;
+}
+
 static void control_error(void *context, bool cancel_rejected, const char *message) {
     Agent *a = context;
     if (cancel_rejected) {
@@ -408,13 +428,15 @@ static void protocol_error(void *context, const char *text) {
 
 static Agent_Protocol_IO protocol_io(Agent *a) {
     return (Agent_Protocol_IO){.context = a, .send = queue_json, .text = answer,
-                              .ready = ready, .session = opened_session, .done = done, .control_error = control_error,
+                              .ready = ready, .session = opened_session, .done = done, .compacted = compacted,
+                              .control_error = control_error,
                               .error = protocol_error, .usage = context_usage, .tool = record_tool};
 }
 
 static void stop_agent(Agent *a) {
     if (!a->question.id) a->messages.count = 0;
-    if (a->info.busy) {
+    if (a->info.busy == AGENT_COMPACTING) a->info.busy = AGENT_IDLE;
+    else if (a->info.busy) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
     }
@@ -977,8 +999,11 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = "Select an agent first";
     } else if (a->question.id) {
         error = AGENT_STATUS_QUESTION;
+    } else if (r->command == AGENT_COMPACT) {
+        error = compact_agent(a, r->prompt);
     } else if (r->command == AGENT_CANCEL) {
-        if (a->info.busy == AGENT_REDIRECTING) {
+        if (a->info.busy == AGENT_COMPACTING) error = "Wait for compaction to finish.";
+        else if (a->info.busy == AGENT_REDIRECTING) {
             free(a->redirect);
             a->redirect = NULL;
             a->info.busy = AGENT_CANCELLING;

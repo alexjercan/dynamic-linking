@@ -98,6 +98,9 @@
 #define CLAUDE_KEY_RESPONSE "response"
 #define CLAUDE_KEY_TERMINAL_REASON "terminal_reason"
 #define CLAUDE_SUBTYPE_INTERRUPT "interrupt"
+#define CLAUDE_SUBTYPE_GET_CONTEXT_USAGE "get_context_usage"
+#define CLAUDE_KEY_TOTAL_TOKENS "totalTokens"
+#define CLAUDE_KEY_MAX_TOKENS "maxTokens"
 #define CLAUDE_ABORTED_STREAMING "aborted_streaming"
 #define CLAUDE_ABORTED_TOOLS "aborted_tools"
 #define CLAUDE_EVENT_MESSAGE_START "message_start"
@@ -137,6 +140,9 @@
 #define PI_KEY_ABORTED "aborted"
 #define PI_COMMAND_SESSION_STATS "get_session_stats"
 #define PI_COMMAND_STATE "get_state"
+#define PI_COMMAND_COMPACT "compact"
+#define PI_KEY_COMPACT_INSTRUCTIONS "customInstructions"
+#define PI_KEY_ESTIMATED_TOKENS_AFTER "estimatedTokensAfter"
 #define PI_KEY_SESSION_ID "sessionId"
 #define PI_KEY_SESSION_FILE "sessionFile"
 #define PI_KEY_CONTEXT_USAGE "contextUsage"
@@ -189,6 +195,9 @@
 #define ACP_CONFIG_THINKING "thought_level"
 #define ACP_UPDATE_MESSAGE_CHUNK "agent_message_chunk"
 #define ACP_UPDATE_USAGE "usage_update"
+#define ACP_UPDATE_COMMANDS "available_commands_update"
+#define ACP_KEY_AVAILABLE_COMMANDS "availableCommands"
+#define ACP_COMMAND_COMPACT "compact"
 #define ACP_TOOL_CALL "tool_call"
 #define ACP_TOOL_UPDATE "tool_call_update"
 #define ACP_KEY_TITLE "title"
@@ -198,7 +207,8 @@
 #define ACP_STOP_END_TURN "end_turn"
 
 enum { CLAUDE = 1, PI, AGY };
-enum { INITIALIZE = 1, OPEN_SESSION, SET_MODEL, SET_THINKING, VERIFY_SESSION, IDLE, TURN, FAILED };
+enum { INITIALIZE = 1, OPEN_SESSION, SET_MODEL, SET_THINKING, VERIFY_SESSION, START_CONTEXT,
+       IDLE, TURN, COMPACT, COMPACT_CONTEXT, FAILED };
 
 typedef struct json_object Json;
 
@@ -499,10 +509,10 @@ static bool read_count(Json *obj, const char *key, uint64_t *value)
 static void context_usage(Agent_Protocol *p, Json *obj, const char *used_key, const char *capacity_key)
 {
     uint64_t used, capacity;
-    if (read_count(obj, used_key, &used) && read_count(obj, capacity_key, &capacity) && capacity)
+    if (read_count(obj, capacity_key, &capacity) && capacity) {
+        if (!read_count(obj, used_key, &used)) used = AGENT_CONTEXT_UNKNOWN;
         p->io.usage(p->io.context, used, capacity);
-    else
-        p->io.usage(p->io.context, 0, 0);
+    } else p->io.usage(p->io.context, 0, 0);
 }
 
 static void put_string(Json *obj, const char *key, const char *value)
@@ -549,6 +559,12 @@ static void done(Agent_Protocol *p, bool cancelled)
     p->phase = IDLE;
     p->cancel_requested = false;
     p->io.done(p->io.context, cancelled);
+}
+
+static void compact_done(Agent_Protocol *p, const char *error)
+{
+    p->phase = IDLE;
+    p->io.compacted(p->io.context, error ? safe_error(p, error) : NULL);
 }
 
 static void control_error(Agent_Protocol *p, bool cancel_rejected, const char *message)
@@ -635,6 +651,20 @@ static bool pi_query(Agent_Protocol *p, const char *command)
     return send_frame(p, frame);
 }
 
+static bool claude_control(Agent_Protocol *p, const char *subtype)
+{
+    char id[REQUEST_ID_TEXT_CAP];
+    ++p->request_id;
+    format_request_id(p, id);
+    Json *frame = json_object_new_object();
+    Json *request = json_object_new_object();
+    put_string(frame, KEY_TYPE, CLAUDE_TYPE_CONTROL_REQUEST);
+    put_string(frame, CLAUDE_KEY_REQUEST_ID, id);
+    put_string(request, CLAUDE_KEY_SUBTYPE, subtype);
+    json_object_object_add(frame, CLAUDE_KEY_REQUEST, request);
+    return send_frame(p, frame);
+}
+
 static void claude_clear_usage(Agent_Protocol *p)
 {
     json_object_put(p->claude_model);
@@ -660,9 +690,9 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
             p->phase = VERIFY_SESSION;
             return pi_query(p, PI_COMMAND_STATE);
         }
-        if (backend == PI && !pi_query(p, PI_COMMAND_SESSION_STATS)) return false;
-        ready(p);
-        return true;
+        p->phase = START_CONTEXT;
+        return backend == PI ? pi_query(p, PI_COMMAND_SESSION_STATS) :
+                               claude_control(p, CLAUDE_SUBTYPE_GET_CONTEXT_USAGE);
     }
     p->model = model;
     p->thinking = thinking;
@@ -673,9 +703,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
     return acp_request(p, INITIALIZE, ACP_METHOD_INITIALIZE, params);
 }
 
-bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
+static bool send_prompt(Agent_Protocol *p, const char *prompt, unsigned phase)
 {
-    if (p->phase != IDLE || !prompt) return false;
     p->streaming_text = false;
     p->denied_permission = false;
     if (p->backend == AGY) {
@@ -686,7 +715,7 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
         put_string(block, KEY_TEXT, prompt);
         json_object_array_add(blocks, block);
         json_object_object_add(params, ACP_KEY_PROMPT, blocks);
-        return acp_request(p, TURN, ACP_METHOD_PROMPT, params);
+        return acp_request(p, phase, ACP_METHOD_PROMPT, params);
     }
     Json *frame = json_object_new_object();
     if (p->backend == CLAUDE) {
@@ -701,8 +730,50 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
         put_string(frame, KEY_TYPE, PI_TYPE_PROMPT);
         put_string(frame, KEY_MESSAGE, prompt);
     }
-    p->phase = TURN;
+    p->phase = phase;
     return send_frame(p, frame);
+}
+
+bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
+{
+    return p->phase == IDLE && prompt && send_prompt(p, prompt, TURN);
+}
+
+const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity)
+{
+    if (p->phase != IDLE) return "The provider is not ready to compact.";
+    if (p->backend == AGY && !p->agy_compact_available) return "AGY did not advertise live compaction.";
+    if (p->backend == AGY && present(instructions)) return "AGY /compact does not accept instructions.";
+    p->compact_confirmed = false;
+    p->compact_used = used;
+    p->compact_capacity = capacity;
+    bool sent;
+    if (p->backend == PI) {
+        char id[REQUEST_ID_TEXT_CAP];
+        ++p->request_id;
+        format_request_id(p, id);
+        Json *frame = json_object_new_object();
+        if (!frame) return "Could not allocate the compaction request.";
+        put_string(frame, KEY_TYPE, PI_COMMAND_COMPACT);
+        put_string(frame, KEY_ID, id);
+        if (present(instructions)) put_string(frame, PI_KEY_COMPACT_INSTRUCTIONS, instructions);
+        p->phase = COMPACT;
+        sent = send_frame(p, frame);
+    } else if (p->backend == CLAUDE && present(instructions)) {
+        Aids_String_Builder command;
+        aids_string_builder_init(&command);
+        bool built = aids_string_builder_append(&command, AGENT_COMPACT_COMMAND " %s", instructions) == AIDS_OK &&
+                     aids_string_builder_appendc(&command, '\0') == AIDS_OK;
+        if (!built) {
+            aids_string_builder_free(&command);
+            return "Could not allocate the compaction request.";
+        }
+        sent = send_prompt(p, (const char *)command.items.items, COMPACT);
+        aids_string_builder_free(&command);
+    } else {
+        sent = send_prompt(p, AGENT_COMPACT_COMMAND, COMPACT);
+    }
+    return sent ? NULL : "Could not send /compact to the provider.";
 }
 
 static bool pi_input(Agent_Protocol *p, const char *command, const char *message)
@@ -738,16 +809,7 @@ bool agent_protocol_cancel(Agent_Protocol *p)
         json_object_object_add(frame, JSONRPC_KEY_PARAMS, session_params(p));
         return send_frame(p, frame);
     }
-    char id[REQUEST_ID_TEXT_CAP];
-    ++p->request_id;
-    format_request_id(p, id);
-    Json *frame = json_object_new_object();
-    Json *request = json_object_new_object();
-    put_string(frame, KEY_TYPE, CLAUDE_TYPE_CONTROL_REQUEST);
-    put_string(frame, CLAUDE_KEY_REQUEST_ID, id);
-    put_string(request, CLAUDE_KEY_SUBTYPE, CLAUDE_SUBTYPE_INTERRUPT);
-    json_object_object_add(frame, CLAUDE_KEY_REQUEST, request);
-    return send_frame(p, frame);
+    return claude_control(p, CLAUDE_SUBTYPE_INTERRUPT);
 }
 
 /* Claude's result usage totals can span several model calls. The last main
@@ -791,10 +853,65 @@ static void claude_tools(Agent_Protocol *p, Json *content, bool assistant)
     }
 }
 
+static const char *claude_result_error(Json *frame)
+{
+    Json *errors = get(frame, CLAUDE_KEY_ERRORS);
+    const char *first = json_object_is_type(errors, json_type_array)
+                        ? str(json_object_array_get_idx(errors, 0)) : str(errors);
+    return error_text(field(frame, CLAUDE_KEY_RESULT), first, "Claude request failed");
+}
+
+static void claude_context(Agent_Protocol *p, Json *frame, const char *type)
+{
+    if (eq(type, CLAUDE_TYPE_RESULT) && json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR))) {
+        fail(p, claude_result_error(frame));
+    } else if (eq(type, CLAUDE_TYPE_CONTROL_RESPONSE)) {
+        Json *response = get(frame, CLAUDE_KEY_RESPONSE);
+        char id[REQUEST_ID_TEXT_CAP];
+        format_request_id(p, id);
+        if (!eq(field(response, CLAUDE_KEY_REQUEST_ID), id)) return;
+        bool success = eq(field(response, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS);
+        Json *usage = success ? get(response, CLAUDE_KEY_RESPONSE) : NULL;
+        uint64_t used, capacity;
+        bool available = read_count(usage, CLAUDE_KEY_TOTAL_TOKENS, &used) &&
+                         read_count(usage, CLAUDE_KEY_MAX_TOKENS, &capacity) && capacity;
+        if (available) p->io.usage(p->io.context, used, capacity);
+        if (p->phase == COMPACT_CONTEXT) {
+            compact_done(p, available ? NULL : "Context compacted, but Claude did not report its size.");
+        } else if (available) ready(p);
+        else fail(p, error_text(field(response, KEY_ERROR), NULL, "Claude did not report context usage."));
+    }
+}
+
 static void claude_line(Agent_Protocol *p, Json *frame)
 {
-    if (p->phase != TURN) return;
     const char *type = field(frame, KEY_TYPE);
+    if (p->phase == START_CONTEXT || p->phase == COMPACT_CONTEXT) {
+        claude_context(p, frame, type);
+        return;
+    }
+    if (p->phase != TURN && p->phase != COMPACT) return;
+    const char *subtype = field(frame, CLAUDE_KEY_SUBTYPE);
+    if (eq(type, CLAUDE_TYPE_SYSTEM) && eq(subtype, CLAUDE_SUBTYPE_COMPACT_BOUNDARY)) {
+        claude_clear_usage(p);
+        p->io.usage(p->io.context, 0, 0);
+        if (p->phase == COMPACT) p->compact_confirmed = true;
+        return;
+    }
+    if (p->phase == COMPACT) {
+        if (eq(type, CLAUDE_TYPE_RESULT)) {
+            const char *result = field(frame, CLAUDE_KEY_RESULT);
+            bool success = eq(subtype, CLAUDE_SUBTYPE_SUCCESS) &&
+                           !json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR));
+            if (success && p->compact_confirmed) {
+                p->phase = COMPACT_CONTEXT;
+                claude_control(p, CLAUDE_SUBTYPE_GET_CONTEXT_USAGE);
+            } else if (!success) compact_done(p, claude_result_error(frame));
+            else if (result && strncmp(result, "Error:", sizeof "Error:" - 1) == 0) compact_done(p, result);
+            else compact_done(p, "Claude did not confirm compaction.");
+        }
+        return;
+    }
     if (eq(type, CLAUDE_TYPE_CONTROL_RESPONSE) && p->cancel_requested) {
         Json *response = get(frame, CLAUDE_KEY_RESPONSE);
         char id[REQUEST_ID_TEXT_CAP];
@@ -820,9 +937,6 @@ static void claude_line(Agent_Protocol *p, Json *frame)
         p->streaming_text = false;
     } else if (eq(type, CLAUDE_TYPE_USER)) {
         claude_tools(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT), false);
-    } else if (eq(type, CLAUDE_TYPE_SYSTEM) && eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_COMPACT_BOUNDARY)) {
-        claude_clear_usage(p);
-        p->io.usage(p->io.context, 0, 0);
     } else if (eq(type, CLAUDE_TYPE_RESULT)) {
         const char *result = field(frame, CLAUDE_KEY_RESULT);
         const char *reason = field(frame, CLAUDE_KEY_TERMINAL_REASON);
@@ -830,10 +944,7 @@ static void claude_line(Agent_Protocol *p, Json *frame)
             done(p, true);
         } else if (json_object_get_boolean(get(frame, CLAUDE_KEY_IS_ERROR)) ||
             !eq(field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS)) {
-            Json *errors = get(frame, CLAUDE_KEY_ERRORS);
-            const char *first = json_object_is_type(errors, json_type_array)
-                              ? str(json_object_array_get_idx(errors, 0)) : str(errors);
-            fail(p, error_text(result, first, "Claude turn failed"));
+            fail(p, claude_result_error(frame));
         } else {
             uint64_t capacity = 0;
             if (p->claude_model) {
@@ -866,7 +977,10 @@ static void pi_line(Agent_Protocol *p, Json *frame)
             !eq(session_field(data, PI_KEY_SESSION_ID), p->resume_id) ||
             !present(session_field(data, PI_KEY_SESSION_FILE))) {
             fail(p, "Pi did not open the saved session");
-        } else if (pi_query(p, PI_COMMAND_SESSION_STATS)) ready(p);
+        } else {
+            p->phase = START_CONTEXT;
+            pi_query(p, PI_COMMAND_SESSION_STATS);
+        }
         return;
     }
     if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
@@ -875,11 +989,39 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         if (eq(field(frame, KEY_ID), id)) {
             Json *usage = json_object_get_boolean(get(frame, PI_KEY_SUCCESS)) ?
                           get(get(frame, PI_KEY_DATA), PI_KEY_CONTEXT_USAGE) : NULL;
-            context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
+            if (p->phase == COMPACT_CONTEXT) {
+                uint64_t used, capacity;
+                if (!read_count(usage, PI_KEY_TOKENS, &used)) used = p->compact_used;
+                if (read_count(usage, KEY_CONTEXT_WINDOW, &capacity) && capacity) {
+                    p->io.usage(p->io.context, used, capacity);
+                    compact_done(p, used == AGENT_CONTEXT_UNKNOWN ?
+                                 "Context compacted, but Pi did not report its size." : NULL);
+                } else {
+                    p->io.usage(p->io.context, 0, 0);
+                    compact_done(p, "Context compacted, but Pi did not report its size.");
+                }
+            } else {
+                context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
+                if (p->phase == START_CONTEXT) ready(p);
+            }
         }
         return;
     }
     const char *command = field(frame, KEY_COMMAND);
+    if (p->phase == COMPACT && eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_COMPACT)) {
+        char id[REQUEST_ID_TEXT_CAP];
+        format_request_id(p, id);
+        if (!eq(field(frame, KEY_ID), id)) return;
+        if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
+            compact_done(p, error_text(field(frame, KEY_ERROR), NULL, "Pi compaction failed."));
+        } else {
+            if (!read_count(get(frame, PI_KEY_DATA), PI_KEY_ESTIMATED_TOKENS_AFTER, &p->compact_used))
+                p->compact_used = AGENT_CONTEXT_UNKNOWN;
+            p->phase = COMPACT_CONTEXT;
+            pi_query(p, PI_COMMAND_SESSION_STATS);
+        }
+        return;
+    }
     if (eq(type, PI_TYPE_RESPONSE) && !json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
         if (eq(command, PI_COMMAND_STEER))
             control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected steering"));
@@ -956,6 +1098,18 @@ static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
     send_frame(p, reply);
 }
 
+static void acp_commands(Agent_Protocol *p, Json *commands)
+{
+    if (!json_object_is_type(commands, json_type_array)) return;
+    p->agy_compact_available = false;
+    for (size_t i = 0; i < json_object_array_length(commands); ++i) {
+        if (eq(field(json_object_array_get_idx(commands, i), KEY_NAME), ACP_COMMAND_COMPACT)) {
+            p->agy_compact_available = true;
+            break;
+        }
+    }
+}
+
 static void acp_line(Agent_Protocol *p, Json *frame)
 {
     if (!eq(field(frame, JSONRPC_KEY), JSONRPC_VERSION)) {
@@ -974,7 +1128,16 @@ static void acp_line(Agent_Protocol *p, Json *frame)
             Json *update = get(params, ACP_KEY_UPDATE);
             const char *kind = field(update, ACP_KEY_SESSION_UPDATE);
             if (eq(kind, ACP_UPDATE_USAGE)) {
+                if (p->phase == COMPACT) {
+                    uint64_t used, size;
+                    p->compact_confirmed = read_count(update, ACP_KEY_USED, &used) &&
+                                           read_count(update, ACP_KEY_SIZE, &size) &&
+                                           size == p->compact_capacity && used &&
+                                           p->compact_used != AGENT_CONTEXT_UNKNOWN && used < p->compact_used;
+                }
                 context_usage(p, update, ACP_KEY_USED, ACP_KEY_SIZE);
+            } else if (eq(kind, ACP_UPDATE_COMMANDS)) {
+                acp_commands(p, get(update, ACP_KEY_AVAILABLE_COMMANDS));
             } else if (p->phase == TURN && (eq(kind, ACP_TOOL_CALL) || eq(kind, ACP_TOOL_UPDATE))) {
                 const char *status = field(update, KEY_STATUS);
                 Agent_Tool_State state = eq(status, TOOL_STATUS_COMPLETED) ? AGENT_TOOL_COMPLETE :
@@ -998,6 +1161,13 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     }
     Json *result = get(frame, JSONRPC_KEY_RESULT);
     Json *error = get(frame, KEY_ERROR);
+    if (p->phase == COMPACT) {
+        if (error) compact_done(p, error_text(field(error, KEY_MESSAGE), NULL, "AGY compaction failed."));
+        else if (eq(field(result, ACP_KEY_STOP_REASON), ACP_STOP_END_TURN) && p->compact_confirmed)
+            compact_done(p, NULL);
+        else compact_done(p, "AGY did not confirm a reduction in context usage.");
+        return;
+    }
     if (error || !json_object_is_type(result, json_type_object)) {
         // Session setup errors can echo the original request, including its headers.
         const char *description = p->resume_id ? "AGY session/resume failed" : "AGY session/new failed";

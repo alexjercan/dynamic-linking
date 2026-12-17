@@ -8,7 +8,8 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 6u
+#define AGENT_MANAGER_STATE_VERSION 7u
+#define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
@@ -22,6 +23,9 @@
 #define AGENT_STATUS_STOPPED "Stopped"
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
+#define AGENT_STATUS_COMPACTING "Compacting"
+#define AGENT_STATUS_COMPACTED "Context compacted."
+#define AGENT_COMPACT_COMMAND "/compact"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
 #define AGENT_STATUS_REDIRECTING "Redirecting..."
 #define AGENT_STATUS_STARTING "Starting CLI"
@@ -78,6 +82,7 @@ enum Agent_Command {
     AGENT_DELETE,
     AGENT_ANSWER,
     AGENT_DISMISS_QUESTION,
+    AGENT_COMPACT,
 };
 
 enum Agent_Turn_State {
@@ -85,6 +90,7 @@ enum Agent_Turn_State {
     AGENT_ACTIVE,
     AGENT_CANCELLING,
     AGENT_REDIRECTING,
+    AGENT_COMPACTING,
 };
 
 #define AGENT_QUESTION_LIMIT 3
@@ -114,7 +120,7 @@ typedef struct {
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
-    const char *prompt; // Borrowed, NUL-terminated UTF-8.
+    const char *prompt; // Borrowed, NUL-terminated UTF-8; instructions for AGENT_COMPACT.
     char name[AGENT_NAME_CAP];
     uint32_t history_id;
     uint64_t history_at;

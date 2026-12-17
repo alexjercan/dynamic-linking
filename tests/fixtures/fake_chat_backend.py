@@ -118,6 +118,7 @@ def reply(prompt):
     global turn
     turn += 1
     session.write_text(str(turn))
+    session.with_suffix(".compacted").unlink(missing_ok=True)
     return f"{name} turn {turn}: {prompt}"
 
 
@@ -129,6 +130,11 @@ for line in sys.stdin:
         assert sys.argv[sys.argv.index("--model") + 1] == "test-opus"
         assert sys.argv[sys.argv.index("--effort") + 1] == "max"
         if request["type"] == "control_request":
+            if request["request"]["subtype"] == "get_context_usage":
+                used = 100 if session.with_suffix(".compacted").exists() else turn * 100 + 60
+                send(type="control_response", response={"request_id": request["request_id"], "subtype": "success",
+                                                         "response": {"totalTokens": used, "maxTokens": 200000}})
+                continue
             assert held and request["request"]["subtype"] == "interrupt"
             send(type="control_response", response={"request_id": request["request_id"], "subtype": "success"})
             send(type="result", subtype="error_during_execution", is_error=True, terminal_reason="aborted_streaming")
@@ -137,6 +143,15 @@ for line in sys.stdin:
         assert request["type"] == "user" and not held
         prompt = request["message"]["content"]
         record_input("prompt", prompt)
+        if prompt == "/compact" or prompt.startswith("/compact "):
+            if turn:
+                session.with_suffix(".compacted").touch()
+                send(type="system", subtype="compact_boundary")
+                result = "Compacted"
+            else:
+                result = "Error: No messages to compact"
+            send(type="result", subtype="success", result=result, is_error=False)
+            continue
         if prompt == "Hold with private text":
             held = prompt
             send(type="assistant", message={"content": [PARTIAL, {"type": "text", "text": credential}]})
@@ -191,9 +206,23 @@ for line in sys.stdin:
         if request["type"] == "get_session_stats":
             send(type="response", id=request["id"], command="get_session_stats", success=True,
                  data={"tokens": {"total": 9999}, "contextUsage": {
-                     "tokens": turn * 123 + (100 if thinking == "high" else 0) if turn else None,
+                     "tokens": turn * 123 + (100 if thinking == "high" else 0)
+                     if turn and not session.with_suffix(".compacted").exists() else None,
                      "contextWindow": capacity,
                  }})
+            continue
+        if request["type"] == "compact":
+            instructions = request.get("customInstructions")
+            record_input("compact", instructions)
+            if instructions == "Hold compaction":
+                Path("build/pi-compact-held").write_text("ready")
+                wait_for_file("build/pi-compact-release")
+            if turn:
+                session.with_suffix(".compacted").touch()
+                send(type="response", id=request["id"], command="compact", success=True,
+                     data={"tokensBefore": 800, "estimatedTokensAfter": 100})
+            else:
+                send(type="response", id=request["id"], command="compact", success=False, error="Nothing to compact")
             continue
         if request["type"] == "clear_queue":
             assert held
@@ -273,7 +302,16 @@ for line in sys.stdin:
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
                         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Replayed AGY text"},
                     }})
-                result = {"sessionId": session_id}
+                send(jsonrpc="2.0", id=request["id"], result={"sessionId": session_id})
+                if resume:
+                    send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                        "sessionUpdate": "usage_update", "used": turn * 314, "size": 1048576,
+                    }})
+                send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "compact", "description": "Compact the conversation"}],
+                }})
+                continue
             case "session/set_config_option":
                 assert params["sessionId"] == session_id and session
                 config = params["configId"]
@@ -290,6 +328,17 @@ for line in sys.stdin:
             case "session/prompt":
                 assert not held and params["sessionId"] == session_id and session
                 record_input("prompt", params["prompt"][0]["text"])
+                if params["prompt"][0]["text"] == "/compact":
+                    if Path("build/agy-compact-unconfirmed").exists():
+                        send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                            "sessionUpdate": "available_commands_update", "availableCommands": [],
+                        }})
+                    elif turn:
+                        send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                            "sessionUpdate": "usage_update", "used": 100, "size": 1048576,
+                        }})
+                    send(jsonrpc="2.0", id=request["id"], result={"stopReason": "end_turn"})
+                    continue
                 if params["prompt"][0]["text"] in HOLD_PROMPTS:
                     held = (request["id"], params["prompt"][0]["text"])
                     send(jsonrpc="2.0", method="session/update", params={

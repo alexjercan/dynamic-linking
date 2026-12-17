@@ -368,7 +368,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         follow_transcript();
         clear_editor_text(&draft);
     }
-    if (reply->id != view.id || (reply->ok && (request->command == AGENT_PROMPT ||
+    if (reply->id != view.id || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
@@ -377,9 +377,9 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         draft_edit.focused = true;
         draft_edit.blink_start = now;
     }
-    if (reply->ok && request->command == AGENT_PROMPT) {
+    if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
         clear_editor_text(&draft);
-        follow_transcript();
+        if (request->command == AGENT_PROMPT) follow_transcript();
     }
     if (is_action(request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
@@ -432,7 +432,7 @@ static void refresh_registry(Agent_Request request, double now) {
             snprintf(action_status, sizeof action_status, "%s", reply.status);
             notice = action_status;
         }
-        if (reply.ok && request.command == AGENT_PROMPT) clear_editor_text(&draft);
+        if (reply.ok && (request.command == AGENT_PROMPT || request.command == AGENT_COMPACT)) clear_editor_text(&draft);
         if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
@@ -1540,7 +1540,8 @@ typedef struct { const char *label; Color color; } Activity;
 static Activity agent_activity(const Agent_Summary *agent) {
     if (agent->waiting) return (Activity){AGENT_STATUS_QUESTION, RED};
     if (!agent->running) return (Activity){AGENT_STATUS_STOPPED, clanker_gruber.muted};
-    if (agent->busy) return (Activity){"Working", working_color};
+    if (agent->busy == AGENT_COMPACTING) return (Activity){AGENT_STATUS_COMPACTING, working_color};
+    if (agent->busy) return (Activity){AGENT_STATUS_WORKING, working_color};
     return (Activity){"Idle", clanker_gruber.accent};
 }
 
@@ -1852,15 +1853,21 @@ static void draw_context(int cy, const Agent_Summary *agent) {
     Color color = clanker_gruber.muted;
     float fill = 0;
     if (agent->context_capacity) {
-        long double p = 100.0L * agent->context_used / agent->context_capacity;
-        // Round the label and use the same percentage for the fill and its color.
-        if (p < 100) p = (int)(p + 0.5L);
-        fill = p > 100 ? 1.0f : (float)(p / 100);
-        color = p >= 90 ? error_color : p >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
-        char used[24], capacity[24];
-        format_tokens(used, sizeof used, agent->context_used);
+        char capacity[24];
         format_tokens(capacity, sizeof capacity, agent->context_capacity);
-        snprintf(context, sizeof context, "%s / %s (%.0Lf%%)", used, capacity, p);
+        if (agent->context_used == AGENT_CONTEXT_UNKNOWN) {
+            snprintf(context, sizeof context, "n/a / %s", capacity);
+        } else {
+            long double p = 100.0L * agent->context_used / agent->context_capacity;
+            // Round the label and use the same percentage for the fill and its color.
+            if (p < 100) p = (int)(p + 0.5L);
+            fill = p > 100 ? 1.0f : (float)(p / 100);
+            color = p >= 90 ? error_color : p >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
+            char used[24];
+            format_tokens(used, sizeof used, agent->context_used);
+            const char *estimate = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ? "~" : "";
+            snprintf(context, sizeof context, "%s%s / %s (%.0Lf%%)", estimate, used, capacity, p);
+        }
     }
     int left = chat_margin, right = left + chat_width;
     int track_x = left + text_width("Context", CONTEXT_SIZE) + 10;
@@ -1916,18 +1923,32 @@ static const char *dictation_status(void) {
 static const char *chat_status(void) {
     const char *status = dictation_status();
     if (view.question.id) return status ? status : notice; // Do not repeat the activity label.
+    if (!status && selected_agent()->busy == AGENT_COMPACTING) return notice ? notice : registry_notice;
     if (!status) status = status_message();
     if (status || !selected_agent()->busy) return status;
     int dots = (int)(GetTime() / ACTIVITY_DOT_SECONDS) % 3 + 1;
     return TextFormat("Thinking%.*s", dots, "...");
 }
 
+static const char *compaction_instructions(void) {
+    Aids_String_Slice text = builder_slice(&draft);
+    aids_string_slice_trim_left(&text);
+    const Aids_String_Slice command = aids_string_slice_from_cstr(AGENT_COMPACT_COMMAND);
+    if (!aids_string_slice_starts_with(&text, command)) return NULL;
+    const char *args = (const char *)text.str + command.len;
+    size_t whitespace = strspn(args, " \t\r\n");
+    if (!args[whitespace]) return args + whitespace;
+    return whitespace ? args + strspn(args, " \t") : NULL;
+}
+
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
     if (can_cancel && (cancel_clicked || IsKeyPressed(KEY_ESCAPE))) {
         queue_action(AGENT_CANCEL, view.id);
-    } else if (can_send && (send_clicked || (focused && !shift_down() && IsKeyPressed(KEY_ENTER))) &&
-               queue_action(AGENT_PROMPT, view.id)) {
-        queued.prompt = builder_text(&draft);
+    } else if (can_send && (send_clicked || (focused && !shift_down() && IsKeyPressed(KEY_ENTER)))) {
+        const char *instructions = compaction_instructions();
+        if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
+            queued.prompt = instructions ? instructions : builder_text(&draft);
+        }
     }
 }
 

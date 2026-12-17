@@ -14,7 +14,7 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION = range(1, 10)
+LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT = range(1, 11)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -198,6 +198,11 @@ def test_chat(work, display, state_home):
                 assert agent.name == name and all(getattr(agent, key) == value for key, value in config.items())
                 assert context_of(created, id) == (0, 0)
                 until(lambda: request(path, GET, id).status == b"Ready", f"ready agent {id}")
+                if id == 1:
+                    assert request(path, COMPACT, id).ok
+                    until(lambda: b"No messages to compact" in request(path, GET, id).status,
+                          "Claude local command failure without a compaction boundary")
+                    assert not request(path, GET, id).transcript
                 prompt(path, id, b"First message", config["provider"] + b" turn 1: First message")
             for id, title, preview, output in (
                 (1, b"Read [Done]", b"notes.txt", b"Claude tool output"),
@@ -218,6 +223,7 @@ def test_chat(work, display, state_home):
             assert b"First message" in request(path, GET, 4).transcript
 
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
+            assert not request(path, COMPACT, 1).ok
             wait_for(app, path / "chat-held", "ready")
             until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
             live_before = request(path, GET, 1)
@@ -329,6 +335,24 @@ def test_chat(work, display, state_home):
                 assert transcript.count(b"\x1eYou: " + direction) == 1
                 assert transcript.count(b"[Turn cancelled]") == (1 if provider == b"pi" else 2)
                 prompt(path, id, b"Next prompt", b": Next prompt")
+
+            for id, instructions in ((1, b"Keep decisions"), (4, b"Keep pending work"), (3, b"")):
+                before = request(path, GET, id)
+                result = request(path, COMPACT, id, prompt=instructions)
+                assert result.ok and result.status == b"Compacting" and result.agent(id).busy, (id, result.status)
+                assert result.transcript == before.transcript
+                until(lambda: request(path, GET, id).status == b"Context compacted.", "confirmed compaction")
+                assert request(path, GET, id).transcript == before.transcript
+            assert context_of(request(path, GET, 1), 1) == (100, 200000)
+            assert context_of(request(path, GET, 4), 4) == (100, 100000)
+            assert context_of(request(path, GET, 3), 3) == (100, 1048576)
+            assert not request(path, COMPACT, 3, prompt=b"Focus on tests").ok
+            (path / "agy-compact-unconfirmed").touch()
+            assert request(path, COMPACT, 3).ok
+            until(lambda: b"did not confirm" in request(path, GET, 3).status, "unconfirmed AGY compaction")
+            assert request(path, GET, 3).agent(3).running
+            unavailable = request(path, COMPACT, 3)
+            assert not unavailable.ok and b"did not advertise" in unavailable.status
 
             assert request(path, PROMPT, 2, prompt=b"Delay cancellation").ok
             redirected = request(path, PROMPT, 2, prompt=b"Discard this redirect")

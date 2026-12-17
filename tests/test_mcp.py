@@ -10,7 +10,7 @@ import subprocess
 from urllib.parse import urlsplit
 
 from test_chat import (
-    ANSWER, CHAT_FIXTURE, CREATE, DELETE, DISMISS_QUESTION, GET, LIST, PROMPT, STATE_VERSION,
+    ANSWER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, DISMISS_QUESTION, GET, LIST, PROMPT, STATE_VERSION,
     QuestionAnswer, chat_window,
     completed, launches, publish, register_chat, request, until,
 )
@@ -396,6 +396,19 @@ def test_mcp(work, display, state_home):
             check_queue(path, pi, pi_id, claude, claude_id, first)
             check_questions(app, log, path, pi, pi_id, claude, claude_id)
 
+            before_compact = request(path, GET, pi_id).transcript
+            assert request(path, COMPACT, pi_id, prompt=b"Hold compaction").status == b"Compacting"
+            wait_for(app, path / "pi-compact-held", "ready")
+            queued = queue(claude, pi_id, "After compaction")
+            message = peer_prompt(queued, claude_id, "Claude", "After compaction").encode()
+            assert request(path, GET, pi_id).transcript == before_compact
+            assert not request(path, PROMPT, pi_id, prompt=b"Do not start this prompt").ok
+            assert not request(path, COMPACT, pi_id).ok
+            (path / "pi-compact-release").touch()
+            until(lambda: completed(path, pi_id, message), "queued peer message after compaction")
+            transcript = request(path, GET, pi_id).transcript
+            assert transcript.startswith(before_compact) and b"/compact" not in transcript
+
             assert request(path, PROMPT, agy_id, prompt=b"Wait for cancellation").agent(agy_id).busy
             queue(pi, agy_id, "Discard on deletion")
             assert not request(path, DELETE, agy_id).ok
@@ -460,6 +473,7 @@ def test_mcp(work, display, state_home):
         finally:
             (path / "chat-release").touch()
             (path / "mcp-release").touch()
+            (path / "pi-compact-release").touch()
             if app.poll() is None:
                 app.terminate()
             app.wait(timeout=5)

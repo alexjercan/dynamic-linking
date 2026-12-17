@@ -73,6 +73,18 @@ static void test_composer_actions(void) {
     shift = false;
     composer_action(true, true, true, false, false);
     assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, builder_text(&draft)) == 0);
+    queued.command = 0;
+    set_editor_text(&draft, "  /compact  Keep decisions");
+    composer_action(true, false, true, false, false);
+    assert(queued.command == AGENT_COMPACT && !strcmp(queued.prompt, "Keep decisions"));
+    queued.command = 0;
+    set_editor_text(&draft, "/compact");
+    composer_action(true, false, true, false, false);
+    assert(queued.command == AGENT_COMPACT && !*queued.prompt);
+    queued.command = 0;
+    set_editor_text(&draft, "/compactness");
+    composer_action(true, false, true, false, false);
+    assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, "/compactness"));
 }
 
 static void test_question_keys(void) {

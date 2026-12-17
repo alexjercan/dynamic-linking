@@ -79,8 +79,24 @@ are unchanged.
   Use the wheel over the sidebar to scroll its list.
 - The line above the prompt shows the agent, status, model, thinking, provider,
   and harness. The line below shows context use in tokens and as a percentage.
-  It shows `n/a` when the harness does not report context use and capacity.
+  It shows `n/a` for unavailable values. A `~` marks Pi's estimated count.
 - Resize the window to change the visible transcript area.
+
+### Compact a conversation
+
+Type `/compact` in a running, idle agent's prompt field. Clanker runs the
+harness's compaction command without adding a chat message. While the status
+is **Compacting**, incoming agent messages wait. The visible transcript stays
+intact. Pi and Claude Code also accept one line of optional instructions, for
+example `/compact Keep decisions and open tasks`. Pi reports an estimate after
+compaction. If you reopen that session before another reply and Pi no longer
+has a count, Clanker shows the window capacity with `n/a` for the count.
+Claude Code refreshes the meter with a context query after compaction.
+
+AGY must advertise `compact` for the live ACP session. AGY does not report a
+compaction completion event, so Clanker checks for a decrease in reported
+context usage. If that cannot be confirmed, Clanker reports it. Clanker does
+not run offline compaction or send an ordinary model prompt as a substitute.
 
 The chat uses the [Gruber Darker](https://github.com/blazkowolf/gruber-darker.nvim)
 color palette. The chat and loader use Iosevka Term Regular from v34.9.0, subset

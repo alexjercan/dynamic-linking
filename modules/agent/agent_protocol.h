@@ -40,6 +40,7 @@ typedef struct {
     void (*ready)(void *);
     bool (*session)(void *, const char *id);
     void (*done)(void *, bool cancelled);
+    void (*compacted)(void *, const char *error); // NULL on confirmed compaction.
     void (*control_error)(void *, bool cancel_rejected, const char *message);
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
@@ -59,12 +60,15 @@ typedef struct Agent_Protocol {
     struct json_object *pi_error;
     struct json_object *claude_model;
     uint64_t claude_used;
+    uint64_t compact_used, compact_capacity;
     int64_t request_id;
     unsigned backend;
     unsigned phase;
     bool streaming_text;
     bool denied_permission;
     bool cancel_requested;
+    bool compact_confirmed;
+    bool agy_compact_available;
 } Agent_Protocol;
 
 /* Model and thinking are required. No defaults are applied.
@@ -78,6 +82,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io);
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
+/* Returns an error if the request could not start. Completion is asynchronous. */
+const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity);
 bool agent_protocol_cancel(Agent_Protocol *p);
 bool agent_protocol_can_steer(const Agent_Protocol *p);
 bool agent_protocol_steer(Agent_Protocol *p, const char *message);
