@@ -123,7 +123,8 @@ def test_workspace(work, display, state_home):
     old_history = {}
     with start(work, display, "initial", state_home):
         for id, (provider, config) in enumerate(CONFIGS.items(), 1):
-            created = request(build, CREATE, name=provider.upper().encode(), **config)
+            created = request(build, CREATE, name=provider.upper().encode(),
+                              compact_threshold=250_000 if provider == "pi" else 0, **config)
             assert created.ok and created.selected == id
             until(lambda: request(build, GET, id).status == b"Ready", f"ready {provider}")
             prompt(build, id, FIRST, f"{provider} turn 1:".encode())
@@ -168,6 +169,17 @@ def test_workspace(work, display, state_home):
     for pid in (line.split()[1] for line in launches(build)):
         assert not Path(f"/proc/{pid}").exists()
 
+    # An existing workspace can contain tool rows saved as Input/Output text.
+    legacy_state = json.loads(saved)
+    legacy_agent = legacy_state["agents"][0]
+    legacy_agent["toolSerial"] += 1
+    legacy_agent["transcript"] += (
+        f'\x1eTool: {legacy_agent["toolSerial"]} edit [Done]\nnotes.txt\nInput:\n{{"path":"notes.txt"}}\nOutput:\n'
+        + json.dumps({"details": {"diff": "-1 old\n+1 new"}}, indent=2)
+    )
+    saved = json.dumps(legacy_state).encode()
+    state_path.write_bytes(saved)
+
     initial_launches = launches(build)
     with start(work, display, "resumed", state_home):
         reopened = request(build, GET)
@@ -188,10 +200,15 @@ def test_workspace(work, display, state_home):
             view = request(build, GET, id)
             agent = view.agent(id)
             assert agent.running and not agent.busy and not view.live_size
+            assert agent.compact_threshold == (250_000 if provider == "pi" else 0)
             assert agent.name == provider.upper().encode()
             assert all(getattr(agent, key) == value for key, value in CONFIGS[provider].items())
             assert view.transcript.startswith(old_history[id])
             assert b"Partial answer" in view.transcript and b"[Turn interrupted]" in view.transcript
+            if id == 1:
+                assert b'edit [Done]\nnotes.txt\n@tool\n' in view.transcript
+                assert b'"diff":"-1 old\\n+1 new"' in view.transcript
+                assert b'\nInput:\n' not in view.transcript
             index = len(initial_launches) + offset
             assert len(launches(build)) == index + 1
             assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}

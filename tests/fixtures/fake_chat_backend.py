@@ -160,12 +160,16 @@ for line in sys.stdin:
             held = prompt
             send(type="assistant", message={"content": [PARTIAL]})
             continue
-        send(type="assistant", message={"content": [
-            {"type": "tool_use", "id": "claude-read", "name": "Read", "input": {"path": "notes.txt"}},
-        ]})
+        content = [{"type": "tool_use", "id": "claude-read", "name": "Read", "input": {"path": "notes.txt"}}]
+        if prompt in ("First message", "Hold while UI reloads"):
+            send(type="stream_event", event={"type": "message_start"})
+            send(type="stream_event", event={"type": "content_block_delta",
+                                              "delta": {"type": "text_delta", "text": "Before the tool."}})
+            content.insert(0, {"type": "text", "text": "Before the tool."})
+        send(type="assistant", message={"content": content})
         tool_result = {"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "claude-read", "content": "Claude tool output"},
-        ]}}
+        ]}, "tool_use_result": {"type": "text", "file": {"startLine": 12, "numLines": 1, "content": "line from file"}}}
         if prompt == "Hold while UI reloads":
             # Leave half a protocol line in the manager when the loader swaps generations.
             line = json.dumps(tool_result)
@@ -177,6 +181,8 @@ for line in sys.stdin:
         else:
             send(**tool_result)
         result = reply(prompt)
+        if prompt in ("First message", "Hold while UI reloads"):
+            send(type="stream_event", event={"type": "message_start"})
         send(type="assistant", message={
             "model": "claude-test-opus", "content": [{"type": "text", "text": result}],
             "usage": {"input_tokens": turn * 100, "output_tokens": 30,
@@ -219,8 +225,9 @@ for line in sys.stdin:
                 wait_for_file("build/pi-compact-release")
             if turn:
                 session.with_suffix(".compacted").touch()
+                estimate = 999 if (BUILD / "pi-compact-high-estimate").exists() else 100
                 send(type="response", id=request["id"], command="compact", success=True,
-                     data={"tokensBefore": 800, "estimatedTokensAfter": 100})
+                     data={"tokensBefore": 800, "estimatedTokensAfter": estimate})
             else:
                 send(type="response", id=request["id"], command="compact", success=False, error="Nothing to compact")
             continue
@@ -239,17 +246,15 @@ for line in sys.stdin:
             assert held
             message = request["message"]
             record_input("steer", message)
-            send(type="response", command="steer", success=True, data={"disposition": "queued"})
-            if held == MCP_HOLD:
-                wait_for_file(MCP_RELEASE)
-                send(type="message_end", message={"role": "assistant", "content": [
-                    {"type": "text", "text": reply(message)},
-                ]})
-                send(type="agent_settled", aborted=False)
-                held = None
-            elif message == "Queue without finishing":
+            send(type="response", id=request["id"], command="steer", success=True, data={"disposition": "queued"})
+            if message == "Queue without finishing":
                 queued.append(message)
             else:
+                if held == MCP_HOLD:
+                    wait_for_file(MCP_RELEASE)
+                elif (BUILD / "pi-hold-steering").exists():
+                    wait_for_file(BUILD / "pi-deliver-steering")
+                send(type="message_start", message={"role": "user", "content": message})
                 send(type="message_end", message={"role": "assistant", "content": [
                     {"type": "text", "text": reply(message)},
                 ]})
@@ -260,6 +265,7 @@ for line in sys.stdin:
         record_input("prompt", request["message"])
         if request["message"] == MCP_EXIT:
             sys.exit(0)
+        send(type="message_start", message={"role": "user", "content": request["message"]})
         if request["message"] in (*HOLD_PROMPTS, MCP_HOLD):
             held = request["message"]
             send(type="response", command="prompt", success=True)
@@ -267,10 +273,18 @@ for line in sys.stdin:
             continue
         result = reply(request["message"])
         send(type="response", command="prompt", success=True)
+        if request["message"] == "First message":
+            send(type="message_start", message={"role": "assistant"})
+            send(type="message_update", assistantMessageEvent={"type": "text_delta", "contentIndex": 0,
+                                                                "delta": "Before the tool."})
+            send(type="message_end", message={"role": "assistant", "content": [
+                {"type": "text", "text": "Before the tool."},
+            ]})
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
              args={"command": "head notes.txt\nprintf 'done\\n'"})
         send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",
-             result={"content": [{"type": "text", "text": "Pi tool output"}]}, isError=False)
+             result={"content": [{"type": "text", "text": "Pi tool output"}],
+                     "structuredContent": {"exit_code": 0, "wall_time_seconds": 1.2}}, durationMs=1200, isError=False)
         send(type="message_end", message={
             "role": "assistant", "content": [{"type": "text", "text": result}],
         })
@@ -351,11 +365,16 @@ for line in sys.stdin:
                 assert response["id"] == "permission"
                 assert response["result"]["outcome"]["outcome"] == "cancelled"
                 text = reply(params["prompt"][0]["text"])
+                if params["prompt"][0]["text"] == "First message":
+                    send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Before the tool."},
+                    }})
                 for update in (
                     {"sessionUpdate": "tool_call", "toolCallId": "agy-read", "title": "Read files",
                      "status": "in_progress", "rawInput": {"path": "notes.txt"}},
                     {"sessionUpdate": "tool_call_update", "toolCallId": "agy-read",
-                     "status": "failed", "rawOutput": "AGY tool output"},
+                     "status": "failed", "rawOutput": "AGY tool output",
+                     "content": [{"type": "content", "content": {"type": "text", "text": "ACP result body"}}]},
                 ):
                     send(jsonrpc="2.0", method="session/update", params={
                         "sessionId": session_id, "update": update,

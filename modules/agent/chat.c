@@ -3,6 +3,9 @@
 #include "../../src/module.h"
 #include "../../src/ui.h"
 #include "agent_manager.h"
+#include "agent_protocol.h"
+#include "chat_markdown.h"
+#include "chat_tool.h"
 #include "connections.h"
 #include "voice_capture.h"
 
@@ -22,7 +25,13 @@
 #define STATUS_GAP 6
 #define BUBBLE_PADDING 10
 #define BUBBLE_GAP 8
-#define COPY_NOTICE_SECONDS 1.5
+#define TOOL_ROW_HEIGHT 30
+#define TOOL_ICON_SLOT 24
+#define TOOL_ROW_PAD 8
+#define TOOL_DETAILS_PAD 6
+#define TOOL_DIFF_NUMBER_CELLS 6
+#define TOOL_DIFF_SIGN_CELLS 2
+#define TOOL_SPINNER_PERIOD 1.1
 #define TRANSCRIPT_SCROLL_STEP 48
 #define TRANSCRIPT_SCROLLBAR_WIDTH 4
 #define TRANSCRIPT_THUMB_MIN 24
@@ -59,12 +68,15 @@ enum {
 #define DIALOG_PADDING 18
 #define DIALOG_LABEL_SIZE SMALL_TEXT_SIZE
 #define DIALOG_ROW_HEIGHT 42
+#define COMPACT_THRESHOLD_TEXT_CAP 16
+#define TOKENS_PER_K 1000u
+#define TOKENS_PER_M 1000000u
 #define SETTINGS_WIDTH 640
 #define SETTINGS_BUTTON_HEIGHT 39
 #define SETTINGS_GAP 8
 #define SETTINGS_CARD_PADDING 14
 #define SETTINGS_QUOTA_HEIGHT 48
-#define ACTIVITY_DOT_SECONDS 0.35
+#define QUEUED_LABEL_HEIGHT (SMALL_TEXT_SIZE + 6)
 #define BASE_LINE_HEIGHT 29
 #define BASE_WINDOW_WIDTH 960.0f
 #define MIN_UI_SCALE 0.8f
@@ -90,9 +102,17 @@ typedef struct {
 static Question_Draft question_answers[AGENT_QUESTION_LIMIT];
 static Aids_String_Builder transcript = {.items.item_size = 1};
 static Aids_String_Builder history_delta = {.items.item_size = 1};
-static bool transcript_layout_dirty = true;
-typedef struct { size_t byte; int y; } Transcript_Row;
+// SIZE_MAX means the layout matches the transcript.
+static size_t transcript_dirty_at;
+typedef struct {
+    size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
+    int y, height, markdown_rows;
+    bool tool;
+    Tool_Display tool_display;
+} Transcript_Row;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
+static Aids_Array transcript_glyphs = {.item_size = sizeof(Markdown_Glyph)};
+static Aids_String_Builder transcript_tool_text = {.items.item_size = 1};
 static int transcript_layout_width, transcript_height;
 static const char *registry_notice;
 static const char *notice;
@@ -166,9 +186,10 @@ static struct {
     size_t harness, model, thinking, menu_cursor;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU } menu;
     char name[AGENT_NAME_CAP];
+    char compact_threshold[COMPACT_THRESHOLD_TEXT_CAP];
     char existing_model[AGENT_MODEL_CAP];
     size_t existing_harness;
-    Editor name_edit;
+    Editor name_edit, threshold_edit;
 } agent_editor;
 static Connections connections;
 static bool settings_open;
@@ -205,9 +226,9 @@ static void follow_transcript(void) {
 
 static bool all_tools_open;
 static uint64_t tool_override;
-static const Color tool_fill = {0x1d, 0x2d, 0x23, 255};
 static const Color tool_accent = {0x9b, 0xd1, 0x9f, 255};
-static const Color failed_tool_fill = {0x38, 0x22, 0x24, 255};
+static const Color tool_rule = {0x38, 0x38, 0x38, 255};
+static const Color tool_hover = {0x2b, 0x2b, 0x2b, 255};
 static const Color error_color = {0xf4, 0x38, 0x41, 255};
 static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
@@ -219,7 +240,6 @@ static int chat_width, chat_margin, text_size, line_height, cell_width;
 static int sidebar_width;
 static float animation_step;
 static bool over_field, over_message, over_control;
-static double copy_notice_until;
 
 static bool load_chat_fonts(void) {
     if (tried_font) return font_ready;
@@ -326,6 +346,8 @@ __attribute__((destructor)) static void unload(void) {
     free_composer_layouts();
     for (size_t i = 0; i < COUNT_OF(question_answers); ++i) aids_string_builder_free(&question_answers[i].text);
     aids_array_free(&transcript_rows);
+    aids_array_free(&transcript_glyphs);
+    aids_string_builder_free(&transcript_tool_text);
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
         Font font = chat_fonts[chat_font_sizes[i]];
         if (font.texture.id) UnloadFont(font);
@@ -407,7 +429,8 @@ static bool update_transcript(const Agent_Reply *reply) {
     if (count) memcpy(transcript.items.items + at, history_delta.items.items, count);
     transcript.items.items[size - 1] = '\0';
     transcript.items.count = size;
-    transcript_layout_dirty = true;
+    size_t dirty_at = reply->id == view.id ? at : 0;
+    if (dirty_at < transcript_dirty_at) transcript_dirty_at = dirty_at;
     return true;
 }
 
@@ -920,9 +943,10 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
 }
 
 typedef struct {
-    Aids_String_Slice text, heading, preview;
+    Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
-    bool user, tool_failed;
+    Agent_Tool_State tool_state;
+    bool user, queued;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -930,8 +954,10 @@ static Chat_Message next_message(const char **cursor) {
     Chat_Message result = {0};
     bool is_tool = strncmp(start, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1) == 0;
     result.user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
+    result.queued = strncmp(start, AGENT_TRANSCRIPT_QUEUED, sizeof AGENT_TRANSCRIPT_QUEUED - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
+    else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
     else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
         start += sizeof AGENT_TRANSCRIPT_PEER - 1;
     } else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
@@ -949,12 +975,20 @@ static Chat_Message next_message(const char **cursor) {
         const char *preview = nl + 1;
         const char *details = memchr(preview, '\n', (size_t)(end - preview));
         if (!details) return result;
-        size_t heading_len = (size_t)(nl - heading);
-        size_t failed_len = sizeof AGENT_TOOL_FAILED_LABEL - 1;
+        static const char *const labels[] = {
+            [AGENT_TOOL_RUNNING] = AGENT_TOOL_RUNNING_LABEL, [AGENT_TOOL_COMPLETE] = AGENT_TOOL_DONE_LABEL,
+            [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = AGENT_TOOL_UNFINISHED_LABEL,
+        };
         result.tool_serial = serial;
-        result.tool_failed = heading_len >= failed_len &&
-                             memcmp(nl - failed_len, AGENT_TOOL_FAILED_LABEL, failed_len) == 0;
-        result.heading = aids_string_slice_from_parts((const unsigned char *)heading, heading_len);
+        result.tool_state = AGENT_TOOL_UNFINISHED;
+        result.tool_name = aids_string_slice_from_parts((const unsigned char *)heading, (size_t)(nl - heading));
+        for (size_t i = 0; i < COUNT_OF(labels); ++i) {
+            size_t len = strlen(labels[i]);
+            if (result.tool_name.len < len || memcmp(nl - len, labels[i], len) != 0) continue;
+            result.tool_name.len -= len;
+            result.tool_state = (Agent_Tool_State)i;
+            break;
+        }
         result.preview = aids_string_slice_from_parts((const unsigned char *)preview, (size_t)(details - preview));
         start = details + 1;
     }
@@ -982,88 +1016,330 @@ static bool handle_message_hover(Aids_String_Slice text, Rectangle box, int top,
         if (aids_string_slice_to_cstr(&text, &copy) == AIDS_OK) {
             SetClipboardText(copy);
             free(copy);
-            copy_notice_until = GetTime() + COPY_NOTICE_SECONDS;
         } else notice = "Could not copy message.";
     }
     return true;
 }
 
-static int layout_bubble(Chat_Message message, int y, int top, int bottom, bool draw) {
-    if (!message.text.len) return 0;
-    const char *text = (const char *)message.text.str;
-    int padding = ui(BUBBLE_PADDING);
-    int columns = clamp((chat_width - 2 * padding) / cell_width, 1, INT_MAX);
+static int bubble_columns(void) {
+    return clamp((chat_width - 2 * ui(BUBBLE_PADDING)) / cell_width, 1, INT_MAX);
+}
+
+static void draw_bubble_box(Chat_Message message, int y, int height, int top, int bottom) {
+    Rectangle box = {chat_margin, y, chat_width, height};
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
+    bool hover = !chat_modal_open() && !under_toggle &&
+                 handle_message_hover(message.text, box, top, bottom);
+    over_message |= hover;
+    Color fill = message.queued ? clanker_gruber.panel : message.user ? clanker_gruber.user : clanker_gruber.surface;
+    DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
+    if (message.queued) DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    else if (message.user) DrawRectangle(chat_margin, y, ui(3), height, clanker_gruber.user_accent);
+}
+
+static void diff_gutter_number(size_t line, int x, int y, int cell) {
+    if (!line) return;
+    char number[TOOL_DIFF_NUMBER_CELLS + 1];
+    const char *label = number;
+    if (snprintf(number, sizeof number, "%zu", line) >= (int)sizeof number) label = "...";
+    DrawTextEx(chat_fonts[SMALL_TEXT_SIZE], label,
+               (Vector2){x + (TOOL_DIFF_NUMBER_CELLS - 1 - (int)strlen(label)) * cell, y},
+               SMALL_TEXT_SIZE, 0, clanker_gruber.disabled);
+}
+
+static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top, int bottom, bool draw) {
+    if (!body.len) return 0;
+    const char *text = (const char *)body.str;
+    int left = chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT;
+    int padding = TOOL_DETAILS_PAD;
+    int width = chat_margin + chat_width - TOOL_ROW_PAD - left;
+    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
+    int gutter = diff ? (2 * TOOL_DIFF_NUMBER_CELLS + TOOL_DIFF_SIGN_CELLS) * cell : 0;
+    if (width - 2 * padding - gutter < 8 * cell) gutter = 0;
+    int columns = clamp((width - 2 * padding - gutter) / cell, 1, INT_MAX);
+    int detail_line = SMALL_TEXT_SIZE + 4;
     int rows = 0;
-    for (size_t pos = 0; pos < message.text.len; ++rows) {
-        pos = bubble_row(text, pos, message.text.len, columns);
-        if (pos < message.text.len && text[pos] == '\n') ++pos;
+    for (size_t pos = 0; pos < body.len; ++rows) {
+        pos = bubble_row(text, pos, body.len, columns);
+        if (pos < body.len && text[pos] == '\n') ++pos;
     }
-    int height = rows * line_height + 2 * padding;
-    if (draw && y + height > top && y < bottom) {
-        int x = chat_margin;
-        Rectangle box = {x, y, chat_width, height};
+    int height = rows * detail_line + 2 * padding;
+    if (draw && width > 0 && y + height > top && y < bottom) {
+        Rectangle box = {left, y, width, height};
         bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
-        bool hover = !chat_modal_open() && !under_toggle &&
-                     handle_message_hover(message.text, box, top, bottom);
+        bool hover = !chat_modal_open() && !under_toggle && handle_message_hover(body, box, top, bottom);
         over_message |= hover;
-        Color fill = message.tool_serial ? (message.tool_failed ? failed_tool_fill : tool_fill) :
-                     message.user ? clanker_gruber.user : clanker_gruber.surface;
-        DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
-        if (message.user) DrawRectangle(x, y, ui(3), height, clanker_gruber.user_accent);
+        DrawRectangleRec(box, hover ? tool_hover : clanker_gruber.bg);
+        DrawRectangle(left, y, 2, height, tool_rule);
         y += padding;
-        for (size_t pos = 0; pos < message.text.len && y < bottom; y += line_height) {
-            size_t end = bubble_row(text, pos, message.text.len, columns);
-            if (y + line_height > top) {
-                int px = x + padding;
-                for (; pos < end; px += cell_width) {
+        Tool_Diff_Line style = DIFF_CONTEXT;
+        size_t old_line = 0, new_line = 0;
+        bool hunk = false;
+        for (size_t pos = 0; pos < body.len && y < bottom; y += detail_line) {
+            size_t end = bubble_row(text, pos, body.len, columns);
+            size_t old_number = 0, new_number = 0;
+            if (diff && (!pos || text[pos - 1] == '\n')) {
+                const char *newline = memchr(text + pos, '\n', body.len - pos);
+                size_t len = newline ? (size_t)(newline - text - pos) : body.len - pos;
+                style = chat_tool_diff_line(aids_string_slice_from_parts(body.str + pos, len));
+                if (style == DIFF_HEADER) {
+                    char header[128];
+                    size_t n = len < sizeof header ? len : sizeof header - 1;
+                    memcpy(header, text + pos, n);
+                    header[n] = '\0';
+                    hunk = sscanf(header, "@@ -%zu%*[,0123456789] +%zu", &old_line, &new_line) == 2 ||
+                           sscanf(header, "@@ -%zu +%zu", &old_line, &new_line) == 2;
+                } else if (hunk && len) {
+                    if (text[pos] == ' ' || style == DIFF_REMOVED) old_number = old_line++;
+                    if (text[pos] == ' ' || style == DIFF_ADDED) new_number = new_line++;
+                }
+            }
+            if (y + detail_line > top) {
+                Color ink = clanker_gruber.muted;
+                if (style == DIFF_ADDED || style == DIFF_REMOVED) {
+                    static const Color added = {0x1c, 0x30, 0x23, 255}, removed = {0x38, 0x23, 0x23, 255};
+                    DrawRectangle(left + 2, y, width - 2, detail_line, style == DIFF_ADDED ? added : removed);
+                    ink = style == DIFF_ADDED ? tool_accent : error_color;
+                } else if (style == DIFF_HEADER) {
+                    DrawRectangle(left + 2, y, width - 2, detail_line, clanker_gruber.surface);
+                    ink = clanker_gruber.disabled;
+                }
+                int px = left + padding;
+                if (gutter && style != DIFF_HEADER) {
+                    int slot = TOOL_DIFF_NUMBER_CELLS * cell;
+                    diff_gutter_number(old_number, px, y, cell);
+                    diff_gutter_number(new_number, px + slot, y, cell);
+                    DrawRectangle(px + slot - cell / 2, y, 1, detail_line, tool_rule);
+                    DrawRectangle(px + 2 * slot - cell / 2, y, 1, detail_line, tool_rule);
+                    px += gutter - TOOL_DIFF_SIGN_CELLS * cell;
+                }
+                for (; pos < end; px += cell) {
                     int bytes;
                     int cp = GetCodepointNext(text + pos, &bytes);
-                    if (cp >= 32) DrawTextCodepoint(chat_fonts[text_size], cp, (Vector2){px, y}, text_size, clanker_gruber.text);
+                    if (cp >= 32) DrawTextCodepoint(chat_fonts[SMALL_TEXT_SIZE], cp, (Vector2){px, y}, SMALL_TEXT_SIZE, ink);
                     pos += (size_t)bytes;
                 }
             }
             pos = end;
-            if (pos < message.text.len && text[pos] == '\n') ++pos;
+            if (pos < body.len && text[pos] == '\n') ++pos;
         }
     }
-    return height + ui(BUBBLE_GAP);
+    return height + TOOL_DETAILS_PAD;
 }
 
+static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row, int y, int top, int bottom) {
+    int padding = ui(BUBBLE_PADDING);
+    int header = message.queued ? QUEUED_LABEL_HEIGHT : 0;
+    int height = row->markdown_rows * line_height + 2 * padding + header;
+    if (y + height <= top || y >= bottom) return;
+    draw_bubble_box(message, y, height, top, bottom);
+    y += padding;
+    if (message.queued) DrawTextEx(chat_fonts[SMALL_TEXT_SIZE], "Queued", (Vector2){chat_margin + padding, y},
+                                  SMALL_TEXT_SIZE, 0, clanker_gruber.accent);
+    if (!row->glyph_count) return;
+    y += header;
+    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)transcript_glyphs.items + row->glyph_at;
+    int first_row = top > y ? (top - y) / line_height : 0;
+    size_t lo = 0, hi = row->glyph_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (glyphs[mid].row < first_row) lo = mid + 1;
+        else hi = mid;
+    }
+    for (size_t i = lo; i < row->glyph_count; ++i) {
+        Markdown_Glyph g = glyphs[i];
+        int px = chat_margin + padding + g.column * cell_width, py = y + g.row * line_height;
+        if (py >= bottom) break;
+        int width = chat_margin + chat_width - padding - px;
+        if (g.style & MARKDOWN_CODE_ROW) {
+            DrawRectangle(px, py, width, line_height, clanker_gruber.bg);
+            continue;
+        }
+        if (g.style & MARKDOWN_RULE) {
+            DrawRectangle(px, py + line_height / 2, width, 1, clanker_gruber.border);
+            continue;
+        }
+        Color color = g.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? clanker_gruber.accent :
+                      g.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? tool_accent :
+                      g.style & MARKDOWN_DIM ? clanker_gruber.muted : clanker_gruber.text;
+        if (g.style & MARKDOWN_CODE) {
+            DrawRectangle(px, py, cell_width, line_height, clanker_gruber.bg);
+        }
+        Vector2 pos = {px, py};
+        DrawTextCodepoint(chat_fonts[text_size], g.codepoint, pos, text_size, color);
+        if (g.style & MARKDOWN_STRONG) {
+            pos.x += 1;
+            DrawTextCodepoint(chat_fonts[text_size], g.codepoint, pos, text_size, color);
+        }
+        if (g.style & MARKDOWN_LINK) DrawRectangle(px, py + text_size, cell_width, 1, color);
+        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, py + text_size / 2, cell_width, 1, color);
+    }
+}
+
+static int text_width(const char *text, int size);
 static void fitted_label(const char *text, int x, int cy, int width, int size, Color color);
 
 static bool tool_is_open(uint64_t serial) {
     return all_tools_open != (tool_override == serial);
 }
 
-static int layout_transcript_row(Chat_Message message, int y, int top, int bottom, bool draw) {
-    if (!message.tool_serial) return layout_bubble(message, y, top, bottom, draw);
-    int padding = ui(BUBBLE_PADDING), gap = ui(BUBBLE_GAP);
-    int height = line_height + padding;
-    bool expanded = tool_is_open(message.tool_serial) && message.text.len;
-    if (draw && y + height > top && y < bottom) {
-        Rectangle box = {chat_margin, y, chat_width, height};
-        Vector2 mouse = GetMousePosition();
-        bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
-        bool hover = message.text.len && !chat_modal_open() && !under_toggle &&
-                     mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
-        over_message |= hover;
-        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
-            transcript_layout_dirty = true;
-        }
-        Color fill = message.tool_failed ? failed_tool_fill : tool_fill;
-        Color accent = message.tool_failed ? error_color : tool_accent;
-        DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
-        DrawRectangle(chat_margin, y, ui(3), height, accent);
-        const char *indicator = !message.text.len ? "" : expanded ? "- " : "+ ";
-        char heading[AGENT_TOOL_HEADING_CAP + AGENT_TOOL_PREVIEW_CAP + 8];
-        snprintf(heading, sizeof heading, "%sTool: %.*s%s%.*s", indicator,
-                 (int)message.heading.len, message.heading.str, message.preview.len ? ": " : "",
-                 (int)message.preview.len, message.preview.str);
-        fitted_label(heading, chat_margin + padding, y + height / 2, chat_width - 2 * padding,
-                     SMALL_TEXT_SIZE, accent);
+static void draw_tool_icon(Tool_Icon icon, int x, int y) {
+    Color c = clanker_gruber.muted;
+    switch (icon) {
+    case TOOL_READ:
+        DrawRectangleLines(x - 7, y - 5, 15, 11, c);
+        DrawLine(x, y - 5, x, y + 5, c);
+        break;
+    case TOOL_EDIT:
+        DrawLine(x - 6, y + 6, x + 5, y - 5, c);
+        DrawLine(x - 6, y + 6, x - 6, y + 2, c);
+        DrawLine(x - 6, y + 2, x + 2, y - 7, c);
+        DrawLine(x + 2, y - 7, x + 5, y - 5, c);
+        DrawLine(x - 2, y + 6, x + 7, y + 6, c);
+        break;
+    case TOOL_SHELL:
+        DrawRectangleLines(x - 8, y - 6, 17, 13, c);
+        DrawLine(x - 5, y - 3, x - 2, y, c);
+        DrawLine(x - 2, y, x - 5, y + 3, c);
+        DrawLine(x, y + 3, x + 5, y + 3, c);
+        break;
+    case TOOL_SEARCH:
+        DrawCircleLines(x - 2, y - 2, 5, c);
+        DrawLine(x + 2, y + 2, x + 6, y + 6, c);
+        break;
+    case TOOL_WRITE:
+        DrawRectangleLines(x - 5, y - 7, 11, 15, c);
+        DrawLine(x - 3, y, x + 3, y, c);
+        DrawLine(x, y - 3, x, y + 3, c);
+        break;
+    case TOOL_GENERIC:
+        DrawRectangleLines(x - 5, y - 5, 11, 11, c);
+        break;
     }
-    return height + gap + (expanded ? layout_bubble(message, y + height + gap, top, bottom, draw) : 0);
+}
+
+static const char *draw_tool_state(Agent_Tool_State state, int x, int y) {
+    switch (state) {
+    case AGENT_TOOL_COMPLETE:
+        DrawLine(x - 5, y, x - 1, y + 4, tool_accent);
+        DrawLine(x - 1, y + 4, x + 6, y - 4, tool_accent);
+        return "Completed";
+    case AGENT_TOOL_FAILED:
+        DrawLine(x - 4, y - 4, x + 5, y + 5, error_color);
+        DrawLine(x - 4, y + 4, x + 5, y - 5, error_color);
+        return "Failed";
+    case AGENT_TOOL_RUNNING: {
+        double rotations = GetTime() / TOOL_SPINNER_PERIOD;
+        float angle = (float)(rotations - (uint64_t)rotations) * 360.0f;
+        Vector2 center = {x, y};
+        DrawRing(center, 5, 7, 0, 360, 32, clanker_gruber.border);
+        DrawRing(center, 5, 7, angle, angle + 125, 12, clanker_gruber.accent);
+        return "Running";
+    }
+    case AGENT_TOOL_UNFINISHED:
+        DrawLine(x - 4, y, x + 4, y, clanker_gruber.muted);
+        return "Unfinished";
+    }
+    return "Unknown status";
+}
+
+static void draw_tool_target(Chat_Message message, Tool_Icon icon, int x, int y, int width) {
+    if (!message.preview.len) {
+        fitted_label(TextFormat("%.*s", (int)message.tool_name.len, message.tool_name.str),
+                     x, y, width, SMALL_TEXT_SIZE, clanker_gruber.text);
+        return;
+    }
+    char preview[AGENT_TOOL_PREVIEW_CAP];
+    snprintf(preview, sizeof preview, "%.*s", (int)message.preview.len, message.preview.str);
+    if (icon == TOOL_READ || icon == TOOL_EDIT || icon == TOOL_WRITE) {
+        char *base = strrchr(preview, '/');
+        if (base && base[1]) {
+            ++base;
+            int prefix_width = clamp(width - text_width(base, SMALL_TEXT_SIZE), 0, width);
+            prefix_width = clamp(text_width(TextFormat("%.*s", (int)(base - preview), preview), SMALL_TEXT_SIZE), 0, prefix_width);
+            fitted_label(TextFormat("%.*s", (int)(base - preview), preview), x, y, prefix_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            fitted_label(base, x + prefix_width, y, width - prefix_width, SMALL_TEXT_SIZE, clanker_gruber.text);
+            return;
+        }
+    } else if (icon == TOOL_SHELL) {
+        const char *args = preview + strcspn(preview, " \t");
+        const char *cmd = TextFormat("%.*s", (int)(args - preview), preview);
+        int cmd_width = clamp(text_width(cmd, SMALL_TEXT_SIZE), 0, width);
+        fitted_label(cmd, x, y, cmd_width, SMALL_TEXT_SIZE, clanker_gruber.accent);
+        fitted_label(args, x + cmd_width, y, width - cmd_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        return;
+    }
+    fitted_label(preview, x, y, width, SMALL_TEXT_SIZE, clanker_gruber.text);
+}
+
+static int draw_tool_meta(const Tool_Display *info, int right, int cy, int max_width) {
+    if (info->diff && !info->counts_incomplete) {
+        const char *added = TextFormat("+%zu", info->added), *removed = TextFormat("-%zu", info->removed);
+        int a = text_width(added, SMALL_TEXT_SIZE), r = text_width(removed, SMALL_TEXT_SIZE);
+        int width = a + r + TOOL_ROW_PAD;
+        if (width > max_width) return 0;
+        fitted_label(added, right - width, cy, a, SMALL_TEXT_SIZE, tool_accent);
+        fitted_label(removed, right - r, cy, r, SMALL_TEXT_SIZE, error_color);
+        return width + TOOL_ROW_PAD;
+    }
+    if (!info->meta[0]) return 0;
+    int width = text_width(info->meta, SMALL_TEXT_SIZE);
+    if (width > max_width) return 0;
+    fitted_label(info->meta, right - width, cy, width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    return width + TOOL_ROW_PAD;
+}
+
+static int layout_tool_row(Chat_Message message, Aids_String_Slice details, const Tool_Display *info,
+                           int y, int top, int bottom, bool draw, bool first, bool last) {
+    int height = ui(TOOL_ROW_HEIGHT);
+    bool expandable = details.len != 0, expanded = expandable && tool_is_open(message.tool_serial);
+    if (!draw) return height + (expanded ? layout_tool_details(details, info->diff, 0, top, bottom, false) : 0);
+    Rectangle box = {chat_margin, y, chat_width, height};
+    Vector2 mouse = GetMousePosition();
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
+    bool hover = !chat_modal_open() && !under_toggle && mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+    if (hover && expandable) {
+        over_message = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
+            transcript_dirty_at = 0;
+        }
+    }
+    int left = chat_margin, right = chat_margin + chat_width;
+    if (y + height > top && y < bottom) {
+        if (hover || expanded) DrawRectangleRec(box, tool_hover);
+        if (first) DrawRectangle(left, y, chat_width, 1, tool_rule);
+        int x = left + TOOL_ROW_PAD, cy = y + height / 2;
+        int arrow = right - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2;
+        int state = arrow - TOOL_ICON_SLOT;
+        Tool_Icon icon = chat_tool_icon(message.tool_name);
+        draw_tool_icon(icon, x + TOOL_ICON_SLOT / 2, cy);
+        int target_x = x + TOOL_ICON_SLOT, target_right = state - TOOL_ICON_SLOT / 2 - TOOL_ROW_PAD;
+        int target_width = clamp(target_right - target_x, 0, chat_width);
+        target_width -= draw_tool_meta(info, target_right, cy, clamp(target_width - TOOL_ICON_SLOT, 0, chat_width));
+        const char *status = draw_tool_state(message.tool_state, state, cy);
+        if (hover && mouse.x >= x && mouse.x < target_x) {
+            fitted_label(TextFormat("%.*s", (int)message.tool_name.len, message.tool_name.str),
+                         target_x, cy, target_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        } else if (hover && mouse.x >= state - TOOL_ICON_SLOT / 2 && mouse.x < state + TOOL_ICON_SLOT / 2) {
+            fitted_label(status, target_x, cy, target_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        } else draw_tool_target(message, icon, target_x, cy, target_width);
+        if (expandable) {
+            Color c = clanker_gruber.muted;
+            if (expanded) {
+                DrawLine(arrow - 4, cy - 2, arrow, cy + 2, c);
+                DrawLine(arrow, cy + 2, arrow + 4, cy - 2, c);
+            } else {
+                DrawLine(arrow - 2, cy - 4, arrow + 2, cy, c);
+                DrawLine(arrow + 2, cy, arrow - 2, cy + 4, c);
+            }
+        }
+    }
+    if (expanded) height += layout_tool_details(details, info->diff, y + height, top, bottom, true);
+    DrawRectangle(left, y, 1, height, tool_rule);
+    DrawRectangle(right - 1, y, 1, height, tool_rule);
+    DrawRectangle(left + (last ? 0 : 1), y + height - 1, chat_width - (last ? 0 : 2), 1, tool_rule);
+    return height;
 }
 
 static Rectangle transcript_thumb(Rectangle track, int content_height, int max_offset) {
@@ -1111,21 +1387,67 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
 }
 
 static bool measure_transcript(const char *text, int top, int bottom) {
-    transcript_rows.count = 0;
+    size_t keep = 0, byte = 0;
+    bool previous_tool = false;
     transcript_height = 0;
-    for (const char *p = text; *p;) {
-        Transcript_Row row = {.byte = (size_t)(p - text), .y = transcript_height};
-        int height = layout_transcript_row(next_message(&p), 0, top, bottom, false);
-        if (!height) continue;
-        if (aids_array_append(&transcript_rows, &row) != AIDS_OK) {
-            notice = "Could not lay out chat transcript.";
-            return false;
+    transcript_glyphs.count = 0;
+    transcript_tool_text.items.count = 0;
+    if (transcript_layout_width == chat_width) {
+        const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+        size_t hi = transcript_rows.count;
+        while (keep < hi) {
+            size_t mid = keep + (hi - keep) / 2;
+            if (rows[mid].end < transcript_dirty_at) keep = mid + 1;
+            else hi = mid;
         }
-        transcript_height += height;
+        if (keep) {
+            Transcript_Row last = rows[keep - 1];
+            byte = last.end;
+            previous_tool = last.tool;
+            transcript_glyphs.count = last.glyph_at + last.glyph_count;
+            transcript_tool_text.items.count = last.tool_at + last.tool_len;
+            transcript_height = last.y + last.height;
+        }
+    }
+    transcript_rows.count = keep;
+    for (const char *p = text + byte; *p;) {
+        Transcript_Row row = {.byte = (size_t)(p - text), .y = transcript_height,
+                              .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count};
+        Chat_Message message = next_message(&p);
+        row.end = (size_t)(p - text);
+        row.tool = message.tool_serial != 0;
+        int height, gap = 0;
+        if (row.tool) {
+            if (!chat_tool_display(message.text, chat_tool_icon(message.tool_name),
+                                   message.tool_state == AGENT_TOOL_FAILED, &row.tool_display, &transcript_tool_text)) goto failed;
+            row.tool_len = transcript_tool_text.items.count - row.tool_at;
+            Aids_String_Slice details = row.tool_len ?
+                aids_string_slice_from_parts(transcript_tool_text.items.items + row.tool_at, row.tool_len) : (Aids_String_Slice){0};
+            height = layout_tool_row(message, details, &row.tool_display, 0, top, bottom, false, false, false);
+        } else {
+            row.markdown_rows = chat_markdown_layout(message.text, bubble_columns(), &transcript_glyphs);
+            int chrome = 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP) + (message.queued ? QUEUED_LABEL_HEIGHT : 0);
+            if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / line_height) goto failed;
+            if (!row.markdown_rows) continue;
+            row.glyph_count = transcript_glyphs.count - row.glyph_at;
+            height = row.markdown_rows * line_height + chrome;
+            gap = previous_tool ? ui(BUBBLE_GAP) : 0;
+        }
+        row.height = height;
+        if (gap > INT_MAX - row.y || height > INT_MAX - row.y - gap) goto failed;
+        row.y += gap;
+        if (aids_array_append(&transcript_rows, &row) != AIDS_OK) goto failed;
+        transcript_height = row.y + height;
+        previous_tool = row.tool;
     }
     transcript_layout_width = chat_width;
-    transcript_layout_dirty = false;
+    transcript_dirty_at = SIZE_MAX;
     return true;
+
+failed:
+    transcript_dirty_at = 0;
+    notice = "Could not lay out chat transcript.";
+    return false;
 }
 
 static size_t first_visible_row(const Transcript_Row *rows, size_t count, int offset) {
@@ -1148,9 +1470,9 @@ static void draw_transcript(int top, int bottom) {
     if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
         all_tools_open = !all_tools_open;
         tool_override = 0;
-        transcript_layout_dirty = true;
+        transcript_dirty_at = 0;
     }
-    if ((transcript_layout_dirty || transcript_layout_width != chat_width) && !measure_transcript(text, top, bottom)) return;
+    if ((transcript_dirty_at != SIZE_MAX || transcript_layout_width != chat_width) && !measure_transcript(text, top, bottom)) return;
     Rectangle area = {chat_margin, top, chat_width, bottom - top};
     Rectangle gutter = {area.x + area.width, top, chat_margin, area.height};
     Rectangle track = {gutter.x + (chat_margin - ui(TRANSCRIPT_SCROLLBAR_WIDTH)) / 2, top,
@@ -1166,7 +1488,14 @@ static void draw_transcript(int top, int bottom) {
         int y = top - transcript_scroll.offset + rows[i].y;
         if (y >= bottom) break;
         const char *p = text + rows[i].byte;
-        layout_transcript_row(next_message(&p), y, top, bottom, true);
+        Chat_Message message = next_message(&p);
+        if (rows[i].tool) {
+            bool first_tool = !i || !rows[i - 1].tool;
+            bool last_tool = i + 1 == transcript_rows.count || !rows[i + 1].tool;
+            Aids_String_Slice details = rows[i].tool_len ? aids_string_slice_from_parts(
+                transcript_tool_text.items.items + rows[i].tool_at, rows[i].tool_len) : (Aids_String_Slice){0};
+            layout_tool_row(message, details, &rows[i].tool_display, y, top, bottom, true, first_tool, last_tool);
+        } else draw_markdown_bubble(message, &rows[i], y, top, bottom);
     }
     EndScissorMode();
     if (transcript_height > bottom - top) {
@@ -1179,8 +1508,9 @@ static void draw_transcript(int top, int bottom) {
 static const char *status_message(void) {
     if (notice) return notice;
     if (registry_notice) return registry_notice;
-    if (view.status[0] && strcmp(view.status, AGENT_STATUS_READY) &&
-        strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STOPPED)) {
+    if (view.status[0] && strcmp(view.status, AGENT_STATUS_READY) && strcmp(view.status, AGENT_STATUS_STARTING) &&
+        strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STOPPED) &&
+        strcmp(view.status, AGENT_STATUS_REDIRECTING) && strcmp(view.status, AGENT_STATUS_CANCELLING)) {
         return view.status;
     }
     return NULL;
@@ -1278,12 +1608,23 @@ static void open_editor(uint32_t id) {
     agent_editor.model = 0;
     agent_editor.existing_model[0] = '\0';
     agent_editor.name[0] = '\0';
+    agent_editor.compact_threshold[0] = '\0';
+    agent_editor.threshold_edit = (Editor){0};
     agent_editor.thinking = thinking_index(agent_editor.harness, AGENT_THINKING_MEDIUM);
     if (agent) {
         size_t h = harness_index(agent->provider);
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
+        uint32_t threshold = agent->compact_threshold;
+        if (threshold) {
+            uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
+                            threshold % TOKENS_PER_K == 0 ? TOKENS_PER_K : 1;
+            const char *suffix = unit == TOKENS_PER_M ? "M" : unit == TOKENS_PER_K ? "K" : "";
+            snprintf(agent_editor.compact_threshold, sizeof agent_editor.compact_threshold,
+                     "%" PRIu32 "%s", threshold / unit, suffix);
+            agent_editor.threshold_edit.caret = agent_editor.threshold_edit.anchor = strlen(agent_editor.compact_threshold);
+        }
         if (h < COUNT_OF(harnesses)) {
             size_t i = 0;
             while (i < harnesses[h].model_count && strcmp(agent->model, harnesses[h].models[i].id)) ++i;
@@ -1332,19 +1673,47 @@ static void select_harness(size_t h) {
     }
 }
 
+static bool read_compact_threshold(const char *text, uint32_t *threshold) {
+    Aids_String_Slice value = aids_string_slice_from_cstr(text);
+    aids_string_slice_trim(&value);
+    *threshold = 0;
+    if (!value.len) return true;
+    uint32_t unit = 1;
+    unsigned char suffix = value.str[value.len - 1];
+    if (suffix == 'K' || suffix == 'k') unit = TOKENS_PER_K;
+    if (suffix == 'M' || suffix == 'm') unit = TOKENS_PER_M;
+    if (unit != 1 && !--value.len) return false;
+    uint32_t tokens = 0, max = AGENT_AUTO_COMPACT_MAX / unit;
+    for (size_t i = 0; i < value.len; ++i) {
+        unsigned digit = value.str[i] - (unsigned)'0';
+        if (digit > 9 || tokens > (max - digit) / 10) return false;
+        tokens = tokens * 10 + digit;
+    }
+    *threshold = tokens * unit;
+    return true;
+}
+
 static void submit_editor(void) {
     size_t h = agent_editor.harness, t = agent_editor.thinking;
     const char *model = model_option(agent_editor.model).id;
     Aids_String_Slice name = aids_string_slice_from_cstr(agent_editor.name);
     aids_string_slice_trim(&name);
+    uint32_t threshold;
     if (!name.len) {
         notice = "Enter a name.";
         agent_editor.name_edit.focused = true;
         agent_editor.name_edit.blink_start = GetTime();
     } else if (h >= COUNT_OF(harnesses) || !model || t >= harnesses[h].level_count) {
         notice = "Select a harness, model, and thinking level.";
+    } else if (!read_compact_threshold(agent_editor.compact_threshold, &threshold)) {
+        notice = "Enter a token count such as 250K, or leave it blank.";
+        agent_editor.name_edit.focused = false;
+        agent_editor.threshold_edit.focused = true;
+        agent_editor.threshold_edit.blink_start = GetTime();
     } else if (queue_action(agent_editor.id ? AGENT_EDIT : AGENT_CREATE, agent_editor.id)) {
+        queued.compact_threshold = threshold;
         memcpy(queued.name, name.str, name.len);
+
         snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
         snprintf(queued.model, sizeof queued.model, "%s", model);
         snprintf(queued.thinking, sizeof queued.thinking, "%s", harnesses[h].levels[t]);
@@ -1412,6 +1781,18 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     if (handle_input && (picked || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
 }
 
+static void editor_field(Editor *editor, char *text, size_t capacity, const char *placeholder, Rectangle box,
+                         bool accept_input, bool controls, bool editable) {
+    Text_Layout layout = {.rect = {.x = box.x + 6, .height = box.height}};
+    if (accept_input) update_field(editor, (Text_Buffer){text, capacity, NULL}, &layout,
+                                   (int)box.y, (int)box.width - 12, controls, false);
+    else layout_field(&layout, text, (int)box.y, (int)box.width - 12, false, NULL);
+    DrawRectangleRec(box, clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, controls && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
+    text_field(editor, &layout, text, placeholder, editable);
+    free_field_layout(&layout);
+}
+
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
     bool menu_open = agent_editor.menu != NO_MENU;
@@ -1452,19 +1833,21 @@ static void draw_editor(int bottom, bool accept_input) {
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
           close_hover ? clanker_gruber.accent : clanker_gruber.muted);
 
-    Text_Layout name = {.rect = {.x = left + 6, .height = field}};
-    if (accept_input) {
-        update_field(&agent_editor.name_edit, (Text_Buffer){agent_editor.name, sizeof agent_editor.name, NULL},
-                     &name, first_y, inner - 12, controls, false);
-    } else {
-        layout_field(&name, agent_editor.name, first_y, inner - 12, false, NULL);
+    const char *threshold_label = "Auto-compact at";
+    int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
+    int threshold_x = right - threshold_width;
+    if (controls && IsKeyPressed(KEY_TAB)) {
+        bool threshold_focus = !agent_editor.threshold_edit.focused;
+        agent_editor.name_edit.focused = !threshold_focus;
+        agent_editor.threshold_edit.focused = threshold_focus;
+        (threshold_focus ? &agent_editor.threshold_edit : &agent_editor.name_edit)->blink_start = GetTime();
     }
-    DrawRectangle(left, first_y, inner, field, clanker_gruber.panel);
-    DrawRectangleLinesEx((Rectangle){left, first_y, inner, field}, 1,
-                         editable && !menu_open && !confirming && agent_editor.name_edit.focused ?
-                         clanker_gruber.accent : clanker_gruber.border);
-    text_field(&agent_editor.name_edit, &name, agent_editor.name, "Agent name", editable && !confirming);
-    free_field_layout(&name);
+    editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
+                 (Rectangle){left, first_y, threshold_x - left - 12, field}, accept_input, controls, editable && !confirming);
+    editor_field(&agent_editor.threshold_edit, agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, "Off",
+                 (Rectangle){threshold_x, first_y, threshold_width, field}, accept_input, controls, editable && !confirming);
+    label(threshold_label, threshold_x, first_y - label_gap - DIALOG_LABEL_SIZE / 2,
+          DIALOG_LABEL_SIZE, clanker_gruber.muted);
     const char *keys[] = {"Name", "Harness", "Model", "Thinking"};
     for (size_t i = 0; i < COUNT_OF(keys); ++i) {
         label(keys[i], left, first_y - label_gap - DIALOG_LABEL_SIZE / 2 + (int)i * (field + label_row),
@@ -1848,27 +2231,32 @@ static void format_tokens(char *out, size_t cap, uint64_t tokens) {
     }
 }
 
-static void draw_context(int cy, const Agent_Summary *agent) {
-    char context[80] = "n/a";
-    Color color = clanker_gruber.muted;
-    float fill = 0;
-    if (agent->context_capacity) {
-        char capacity[24];
-        format_tokens(capacity, sizeof capacity, agent->context_capacity);
-        if (agent->context_used == AGENT_CONTEXT_UNKNOWN) {
-            snprintf(context, sizeof context, "n/a / %s", capacity);
-        } else {
-            long double p = 100.0L * agent->context_used / agent->context_capacity;
-            // Round the label and use the same percentage for the fill and its color.
-            if (p < 100) p = (int)(p + 0.5L);
-            fill = p > 100 ? 1.0f : (float)(p / 100);
-            color = p >= 90 ? error_color : p >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
-            char used[24];
-            format_tokens(used, sizeof used, agent->context_used);
-            const char *estimate = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ? "~" : "";
-            snprintf(context, sizeof context, "%s%s / %s (%.0Lf%%)", estimate, used, capacity, p);
-        }
+static long double format_context(char *out, size_t size, const Agent_Summary *agent) {
+    uint64_t limit = agent->compact_threshold ? agent->compact_threshold : agent->context_capacity;
+    if (!limit) {
+        snprintf(out, size, "n/a");
+        return 0;
     }
+    char total[24];
+    format_tokens(total, sizeof total, limit);
+    if (!agent->context_capacity || agent->context_used == AGENT_CONTEXT_UNKNOWN) {
+        snprintf(out, size, "n/a / %s", total);
+        return 0;
+    }
+    long double percent = 100.0L * agent->context_used / limit;
+    if (percent < 100) percent = (int)(percent + 0.5L);
+    char used[24];
+    format_tokens(used, sizeof used, agent->context_used);
+    const char *estimate = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ? "~" : "";
+    snprintf(out, size, "%s%s / %s (%.0Lf%%)", estimate, used, total, percent);
+    return percent;
+}
+
+static void draw_context(int cy, const Agent_Summary *agent) {
+    char context[80];
+    long double percent = format_context(context, sizeof context, agent);
+    float fill = percent >= 100 ? 1.0f : (float)(percent / 100);
+    Color color = percent >= 90 ? error_color : percent >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
     int left = chat_margin, right = left + chat_width;
     int track_x = left + text_width("Context", CONTEXT_SIZE) + 10;
     int value_x = right - text_width(context, CONTEXT_SIZE);
@@ -1924,10 +2312,7 @@ static const char *chat_status(void) {
     const char *status = dictation_status();
     if (view.question.id) return status ? status : notice; // Do not repeat the activity label.
     if (!status && selected_agent()->busy == AGENT_COMPACTING) return notice ? notice : registry_notice;
-    if (!status) status = status_message();
-    if (status || !selected_agent()->busy) return status;
-    int dots = (int)(GetTime() / ACTIVITY_DOT_SECONDS) % 3 + 1;
-    return TextFormat("Thinking%.*s", dots, "...");
+    return status ? status : status_message();
 }
 
 static const char *compaction_instructions(void) {
@@ -2151,10 +2536,7 @@ static void draw_chat(int workspace_bottom) {
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
     int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
-    bool copy_notice = GetTime() < copy_notice_until;
-    int transcript_top = chat_margin + (copy_notice ? line_height + ui(BUBBLE_GAP) : 0);
-    draw_transcript(transcript_top, status_y);
-    if (copy_notice) draw_status(chat_margin, "Message copied");
+    draw_transcript(chat_margin, status_y);
     if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);

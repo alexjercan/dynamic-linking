@@ -7,6 +7,7 @@
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
 #include "agent_workspace.h"
+#include "chat_tool.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -52,12 +53,32 @@
 
 extern char **environ;
 
+typedef struct json_object Json;
+static int64_t now_ms(void);
+static bool put(Json *entry, const char *key, Json *value);
+
 typedef struct {
     uint64_t serial;
     Agent_Tool_State state;
-    char *id, *input, *output;
+    char *id;
+    Json *input, *output, *extra;
+    int64_t started_ms, duration_ms, elapsed_ms;
     char name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
 } Tool_Call;
+
+typedef enum { ROW_ASSISTANT, ROW_USER, ROW_PEER, ROW_TOOL } History_Kind;
+static const char *const history_prefix[] = {
+    [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
+    [ROW_USER] = AGENT_TRANSCRIPT_USER,
+    [ROW_PEER] = AGENT_TRANSCRIPT_PEER,
+};
+
+typedef struct {
+    History_Kind kind;
+    size_t tool;
+    int64_t request_id; // Pi steer request while queued.
+    Aids_String_Builder text;
+} History_Row;
 
 typedef struct Child {
     struct Child *next;
@@ -81,12 +102,11 @@ typedef struct {
 #define STATE_PROVIDER "provider"
 #define STATE_MODEL "model"
 #define STATE_THINKING "thinking"
+#define STATE_COMPACT_THRESHOLD "compactThreshold"
 #define STATE_SESSION "session"
 #define STATE_TOOL_SERIAL "toolSerial"
 #define STATE_TRANSCRIPT "transcript"
 #define STATE_PARENT "parentId"
-
-typedef struct json_object Json;
 
 struct Agent_Manager {
     Aids_Array agents;
@@ -101,8 +121,10 @@ typedef struct {
     Agent_Summary info;
     char status[AGENT_STATUS_CAP];
     char *redirect;
-    Aids_String_Builder transcript, answer;
-    Aids_Array tools, messages;
+    Aids_String_Builder transcript;
+    Aids_Array live, steering, tools, messages;
+    bool turn_has_text;
+    bool auto_compact_attempted;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
     bool parent_known;
@@ -170,10 +192,24 @@ static bool append_text(Aids_String_Builder *dst, const char *text) {
     return append_slice(dst, aids_string_slice_from_cstr(text));
 }
 
+static History_Row *last_row(Agent *a) {
+    return a->live.count ? (History_Row *)a->live.items + a->live.count - 1 : NULL;
+}
+
+static bool add_text_row(Aids_Array *rows, History_Kind kind, const char *text) {
+    History_Row row = {.kind = kind, .text.items.item_size = 1};
+    if (append_text(&row.text, text) && aids_array_append(rows, &row) == AIDS_OK) return true;
+    aids_string_builder_free(&row.text);
+    return false;
+}
+
 static void answer(void *context, const char *text, bool append) {
     Agent *a = context;
-    if (!append) aids_string_builder_clear(&a->answer);
-    if (!append_text(&a->answer, text)) history_error(a);
+    History_Row *last = last_row(a);
+    bool ok = append && last && last->kind == ROW_ASSISTANT ? append_text(&last->text, text) :
+              add_text_row(&a->live, ROW_ASSISTANT, text);
+    if (ok) a->turn_has_text = true;
+    else history_error(a);
 }
 
 static void sanitize_body(Aids_String_Builder *dst, size_t start) {
@@ -192,20 +228,26 @@ static bool append_record(Aids_String_Builder *dst, const char *prefix, Aids_Str
     return true;
 }
 
-static bool append_answer(Aids_String_Builder *dst, const Agent *a) {
-    Aids_String_Slice body = a->answer.items.count ?
-        aids_string_slice_from_parts(a->answer.items.items, a->answer.items.count) :
-        aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT);
-    return append_record(dst, AGENT_TRANSCRIPT_ASSISTANT, body);
+static void replace_detail(Json **dst, Json *value) {
+    if (!value) return;
+    json_object_get(value);
+    json_object_put(*dst);
+    *dst = value;
 }
 
-static bool replace_detail(char **dst, const char *text) {
-    if (!text) return true;
-    char *copy = strdup(text);
-    if (!copy) return false;
-    free(*dst);
-    *dst = copy;
-    return true;
+static bool append_tool_report(Aids_String_Builder *dst, const Tool_Call *call, const char *provider) {
+    if (!call->input && !call->output && !call->extra && call->duration_ms < 0 && call->elapsed_ms < 0) return true;
+    Json *report = json_object_new_object();
+    bool ok = report && put(report, TOOL_REPORT_PROVIDER, json_object_new_string(provider)) &&
+              (!call->input || put(report, TOOL_REPORT_INPUT, json_object_get(call->input))) &&
+              (!call->output || put(report, TOOL_REPORT_OUTPUT, json_object_get(call->output))) &&
+              (!call->extra || put(report, TOOL_REPORT_EXTRA, json_object_get(call->extra))) &&
+              (call->duration_ms < 0 || put(report, TOOL_REPORT_DURATION, json_object_new_int64(call->duration_ms))) &&
+              (call->elapsed_ms < 0 || put(report, TOOL_REPORT_ELAPSED, json_object_new_int64(call->elapsed_ms)));
+    const char *json = ok ? json_object_to_json_string_ext(report, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE) : NULL;
+    ok = json && append_text(dst, TOOL_REPORT_PREFIX) && append_text(dst, json);
+    json_object_put(report);
+    return ok;
 }
 
 static void copy_preview(char dst[AGENT_TOOL_PREVIEW_CAP], const char *text) {
@@ -222,20 +264,17 @@ static void copy_preview(char dst[AGENT_TOOL_PREVIEW_CAP], const char *text) {
     else dst[len] = '\0';
 }
 
-static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, bool busy) {
+static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, bool busy, const char *provider) {
     static const char *const states[] = {
-        [AGENT_TOOL_RUNNING] = " [Running]", [AGENT_TOOL_COMPLETE] = " [Done]",
-        [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = " [Unfinished]",
+        [AGENT_TOOL_RUNNING] = AGENT_TOOL_RUNNING_LABEL, [AGENT_TOOL_COMPLETE] = AGENT_TOOL_DONE_LABEL,
+        [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = AGENT_TOOL_UNFINISHED_LABEL,
     };
     Agent_Tool_State state = !busy && call->state == AGENT_TOOL_RUNNING ? AGENT_TOOL_UNFINISHED : call->state;
-    bool input = call->input && *call->input, output = call->output && *call->output;
     size_t start = transcript->items.count;
     if (!append_text(transcript, AGENT_TRANSCRIPT_TOOL) ||
         aids_string_builder_append(transcript, "%" PRIu64 " %s%s\n%s\n", call->serial, call->name,
                                    states[state], call->preview) != AIDS_OK ||
-        (input && (!append_text(transcript, "Input:\n") || !append_text(transcript, call->input))) ||
-        (input && output && !append_text(transcript, "\n\n")) ||
-        (output && (!append_text(transcript, "Output:\n") || !append_text(transcript, call->output)))) {
+        !append_tool_report(transcript, call, provider)) {
         transcript->items.count = start;
         return false;
     }
@@ -243,8 +282,21 @@ static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, 
     return true;
 }
 
+static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
+    const History_Row *rows = (const History_Row *)a->live.items;
+    const Tool_Call *tools = (const Tool_Call *)a->tools.items;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        const History_Row *row = &rows[i];
+        if (row->kind == ROW_TOOL) {
+            if (!append_tool(dst, &tools[row->tool], busy, a->info.provider)) return false;
+        } else if (!append_record(dst, history_prefix[row->kind],
+                                 aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return false;
+    }
+    return true;
+}
+
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
-                        const char *preview, const char *input, const char *output) {
+                        const char *preview, Json *input, Json *output, Json *extra, int64_t duration_ms) {
     Agent *a = context;
     if (!a->info.busy) return;
     Tool_Call *tools = (Tool_Call *)a->tools.items;
@@ -252,8 +304,13 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
     while (index < a->tools.count && strcmp(tools[index].id, id)) ++index;
     if (index == a->tools.count) {
         if (!name || !*name) return;
-        Tool_Call entry = {.serial = ++a->tool_serial, .id = strdup(id)};
-        if (!entry.id || aids_array_append(&a->tools, &entry) != AIDS_OK) {
+        Tool_Call entry = {.serial = ++a->tool_serial, .id = strdup(id),
+                           .duration_ms = -1, .elapsed_ms = -1,
+                           .started_ms = state == AGENT_TOOL_RUNNING ? now_ms() : -1};
+        History_Row row = {.kind = ROW_TOOL, .tool = index};
+        if (!entry.id || aids_array_append(&a->tools, &entry) != AIDS_OK ||
+            aids_array_append(&a->live, &row) != AIDS_OK) {
+            a->tools.count = index;
             free(entry.id);
             history_error(a);
             return;
@@ -269,19 +326,25 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
         for (size_t i = 0; i < len; ++i) call->name[i] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
         call->name[len] = '\0';
     }
-    if (state != AGENT_TOOL_RUNNING) call->state = state;
+    if (state != AGENT_TOOL_RUNNING) {
+        if (call->state == AGENT_TOOL_RUNNING && call->started_ms >= 0) call->elapsed_ms = now_ms() - call->started_ms;
+        call->state = state;
+    }
+    if (duration_ms >= 0) call->duration_ms = duration_ms;
     if (preview) copy_preview(call->preview, preview);
-    if (!replace_detail(&call->input, input) || !replace_detail(&call->output, output)) history_error(a);
+    replace_detail(&call->input, input);
+    replace_detail(&call->output, output);
+    replace_detail(&call->extra, extra);
 }
 
-static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const char *origin);
+static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin);
 
 static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
     if (a->opening_prompt) {
-        const char *error = submit_prompt(a, a->opening_prompt, false, AGENT_TRANSCRIPT_USER);
+        const char *error = submit_prompt(a, a->opening_prompt, false, ROW_USER);
         free(a->opening_prompt);
         a->opening_prompt = NULL;
         if (error) {
@@ -300,12 +363,12 @@ static bool opened_session(void *context, const char *id) {
     return true;
 }
 
-static void redact_transcript(Agent *a, size_t start) {
+static void redact_history(const Agent *a, Aids_String_Builder *history, size_t start) {
     if (!a->authorization[0]) return;
     const char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
-    size_t length = strlen(token), left = a->transcript.items.count - start;
+    size_t length = strlen(token), left = history->items.count - start;
     if (left < length) return;
-    char *text = (char *)a->transcript.items.items + start;
+    char *text = (char *)history->items.items + start;
     // Tool details or assistant text can echo the credential. This also covers
     // a token assembled from several streaming chunks.
     while (left >= length) {
@@ -317,20 +380,60 @@ static void redact_transcript(Agent *a, size_t start) {
     }
 }
 
+static void remove_steering_row(Agent *a, size_t index) {
+    History_Row *rows = (History_Row *)a->steering.items;
+    --a->steering.count;
+    memmove(rows + index, rows + index + 1, (a->steering.count - index) * sizeof(*rows));
+}
+
+static void steer_delivered(void *context) {
+    Agent *a = context;
+    if (!a->steering.count) return;
+    History_Row *head = (History_Row *)a->steering.items;
+    if (aids_array_append(&a->live, head) != AIDS_OK) {
+        history_error(a);
+        return;
+    }
+    remove_steering_row(a, 0);
+}
+
+static void steer_removed(void *context, int64_t request_id) {
+    Agent *a = context;
+    History_Row *rows = (History_Row *)a->steering.items;
+    if (!request_id) {
+        for (size_t i = 0; i < a->steering.count; ++i) aids_string_builder_free(&rows[i].text);
+        a->steering.count = 0;
+        return;
+    }
+    for (size_t i = 0; i < a->steering.count; ++i) {
+        if (rows[i].request_id != request_id) continue;
+        aids_string_builder_free(&rows[i].text);
+        remove_steering_row(a, i);
+        return;
+    }
+}
+
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
     size_t start = a->transcript.items.count;
+    if (!append_live(&a->transcript, a, false) || (!a->turn_has_text &&
+        !append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT, aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT)))) {
+        history_error(a);
+    }
+    History_Row *rows = (History_Row *)a->live.items;
+    for (size_t i = 0; i < a->live.count; ++i) aids_string_builder_free(&rows[i].text);
+    a->live.count = 0;
     Tool_Call *tools = (Tool_Call *)a->tools.items;
     for (size_t i = 0; i < a->tools.count; ++i) {
-        if (!append_tool(&a->transcript, &tools[i], false)) history_error(a);
         free(tools[i].id);
-        free(tools[i].input);
-        free(tools[i].output);
+        json_object_put(tools[i].input);
+        json_object_put(tools[i].output);
+        json_object_put(tools[i].extra);
     }
     a->tools.count = 0;
-    if (!append_answer(&a->transcript, a)) history_error(a);
-    redact_transcript(a, start);
-    aids_string_builder_clear(&a->answer);
+    redact_history(a, &a->transcript, start);
+    steer_removed(a, 0);
+    a->turn_has_text = false;
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
     a->question_reply = false;
@@ -342,18 +445,26 @@ static int64_t now_ms(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const char *origin) {
+static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin) {
     size_t start = a->transcript.items.count;
-    if (!append_record(&a->transcript, origin, aids_string_slice_from_cstr(prompt))) {
+    bool recorded = steer ? add_text_row(&a->steering, origin, prompt) :
+                    append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt));
+    if (!recorded) {
         history_error(a);
         return HISTORY_ERROR;
     }
-    bool sent = steer ? agent_protocol_steer(&a->protocol, prompt) : agent_protocol_prompt(&a->protocol, prompt);
+    History_Row *pending = steer ? (History_Row *)a->steering.items + a->steering.count - 1 : NULL;
+    bool sent = pending ? agent_protocol_steer(&a->protocol, prompt, &pending->request_id) :
+                agent_protocol_prompt(&a->protocol, prompt);
     if (!sent) {
-        a->transcript.items.count = start;
+        if (pending) {
+            aids_string_builder_free(&pending->text);
+            --a->steering.count;
+        } else a->transcript.items.count = start;
         return a->failed ? a->status : PROMPT_NOT_SENT;
     }
-    redact_transcript(a, start);
+    if (pending) redact_history(a, &pending->text, 0);
+    else redact_history(a, &a->transcript, start);
     a->resume = true;
     a->info.busy = AGENT_ACTIVE;
     a->last_output = now_ms();
@@ -365,14 +476,14 @@ static void done(void *context, bool cancelled) {
     Agent *a = context;
     a->resuming = false;
     if (cancelled && !a->question.id) {
-        if (a->answer.items.count) answer(a, "\n", true);
+        if (last_row(a) && last_row(a)->kind == ROW_ASSISTANT) answer(a, "\n", true);
         answer(a, TRANSCRIPT_CANCELLED, true);
     }
     finish_turn(a);
     if (!a->history_failed) {
         status(a, AGENT_STATUS_READY);
         if (!a->question.id && a->redirect) {
-            const char *error = submit_prompt(a, a->redirect, false, AGENT_TRANSCRIPT_USER);
+            const char *error = submit_prompt(a, a->redirect, false, ROW_USER);
             if (error && error != a->status) status(a, error);
         }
     }
@@ -394,6 +505,10 @@ static const char *compact_agent(Agent *a, const char *instructions) {
     const char *error = agent_protocol_compact(&a->protocol, instructions, a->info.context_used,
                                                a->info.context_capacity);
     if (error) return a->failed ? a->status : error;
+    if (a->info.compact_threshold && a->info.context_capacity &&
+        a->info.context_used != AGENT_CONTEXT_UNKNOWN && a->info.context_used >= a->info.compact_threshold) {
+        a->auto_compact_attempted = true;
+    }
     a->info.busy = AGENT_COMPACTING;
     a->last_output = now_ms();
     status(a, AGENT_STATUS_COMPACTING);
@@ -418,6 +533,7 @@ static void context_usage(void *context, uint64_t used, uint64_t capacity) {
     Agent *a = context;
     a->info.context_used = used;
     a->info.context_capacity = capacity;
+    if (capacity && used < a->info.compact_threshold) a->auto_compact_attempted = false;
 }
 
 static void protocol_error(void *context, const char *text) {
@@ -429,7 +545,8 @@ static void protocol_error(void *context, const char *text) {
 
 static Agent_Protocol_IO protocol_io(Agent *a) {
     return (Agent_Protocol_IO){.context = a, .send = queue_json, .text = answer,
-                              .ready = ready, .session = opened_session, .done = done, .compacted = compacted,
+                              .ready = ready, .steer_delivered = steer_delivered, .steer_removed = steer_removed,
+                              .session = opened_session, .done = done, .compacted = compacted,
                               .control_error = control_error,
                               .error = protocol_error, .usage = context_usage, .tool = record_tool};
 }
@@ -472,7 +589,9 @@ static void free_agent(Agent *a) {
     aids_string_builder_free(&a->line);
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
-    aids_string_builder_free(&a->answer);
+    aids_array_free(&a->live);
+    steer_removed(a, 0);
+    aids_array_free(&a->steering);
     aids_array_free(&a->tools);
     aids_array_free(&a->messages);
     free(a);
@@ -693,6 +812,22 @@ static void poll_agent(Agent *a, int64_t now) {
     if (a->failed) stop_agent(a);
 }
 
+static void auto_compact_agent(Agent *a) {
+    uint32_t threshold = a->info.compact_threshold;
+    if (!threshold || a->auto_compact_attempted || !a->info.context_capacity ||
+        a->info.context_used == AGENT_CONTEXT_UNKNOWN || a->info.context_used < threshold ||
+        !a->info.running || a->starting || a->info.busy || a->opening_prompt || a->question.id ||
+        a->pending_at != a->pending.items.count || !agent_protocol_can_compact(&a->protocol)) return;
+
+    // Do not loop if compaction fails or the new context stays above the threshold.
+    a->auto_compact_attempted = true;
+    a->protocol.io = protocol_io(a);
+    const char *error = compact_agent(a, NULL);
+    a->protocol.io = (Agent_Protocol_IO){0};
+    if (error && error != a->status) status(a, error);
+    if (a->failed) stop_agent(a);
+}
+
 static void deliver_message(Agent *a) {
     if (a->question.id || a->question_reply || !a->info.running || a->starting || !a->messages.count ||
         a->pending_at != a->pending.items.count) return;
@@ -704,7 +839,7 @@ static void deliver_message(Agent *a) {
     if (m->reply_to) n += snprintf(prompt + n, sizeof prompt - (size_t)n, PEER_REPLY, m->reply_to);
     snprintf(prompt + n, sizeof prompt - (size_t)n, "\nSender name: %s\n\n%s", m->name, m->text);
     a->protocol.io = protocol_io(a);
-    const char *error = submit_prompt(a, prompt, steer, AGENT_TRANSCRIPT_PEER);
+    const char *error = submit_prompt(a, prompt, steer, ROW_PEER);
     a->protocol.io = (Agent_Protocol_IO){0};
     // Never re-send a message if the CLI may already have received it.
     if (error && error != a->status) status(a, error);
@@ -733,6 +868,12 @@ static void set_name(Agent *a, Aids_String_Slice name) {
     a->info.name[name.len] = '\0';
 }
 
+static void set_threshold(Agent *a, uint32_t threshold) {
+    if (a->info.compact_threshold == threshold) return;
+    a->info.compact_threshold = threshold;
+    a->auto_compact_attempted = false;
+}
+
 static void set_config(Agent *a, const Agent_Request *r) {
     snprintf(a->info.provider, sizeof a->info.provider, "%s", r->provider);
     snprintf(a->info.model, sizeof a->info.model, "%s", r->model);
@@ -758,6 +899,7 @@ static const char *validate_create(const Agent_Manager *manager, const Agent_Req
     }
     if (!submitted_name(r->name).len) return INVALID_AGENT_NAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
+    if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     return NULL;
 }
 
@@ -772,11 +914,13 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     aids_string_builder_init(&a->line);
     aids_string_builder_init(&a->pending);
     aids_string_builder_init(&a->transcript);
-    aids_string_builder_init(&a->answer);
+    aids_array_init(&a->live, sizeof(History_Row));
+    aids_array_init(&a->steering, sizeof(History_Row));
     aids_array_init(&a->tools, sizeof(Tool_Call));
     aids_array_init(&a->messages, sizeof(Agent_Message));
     set_name(a, submitted_name(r->name));
     set_config(a, r);
+    set_threshold(a, r->compact_threshold);
     status(a, AGENT_STATUS_STOPPED);
     return a;
 }
@@ -786,10 +930,13 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     Aids_String_Slice name = submitted_name(r->name);
     if (!name.len) return INVALID_AGENT_NAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
+    if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     bool restart = config_changed(a, r);
     if (restart && (a->info.busy || a->question.id)) return "Cannot change configuration while the agent is working or waiting for an answer.";
     set_name(a, name);
+    set_threshold(a, r->compact_threshold);
     if (restart) {
+        a->auto_compact_attempted = false;
         bool running = a->info.running;
         stop_agent(a);
         set_config(a, r);
@@ -944,7 +1091,7 @@ static const char *answer_question(Agent *a, const Agent_Request *r) {
             aids_string_builder_init(&prompt); // The agent now owns the allocation.
         } else {
             a->protocol.io = protocol_io(a);
-            error = submit_prompt(a, (const char *)prompt.items.items, false, AGENT_TRANSCRIPT_USER);
+            error = submit_prompt(a, (const char *)prompt.items.items, false, ROW_USER);
         }
     }
     aids_string_builder_free(&prompt);
@@ -1028,10 +1175,10 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
             else if (!(a->opening_prompt = strdup(r->prompt))) error = PROMPT_ALLOCATION_FAILED;
         } else if (a->info.busy == AGENT_IDLE) {
             a->protocol.io = protocol_io(a);
-            error = submit_prompt(a, r->prompt, false, AGENT_TRANSCRIPT_USER);
+            error = submit_prompt(a, r->prompt, false, ROW_USER);
         }
         else if (a->info.busy != AGENT_ACTIVE) error = "Wait for the agent to stop";
-        else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true, AGENT_TRANSCRIPT_USER);
+        else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true, ROW_USER);
         // Claude and AGY redirect within the same session after the active turn stops.
         else {
             char *redirect = strdup(r->prompt);
@@ -1095,6 +1242,74 @@ static bool read_text(Json *entry, const char *key, char *out, size_t capacity) 
     return true;
 }
 
+// Import saved tool rows written before structured reports. Keep one format
+// in memory and write only structured reports on the next workspace save.
+static Json *import_tool_value(const char *text, size_t length) {
+    if (length >= INT_MAX) return NULL;
+    if (length && (*text == '{' || *text == '[')) {
+        struct json_tokener *parser = json_tokener_new();
+        if (!parser) return NULL;
+        json_tokener_set_flags(parser, JSON_TOKENER_STRICT);
+        Json *value = json_tokener_parse_ex(parser, text, (int)length);
+        bool ok = json_tokener_get_error(parser) == json_tokener_success;
+        json_tokener_free(parser);
+        if (ok) return value;
+        json_object_put(value);
+    }
+    return json_object_new_string_len(text, (int)length);
+}
+
+static bool import_transcript(Aids_String_Builder *dst, const char *text, size_t length, const char *provider) {
+    static const char input_heading[] = "Input:\n", output_heading[] = "Output:\n";
+    const char *limit = text + length;
+    for (const char *at = text; at < limit;) {
+        const char *end = memchr(at + 1, AGENT_RECORD_SEPARATOR, (size_t)(limit - at - 1));
+        if (!end) end = limit;
+        const char *body = end;
+        bool tool_row = false;
+        if ((size_t)(end - at) >= sizeof AGENT_TRANSCRIPT_TOOL - 1 &&
+            !memcmp(at, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1)) {
+            const char *heading = memchr(at, '\n', (size_t)(end - at));
+            const char *preview = heading ? memchr(heading + 1, '\n', (size_t)(end - heading - 1)) : NULL;
+            if (preview) { body = preview + 1; tool_row = true; }
+        }
+        if (!append_slice(dst, aids_string_slice_from_parts((const unsigned char *)at, (size_t)(body - at)))) return false;
+        if (tool_row) {
+            if ((size_t)(end - body) >= sizeof TOOL_REPORT_PREFIX - 1 &&
+                !memcmp(body, TOOL_REPORT_PREFIX, sizeof TOOL_REPORT_PREFIX - 1)) {
+                if (!append_slice(dst, aids_string_slice_from_parts((const unsigned char *)body, (size_t)(end - body)))) return false;
+            } else {
+                const char *input = NULL, *output = NULL, *input_end = end;
+                size_t input_len = sizeof input_heading - 1, output_len = sizeof output_heading - 1;
+                if ((size_t)(end - body) >= input_len && !memcmp(body, input_heading, input_len)) {
+                    input = body + input_len;
+                    for (const char *line = input; line < end;) {
+                        if ((size_t)(end - line) >= output_len && !memcmp(line, output_heading, output_len)) {
+                            output = line + output_len;
+                            input_end = line == input ? input : line - 1;
+                            break;
+                        }
+                        line = memchr(line, '\n', (size_t)(end - line));
+                        if (!line) break;
+                        ++line;
+                    }
+                } else if ((size_t)(end - body) >= output_len && !memcmp(body, output_heading, output_len)) {
+                    output = body + output_len;
+                } else if (body < end) output = body;
+                Tool_Call call = {.duration_ms = -1, .elapsed_ms = -1};
+                if (input) call.input = import_tool_value(input, (size_t)(input_end - input));
+                if (output) call.output = import_tool_value(output, (size_t)(end - output));
+                bool ok = (!input || call.input) && (!output || call.output) && append_tool_report(dst, &call, provider);
+                json_object_put(call.input);
+                json_object_put(call.output);
+                if (!ok) return false;
+            }
+        }
+        at = end;
+    }
+    return true;
+}
+
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return true;
     uint64_t version, selected, last_id, last_message;
@@ -1119,9 +1334,14 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_text(entry, STATE_THINKING, r.thinking, sizeof r.thinking) ||
             !read_string(json_object_object_get(entry, STATE_TRANSCRIPT), &transcript, &length) ||
             validate_create(manager, &r)) return false;
+        uint64_t threshold;
+        Json *setting;
+        if (json_object_object_get_ex(entry, STATE_COMPACT_THRESHOLD, &setting)) {
+            if (!read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold)) return false;
+            r.compact_threshold = (uint32_t)threshold;
+        }
         Agent *a = create_agent(manager, &r, (uint32_t)id);
-        if (!a || !append_slice(&a->transcript, aids_string_slice_from_parts(
-                        (const unsigned char *)transcript, length))) return false;
+        if (!a || !import_transcript(&a->transcript, transcript, length, r.provider)) return false;
         a->tool_serial = serial;
         // Missing ownership never grants permission to contact the user.
         uint64_t parent;
@@ -1162,6 +1382,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
         put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&
         put(entry, STATE_THINKING, json_object_new_string(a->info.thinking)) &&
+        (!a->info.compact_threshold || put(entry, STATE_COMPACT_THRESHOLD, json_object_new_uint64(a->info.compact_threshold))) &&
         put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
@@ -1252,7 +1473,10 @@ void agent_manager_tick(Agent_Manager *manager) {
     for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
     agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
     items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) deliver_message(items[i]);
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        auto_compact_agent(items[i]);
+        deliver_message(items[i]);
+    }
     Child **link = &manager->retired;
     while (*link) {
         Child *child = *link;
@@ -1282,11 +1506,18 @@ bool agent_manager_request(Agent_Manager *manager, const Agent_Request *request,
     size_t committed_size = reply->history_end - reply->history_at;
     if (committed_size && !append_slice(history, aids_string_slice_from_parts(
             a->transcript.items.items + reply->history_at, committed_size))) goto failed;
-    Tool_Call *tools = (Tool_Call *)a->tools.items;
-    for (size_t i = 0; i < a->tools.count; ++i) {
-        if (!append_tool(history, &tools[i], true)) goto failed;
+    if (!append_live(history, a, true)) goto failed;
+    const History_Row *steering = (const History_Row *)a->steering.items;
+    for (size_t i = 0; i < a->steering.count; ++i) {
+        const Aids_Array *text = &steering[i].text.items;
+        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_parts(text->items, text->count))) goto failed;
     }
-    if (a->answer.items.count && !append_answer(history, a)) goto failed;
+    const char *unsent = a->redirect ? a->redirect : a->opening_prompt;
+    if (unsent) {
+        size_t start = history->items.count;
+        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_cstr(unsent))) goto failed;
+        redact_history(a, history, start);
+    }
     reply->live_size = history->items.count - committed_size;
     return true;
 

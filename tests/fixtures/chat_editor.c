@@ -237,6 +237,181 @@ static void test_transcript_scroll(void) {
     assert(transcript_scroll.offset == 0);
 }
 
+static void test_auto_compact_threshold(void) {
+    uint32_t value;
+    assert(read_compact_threshold("", &value) && value == 0);
+    assert(read_compact_threshold("0", &value) && value == 0);
+    assert(read_compact_threshold(" 250K ", &value) && value == 250000);
+    assert(read_compact_threshold("250000", &value) && value == 250000);
+    assert(read_compact_threshold("1m", &value) && value == 1000000);
+    assert(read_compact_threshold("1000M", &value) && value == AGENT_AUTO_COMPACT_MAX);
+    assert(!read_compact_threshold("1001M", &value));
+    assert(!read_compact_threshold("-500", &value));
+    assert(!read_compact_threshold("K", &value));
+    assert(!read_compact_threshold("25000000000", &value));
+    assert(!read_compact_threshold("250K tokens", &value));
+
+    char label[80];
+    Agent_Summary agent = {.provider = AGENT_PROVIDER_CLAUDE, .context_used = 300000,
+                           .context_capacity = 1000000, .compact_threshold = 250000};
+    assert(format_context(label, sizeof label, &agent) == 120);
+    assert(strcmp(label, "300K / 250K (120%)") == 0);
+    agent.context_capacity = 0;
+    assert(format_context(label, sizeof label, &agent) == 0);
+    assert(strcmp(label, "n/a / 250K") == 0);
+    agent.context_capacity = 1000000;
+    agent.compact_threshold = 0;
+    assert(format_context(label, sizeof label, &agent) == 30);
+    assert(strcmp(label, "300K / 1M (30%)") == 0);
+}
+
+static bool has_glyph(const Aids_Array *cells, int cp, unsigned style) {
+    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)cells->items;
+    for (size_t i = 0; i < cells->count; ++i) {
+        if (glyphs[i].codepoint == cp && (glyphs[i].style & style) == style) return true;
+    }
+    return false;
+}
+
+static void test_markdown(void) {
+    Aids_Array cells = {.item_size = sizeof(Markdown_Glyph)};
+    const char sample[] = "# Heading\n\n**bold** and *em* with ~~strike~~, `x`, [link](https://site.test), &amp;.\n\n"
+                          "> Quote\n\n3. first\n4. second\n\n- [x] done\n- [ ] open\n\n"
+                          "```sh\n  *raw*\n\n  echo\n```\n\n| Fruit | Count |\n| --- | ---: |\n| Pear | 9 |";
+    Aids_String_Slice text = aids_string_slice_from_cstr(sample);
+    int wide = chat_markdown_layout(text, 64, &cells);
+    assert(wide > 10);
+    assert(has_glyph(&cells, 'H', MARKDOWN_HEADING | MARKDOWN_STRONG));
+    assert(has_glyph(&cells, 'b', MARKDOWN_STRONG));
+    assert(has_glyph(&cells, 'e', MARKDOWN_EM));
+    assert(has_glyph(&cells, 's', MARKDOWN_STRIKE));
+    assert(has_glyph(&cells, 'x', MARKDOWN_CODE));
+    assert(has_glyph(&cells, 'l', MARKDOWN_LINK));
+    assert(has_glyph(&cells, '&', 0));
+    assert(!has_glyph(&cells, '#', 0) && !has_glyph(&cells, '`', 0) && !has_glyph(&cells, '/', 0));
+    assert(has_glyph(&cells, '[', MARKDOWN_DIM) && has_glyph(&cells, 'x', MARKDOWN_DIM));
+    assert(has_glyph(&cells, '3', MARKDOWN_DIM) && has_glyph(&cells, '4', MARKDOWN_DIM));
+    assert(has_glyph(&cells, '*', MARKDOWN_CODE));
+    assert(has_glyph(&cells, 'F', MARKDOWN_STRONG) && has_glyph(&cells, 'C', MARKDOWN_STRONG));
+    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)cells.items;
+    int last_row = -1, code_rows = 0, fruit_row = -1, count_row = -2;
+    for (size_t i = 0; i < cells.count; ++i) {
+        Markdown_Glyph g = glyphs[i];
+        assert(g.row >= last_row && g.row < wide && g.column >= 0 && g.column < 64);
+        last_row = g.row;
+        if (g.style & MARKDOWN_CODE_ROW) ++code_rows;
+        if (g.codepoint == 'F') fruit_row = g.row;
+        if (g.codepoint == 'C') count_row = g.row;
+    }
+    assert(code_rows == 3 && fruit_row == count_row);
+    cells.count = 0;
+    int narrow = chat_markdown_layout(text, 8, &cells);
+    assert(narrow > wide);
+    glyphs = (const Markdown_Glyph *)cells.items;
+    for (size_t i = 0; i < cells.count; ++i) assert(glyphs[i].column >= 0 && glyphs[i].column < 8);
+    cells.count = 0;
+    assert(chat_markdown_layout(aids_string_slice_from_cstr("![alt](https://site.test) <span>"), 80, &cells) == 1);
+    assert(has_glyph(&cells, 'a', MARKDOWN_DIM) && has_glyph(&cells, '<', 0));
+    assert(!has_glyph(&cells, '/', 0));
+    cells.count = 0;
+    assert(chat_markdown_layout(aids_string_slice_from_cstr("one two three"), 7, &cells) == 2);
+    aids_array_free(&cells);
+}
+
+static void expect_tool_report(const char *json, Tool_Icon icon, bool failed, const char *meta,
+                               size_t added, size_t removed, const char *expected) {
+    Aids_String_Builder rendered = {.items.item_size = 1};
+    Tool_Display display;
+    assert(chat_tool_display(aids_string_slice_from_cstr(json), icon, failed, &display, &rendered));
+    assert(strcmp(display.meta, meta) == 0);
+    assert(display.added == added && display.removed == removed && display.diff == (added || removed));
+    assert(rendered.items.count == strlen(expected));
+    assert(!rendered.items.count || memcmp(rendered.items.items, expected, rendered.items.count) == 0);
+    aids_string_builder_free(&rendered);
+}
+
+static void test_tool_reports(void) {
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"output\":{\"details\":{\"diff\":\"-2 old\\n+2 new\\n+3 next\"}}}",
+                       TOOL_EDIT, false, "", 2, 1, "-2 old\n+2 new\n+3 next");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"claude\",\"extra\":{\"structuredPatch\":[{"
+                       "\"oldStart\":5,\"oldLines\":1,\"newStart\":5,\"newLines\":2,\"lines\":[\"-a\",\"+b\",\"+c\"]}]}}",
+                       TOOL_EDIT, false, "", 2, 1, "@@ -5,1 +5,2 @@\n-a\n+b\n+c\n");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"agy\",\"extra\":[{\"type\":\"diff\",\"path\":\"a.c\","
+                       "\"oldText\":\"common\\nold\\ntail\\n\",\"newText\":\"common\\nnew\\ntail\\n\"}]}",
+                       TOOL_EDIT, false, "", 1, 1, "--- a.c\n+++ a.c\n@@ -2,1 +2,1 @@\n-old\n+new\n");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"extra\":{\"oldText\":\"old1\\nkeep\\nold2\\n\",\"newText\":\"new1\\nkeep\\nnew2\\n\"}}",
+                       TOOL_EDIT, false, "", 2, 2, "@@ -1,3 +1,3 @@\n-old1\n+new1\n keep\n-old2\n+new2\n");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"output\":{\"structuredContent\":{\"exit_code\":0,"
+                       "\"wall_time_seconds\":1.2,\"output\":\"done\"}}}", TOOL_SHELL, false, "1.20s", 0, 0, "done");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"durationMs\":1200,\"output\":{\"content\":[{\"type\":\"text\","
+                       "\"text\":\"oops\\nCommand exited with code 2\"}]}}",
+                       TOOL_SHELL, true, "exit 2  1.20s", 0, 0, "oops\nCommand exited with code 2");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"claude\",\"elapsedMs\":410,\"extra\":{\"stdout\":\"hi\",\"stderr\":\"oops\",\"exitCode\":1}}",
+                       TOOL_SHELL, true, "exit 1  ~0.41s", 0, 0, "hi\n\nStderr:\noops");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"agy\",\"extra\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"hello\"}}]}",
+                       TOOL_SHELL, false, "", 0, 0, "hello");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"claude\",\"extra\":{\"file\":{\"startLine\":20,\"numLines\":2,\"content\":\"a\\nb\"}}}",
+                       TOOL_READ, false, "L20-21", 0, 0, "a\nb");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"input\":{\"offset\":12},\"output\":{\"content\":[{\"type\":\"text\",\"text\":\"a\\nb\\n\"}]}}",
+                       TOOL_READ, false, "L12-13", 0, 0, "a\nb\n");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"agy\",\"output\":{\"matchCount\":3,\"content\":\"matches\"}}",
+                       TOOL_SEARCH, false, "3 matches", 0, 0, "matches");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"output\":{\"content\":[{\"type\":\"text\","
+                       "\"text\":\"a.c-3- context\\na.c:4: match\\na.c:7: match\"}]}}",
+                       TOOL_SEARCH, false, "2 matches", 0, 0, "a.c-3- context\na.c:4: match\na.c:7: match");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"input\":{\"oldText\":\"a\",\"newText\":\"b\"},\"output\":\"Changed\"}",
+                       TOOL_EDIT, false, "", 0, 0, "Changed");
+}
+
+static void test_compact_tool_group(void) {
+    const char transcript[] = AGENT_TRANSCRIPT_ASSISTANT "Before tools"
+        AGENT_TRANSCRIPT_TOOL "1 Read" AGENT_TOOL_DONE_LABEL "\np.c\nContents"
+        AGENT_TRANSCRIPT_TOOL "2 Write" AGENT_TOOL_RUNNING_LABEL "\np.c\n"
+        AGENT_TRANSCRIPT_ASSISTANT "Between tools"
+        AGENT_TRANSCRIPT_TOOL "3 bash" AGENT_TOOL_UNFINISHED_LABEL "\nmake\n";
+    chat_width = 300;
+    transcript_dirty_at = 0;
+    assert(measure_transcript(transcript, 0, 200));
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 5);
+    assert(!rows[0].tool && rows[1].tool && rows[2].tool && !rows[3].tool && rows[4].tool);
+    assert(rows[1].height == ui(TOOL_ROW_HEIGHT));
+    assert(rows[2].y == rows[1].y + rows[1].height);
+    assert(rows[3].y == rows[2].y + rows[2].height + ui(BUBBLE_GAP));
+    const char *row = transcript + rows[1].byte;
+    assert(next_message(&row).tool_state == AGENT_TOOL_COMPLETE);
+    assert(next_message(&row).tool_state == AGENT_TOOL_RUNNING);
+    row = transcript + rows[4].byte;
+    assert(next_message(&row).tool_state == AGENT_TOOL_UNFINISHED);
+    aids_array_free(&transcript_glyphs);
+    aids_array_free(&transcript_rows);
+}
+
+static void test_markdown_transcript(void) {
+    const char first[] = AGENT_TRANSCRIPT_USER "**Copy this**" AGENT_TRANSCRIPT_ASSISTANT "streaming";
+    const char next[] = AGENT_TRANSCRIPT_USER "**Copy this**" AGENT_TRANSCRIPT_ASSISTANT "streaming `code`";
+    chat_width = 300;
+    transcript_dirty_at = 0;
+    assert(measure_transcript(first, 0, 200));
+    assert(transcript_rows.count == 2 && !has_glyph(&transcript_glyphs, 'c', MARKDOWN_CODE));
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    int assistant_y = rows[1].y;
+    transcript_dirty_at = sizeof first - 1;
+    assert(measure_transcript(next, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 2 && rows[1].y == assistant_y);
+    assert(has_glyph(&transcript_glyphs, 'c', MARKDOWN_CODE));
+    const char *p = next;
+    Chat_Message message = next_message(&p);
+    mouse = (Vector2){20, 25};
+    mouse_pressed = true;
+    assert(handle_message_hover(message.text, (Rectangle){16, 20, 100, 50}, 0, 200));
+    assert(strcmp(clipboard, "**Copy this**") == 0);
+    mouse_pressed = false;
+    aids_array_free(&transcript_glyphs);
+    aids_array_free(&transcript_rows);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 || argv[1][0] != '/' || setenv("XDG_STATE_HOME", argv[1], 1) != 0) {
         fputs("Use make test-chat-editor to run with temporary state.\n", stderr);
@@ -326,25 +501,29 @@ int main(int argc, char **argv) {
     mouse_pressed = true;
     assert(handle_message_hover(message.text, bubble, 30, 65));
     assert(strcmp(clipboard, "one\ncaf\xc3\xa9") == 0);
-    assert(copy_notice_until == COPY_NOTICE_SECONDS);
+    chat_width = 200;
+    Aids_String_Slice detail = aids_string_slice_from_cstr("123456789");
+    int one_row = layout_tool_details(detail, false, 0, 0, 200, false);
     chat_width = 100;
-    assert(layout_bubble(message, 0, 0, 200, false) == 2 * line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP);
-    Chat_Message wide = {.text = {(unsigned char *)"123456789", 9}, .user = true};
-    int one_row = line_height + 2 * BUBBLE_PADDING + BUBBLE_GAP;
-    assert(layout_bubble(wide, 0, 0, 200, false) == one_row);
-    chat_width = 84;
-    assert(layout_bubble(wide, 0, 0, 200, false) == one_row + line_height);
+    assert(layout_tool_details(detail, false, 0, 0, 200, false) > one_row);
     message = next_message(&cursor);
-    assert(message.tool_serial == 1 && message.tool_failed && message.heading.len == strlen("Read [Failed]"));
+    assert(message.tool_serial == 1 && message.tool_state == AGENT_TOOL_FAILED);
+    assert(message.tool_name.len == strlen("Read") && chat_tool_icon(message.tool_name) == TOOL_READ);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("functions.bash")) == TOOL_SHELL);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("Apply patch")) == TOOL_EDIT);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("Search files")) == TOOL_SEARCH);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("unknown")) == TOOL_GENERIC);
     assert(message.preview.len == strlen("notes.txt") && memcmp(message.preview.str, "notes.txt", message.preview.len) == 0);
     assert(message.text.len == strlen("Output:\nuseful text"));
-    int collapsed = layout_transcript_row(message, 0, 0, 200, false);
+    Tool_Display info = {0};
+    int collapsed = layout_tool_row(message, message.text, &info, 0, 0, 200, false, true, true);
+    assert(collapsed == ui(TOOL_ROW_HEIGHT));
     tool_override = 1;
-    assert(layout_transcript_row(message, 0, 0, 200, false) > collapsed);
+    assert(layout_tool_row(message, message.text, &info, 0, 0, 200, false, true, true) > collapsed);
     all_tools_open = true;
-    assert(layout_transcript_row(message, 0, 0, 200, false) == collapsed);
+    assert(layout_tool_row(message, message.text, &info, 0, 0, 200, false, true, true) == collapsed);
     tool_override = 0;
-    assert(layout_transcript_row(message, 0, 0, 200, false) > collapsed);
+    assert(layout_tool_row(message, message.text, &info, 0, 0, 200, false, true, true) > collapsed);
     all_tools_open = false;
     message = next_message(&cursor);
     assert(!message.user && !message.tool_serial && message.text.len == strlen("streaming") && !*cursor);
@@ -352,11 +531,15 @@ int main(int argc, char **argv) {
     assert(strcmp(clipboard, "streaming") == 0);
     mouse_pressed = false;
 
-    cursor = AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;
+    cursor = AGENT_TRANSCRIPT_QUEUED "waiting" AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;
+    Chat_Message pending = next_message(&cursor);
+    assert(pending.queued && !pending.user && pending.text.len == strlen("waiting"));
     assert(next_message(&cursor).user);
     assert(next_message(&cursor).text.len == 0 && !*cursor);
     strcpy(view.status, AGENT_STATUS_WORKING);
-    assert(strcmp(chat_status(), "Thinking.") == 0);
+    assert(!chat_status());
+    strcpy(view.status, AGENT_STATUS_REDIRECTING);
+    assert(!chat_status());
     strcpy(view.status, "CLI exited");
     assert(strcmp(chat_status(), view.status) == 0);
     view.agents[0].busy = AGENT_IDLE;
@@ -380,5 +563,10 @@ int main(int argc, char **argv) {
     test_composer_actions();
     test_question_keys();
     test_delete_reply();
-    puts("PASS: chat editor, question shortcuts, dictation, message layout and copy, scrolling, status, and actions");
+    test_markdown();
+    test_markdown_transcript();
+    test_compact_tool_group();
+    test_tool_reports();
+    test_auto_compact_threshold();
+    puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");
 }

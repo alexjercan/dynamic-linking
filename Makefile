@@ -10,6 +10,8 @@ CRYPTO_CFLAGS = $(shell pkg-config --cflags libcrypto)
 CRYPTO_LIBS = $(shell pkg-config --libs libcrypto)
 HTTP_CFLAGS = $(shell pkg-config --cflags libllhttp)
 HTTP_LIBS = $(shell pkg-config --libs libllhttp)
+MARKDOWN_CFLAGS = $(shell pkg-config --cflags md4c)
+MARKDOWN_LIBS = $(shell pkg-config --libs md4c)
 AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c
 AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h
 PI_EXTENSION = modules/agent/agent-mcp.ts
@@ -17,12 +19,12 @@ LOADER_HDR = src/module.h src/command.h src/ui.h
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
-CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c
-CHAT_HDR = $(AGENT_HDR) modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h
+CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_tool.c
+CHAT_HDR = $(AGENT_HDR) modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/chat_markdown.h modules/agent/chat_tool.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
-CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
+CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS) $(MARKDOWN_CFLAGS)
 CHAT_FLAGS = $(CHAT_CFLAGS) -fPIC -shared -Wl,-z,defs
-CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -pthread
+CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) $(MARKDOWN_LIBS) -pthread
 
 .PHONY: all run test-chat-editor
 all: build/clanker

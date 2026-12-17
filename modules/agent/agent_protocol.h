@@ -33,11 +33,15 @@ typedef enum {
     AGENT_TOOL_UNFINISHED,
 } Agent_Tool_State;
 
+struct json_object;
+
 typedef struct {
     void *context;
     bool (*send)(void *, const char *json_line_without_newline);
     void (*text)(void *, const char *text, bool append);
     void (*ready)(void *);
+    void (*steer_delivered)(void *);
+    void (*steer_removed)(void *, int64_t request_id); // Zero removes all queued steering.
     bool (*session)(void *, const char *id);
     void (*done)(void *, bool cancelled);
     void (*compacted)(void *, const char *error); // NULL on confirmed compaction.
@@ -45,7 +49,8 @@ typedef struct {
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
     void (*tool)(void *, const char *id, const char *name, Agent_Tool_State state,
-                 const char *preview, const char *input, const char *output);
+                 const char *preview, struct json_object *input, struct json_object *output,
+                 struct json_object *extra, int64_t duration_ms); // Negative if not reported.
 } Agent_Protocol_IO;
 
 /* Zero-initialize before start. Treat fields as private. */
@@ -65,6 +70,9 @@ typedef struct Agent_Protocol {
     unsigned backend;
     unsigned phase;
     bool streaming_text;
+    bool turn_has_text;
+    bool stats_cancelled;
+    bool pi_initial_user;
     bool denied_permission;
     bool cancel_requested;
     bool compact_confirmed;
@@ -82,11 +90,12 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io);
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
+bool agent_protocol_can_compact(const Agent_Protocol *p);
 /* Returns an error if the request could not start. Completion is asynchronous. */
 const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity);
 bool agent_protocol_cancel(Agent_Protocol *p);
 bool agent_protocol_can_steer(const Agent_Protocol *p);
-bool agent_protocol_steer(Agent_Protocol *p, const char *message);
+bool agent_protocol_steer(Agent_Protocol *p, const char *message, int64_t *request_id);
 void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);

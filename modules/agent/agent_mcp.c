@@ -181,6 +181,7 @@ static bool read_edit(Json *args, size_t count, Agent_Request *r, const char **p
 }
 
 static bool merge_edit(Agent_Request *r, const Agent_Summary *current, const char *provider) {
+    r->compact_threshold = current->compact_threshold;
     const char *separator = strcmp(current->provider, AGENT_PROVIDER_PI) == 0 ?
         strchr(current->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
     if (!r->name[0]) memcpy(r->name, current->name, sizeof r->name);

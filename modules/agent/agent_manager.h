@@ -8,8 +8,9 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 8u
+#define AGENT_MANAGER_STATE_VERSION 12u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
+#define AGENT_AUTO_COMPACT_MAX 1000000000u
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
@@ -34,12 +35,16 @@
 #define AGENT_TRANSCRIPT_USER AGENT_RECORD_PREFIX "You: "
 #define AGENT_TRANSCRIPT_ASSISTANT AGENT_RECORD_PREFIX "Agent: "
 #define AGENT_TRANSCRIPT_PEER AGENT_RECORD_PREFIX "Peer: "
+#define AGENT_TRANSCRIPT_QUEUED AGENT_RECORD_PREFIX "Queued: "
 /* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
 #define AGENT_TOOL_NAME_CAP 96
 #define AGENT_TOOL_HEADING_CAP (AGENT_TOOL_NAME_CAP + 32)
 #define AGENT_TOOL_PREVIEW_CAP 81
+#define AGENT_TOOL_RUNNING_LABEL " [Running]"
+#define AGENT_TOOL_DONE_LABEL " [Done]"
 #define AGENT_TOOL_FAILED_LABEL " [Failed]"
+#define AGENT_TOOL_UNFINISHED_LABEL " [Unfinished]"
 
 /* A request with this id targets the selected agent. */
 #define AGENT_SELECTED_ID 0u
@@ -126,6 +131,7 @@ typedef struct {
     uint64_t history_at;
     uint32_t question_id;
     Agent_Question_Answer answers[AGENT_QUESTION_LIMIT];
+    uint32_t compact_threshold; // CREATE/EDIT: token count; zero disables Clanker's threshold.
 } Agent_Request;
 
 typedef struct {
@@ -136,6 +142,7 @@ typedef struct {
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
     uint32_t waiting, parent_id;
+    uint32_t compact_threshold;
 } Agent_Summary;
 
 typedef struct {

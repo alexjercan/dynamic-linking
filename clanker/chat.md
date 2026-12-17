@@ -12,7 +12,7 @@ fish`, run `make` and `./build/clanker`, then type the registration commands.
 The loader itself starts empty. To register only Agents, type:
 
 ```text
-register modules/agent/chat.c modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent-mcp.ts modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h src/module.h src/command.h src/ui.h vendor/aids.h -- clang -std=c17 -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,defs {source} modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c -o {output} -lraylib -ljson-c -lcurl -lcrypto -lllhttp -pthread
+register modules/agent/chat.c modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_markdown.h modules/agent/chat_tool.c modules/agent/chat_tool.h modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent-mcp.ts modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h src/module.h src/command.h src/ui.h vendor/aids.h -- clang -std=c17 -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,defs {source} modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_tool.c -o {output} -lraylib -ljson-c -lcurl -lcrypto -lllhttp -lmd4c -pthread
 ```
 
 The Agents module owns the registry inside Clanker and launches each provider
@@ -26,13 +26,14 @@ can also use [Clanker MCP](agent-mcp.md) to work with each other.
 1. Open the Agents menu on the right and click **+ New Agent**.
 2. Enter a name, then select Pi, Claude Code, or AGY under **Harness**.
 3. Select a model from that harness's list and choose a thinking level.
-4. Click **Create Agent**.
+4. Optionally enter an **Auto-compact at** threshold, such as `250K`.
+5. Click **Create Agent**.
 
 Click the three dots on a card to open **Edit Agent**. Name changes keep the
 session. Changing the harness, model, or thinking level clears the session and
 keeps the visible messages. A stopped agent stays stopped until the next prompt.
 The fresh session does not get the old conversation as input. Wait until the current turn finishes before
-changing the session settings.
+changing the session settings. Changing only **Auto-compact at** keeps the session.
 
 To remove an agent and its chat history, click the three dots on its card,
 click **Delete**, then confirm with **Delete Agent**. Stop the agent's current
@@ -53,9 +54,9 @@ are unchanged.
   stay open. Cancel does not undo changes the agent already made.
 - To steer the agent, send another message while it works. Pi uses the message
   before its next model call. Claude Code and AGY stop the current turn, then
-  use the new message in the same session. The chat shows **Redirecting...**
-  while they stop. Click the stop button or press Esc during that step to
-  discard the redirect.
+  use the new message in the same session. The new message is marked **Queued**
+  until it is delivered. Click the stop button or press Esc while Claude Code
+  or AGY stops the current turn to discard the redirect.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
   to scroll longer drafts.
 - To scroll the chat, use the mouse wheel, Page Up and Page Down, or the thin
@@ -65,21 +66,31 @@ are unchanged.
 - Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
   and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
-- Click a message to copy its text to the clipboard. Use Ctrl+V to paste it.
-- While an agent works, an animated **Thinking...** indicator appears above
-  the prompt. Tool rows show the name, status, and a short preview from the
-  tool input, such as a description, the first line of a command, or a file
-  path. Clanker does not call a model to make the preview. Rows are green
-  unless the harness reports a failure, in which case they are red.
-- Click a tool row to inspect the input and result the harness reported. Click
-  again to collapse it, or use Ctrl+O to expand or collapse all tool rows.
-  Tool calls stay in the transcript after the turn ends.
+- Messages display Markdown headings, lists, task lists, quotes, code, emphasis,
+  links, and tables. Links are labels, and images show their alt text. Clanker
+  does not open links, fetch images, or render HTML. Tool details stay plain text.
+- Click a message to copy its original Markdown to the clipboard. Use Ctrl+V to paste it.
+- The agent line shows **Working** without a separate activity message.
+  Consecutive tool calls appear in a compact list. A running tool has a spinner
+  in its own row, not a completion percentage. Hover over the left or right
+  icon to see the tool name or status in the same row.
+- Click a tool row to expand it. Where the harness provides the data, the row
+  shows line ranges, match counts, command duration, or edit counts. Failed
+  commands also show a reported nonzero exit code. `~` marks elapsed time
+  observed by Clanker, not reported by the harness.
+  Expanded rows show readable file or command output. Diffs use colored rows
+  and separate old and new line numbers when the patch includes a range. Diffs
+  use only the tool's reported patch or before-and-after text. Clanker does not
+  reread files or check the worktree to guess a diff. Saved tool rows are
+  converted on workspace reopen. Ctrl+O toggles all rows.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
   Use the wheel over the sidebar to scroll its list.
 - The line above the prompt shows the agent, status, model, thinking, provider,
-  and harness. The line below shows context use in tokens and as a percentage.
-  It shows `n/a` for unavailable values. A `~` marks Pi's estimated count.
+  and harness. The line below shows context use in tokens and as a percentage
+  of the auto-compact threshold, or of the model's window if no threshold is set.
+  The percentage can exceed 100%, but the bar stays full. It shows `n/a` for
+  unavailable values. A `~` marks Pi's estimated count.
 - Resize the window to change the visible transcript area.
 
 ### Compact a conversation
@@ -97,6 +108,18 @@ AGY must advertise `compact` for the live ACP session. AGY does not report a
 compaction completion event, so Clanker checks for a decrease in reported
 context usage. If that cannot be confirmed, Clanker reports it. Clanker does
 not run offline compaction or send an ordinary model prompt as a substitute.
+
+Set **Auto-compact at** in New Agent or Edit Agent to compact sooner. Enter a
+whole token count or use `K` for thousands or `M` for millions. For example,
+`250K` means 250,000 tokens. That value is the limit shown in the context meter,
+not a change to the model's context window. Leave the field blank or enter `0`
+to leave compaction timing to the harness.
+
+Clanker checks the reported usage when the agent is idle and not waiting for an
+answer. It tries once when usage reaches or exceeds the threshold, before
+delivering queued agent messages. It does not keep retrying if compaction fails
+or the count stays high. The next reported count below the threshold re-enables
+the trigger. AGY must advertise live compaction before Clanker tries it.
 
 The chat uses the [Gruber Darker](https://github.com/blazkowolf/gruber-darker.nvim)
 color palette. The chat and loader use Iosevka Term Regular from v34.9.0, subset

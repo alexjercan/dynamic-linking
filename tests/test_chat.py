@@ -43,14 +43,14 @@ class Request(Structure):
     _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
                 ("prompt", c_char_p), ("name", c_char * NAME_CAP),
                 ("history_id", c_uint32), ("history_at", c_uint64),
-                ("question_id", c_uint32), ("answers", QuestionAnswer * 3)]
+                ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32)]
 
 
 class Summary(Structure):
     _fields_ = [("id", c_uint32), ("running", c_uint32), ("busy", c_uint32),
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
-                ("waiting", c_uint32), ("parent_id", c_uint32)]
+                ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32)]
 
 
 class Reply(Structure):
@@ -125,15 +125,15 @@ def package_flags(work, *packages):
 def register_chat(app, work, source):
     runtime = [AGENT_MODULE / name for name in (
         "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c",
-        "agent_workspace.c", "voice_transcribe.c", "connection_probe.c",
+        "agent_workspace.c", "voice_transcribe.c", "connection_probe.c", "chat_markdown.c", "chat_tool.c",
     )]
     watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
         "agent_protocol.h", "agent_mcp.h", "agent_mcp_http.h", "agent-mcp.ts", "voice_capture.h",
-        "agent_workspace.h", "voice_transcribe.h", "connections.h",
+        "agent_workspace.h", "voice_transcribe.h", "connections.h", "chat_markdown.h", "chat_tool.h",
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
     if source == CHAT_FIXTURE:
         watch += (AGENT_MODULE / "chat.c",)
-    flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp")
+    flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp", "md4c")
     command = ("register", source, *watch, "--", "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
                "-fPIC", "-shared", "-Wl,-z,defs", "{source}", *runtime, "-o", "{output}", "-pthread", *flags)
     send(app, " ".join(map(str, command)) + "\n")
@@ -212,9 +212,14 @@ def test_chat(work, display, state_home):
             ):
                 transcript = request(path, GET, id).transcript
                 assert transcript.count(b"\x1eTool: ") == 1
-                assert title + b"\n" + preview + b"\nInput:\n" in transcript
+                assert title + b"\n" + preview + b"\n@tool\n" in transcript
                 assert output in transcript
-                assert transcript.index(b"\x1eTool: ") < transcript.index(b"\x1eAgent: ")
+                assert transcript.count(b"\x1eAgent: Before the tool.") == 1
+                assert transcript.index(b"\x1eAgent: Before the tool.") < transcript.index(b"\x1eTool: ")
+                assert transcript.index(b"\x1eTool: ") < transcript.index(b" turn 1: First message")
+            assert b'"startLine":12,"numLines":1,"content":"line from file"' in request(path, GET, 1).transcript
+            assert b'"durationMs":1200' in request(path, GET, 2).transcript
+            assert b'"text":"ACP result body"' in request(path, GET, 3).transcript
             expect_context(path, 1, 160, 200000)
             expect_context(path, 2, 123, 300000)
             expect_context(path, 3, 314, 1048576)
@@ -227,6 +232,7 @@ def test_chat(work, display, state_home):
             wait_for(app, path / "chat-held", "ready")
             until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
             live_before = request(path, GET, 1)
+            assert live_before.transcript.rindex(b"\x1eAgent: Before the tool.") < live_before.transcript.rindex(b"\x1eTool: ")
             delta = request(path, GET, 1, history_id=1, history_at=live_before.history_end)
             assert delta.history_at == delta.history_end == live_before.history_end
             assert delta.transcript == live_before.transcript[live_before.history_end:]
@@ -321,18 +327,35 @@ def test_chat(work, display, state_home):
                 assert live.ok and live.agent(id).busy
                 until(lambda: b"Partial answer" in request(path, GET, id).transcript, "partial answer")
                 if provider == b"pi":
-                    assert request(path, PROMPT, id, prompt=b"Queue without finishing").ok
+                    pending = request(path, PROMPT, id, prompt=b"Queue without finishing")
+                    assert pending.ok and b"\x1eQueued: Queue without finishing" in pending.transcript
+                    assert b"\x1eYou: Queue without finishing" not in pending.transcript
                 assert request(path, CANCEL, id).ok
-                until(lambda: completed(path, id, b"Partial answer\n[Turn cancelled]"), "turn cancelled")
-                assert request(path, GET, id).agent(id).running
+                until(lambda: completed(path, id, b"[Turn cancelled]"), "turn cancelled")
+                cancelled = request(path, GET, id)
+                partial = cancelled.transcript.rindex(b"Partial answer")
+                marker = cancelled.transcript.rindex(b"[Turn cancelled]")
+                assert partial < marker and cancelled.agent(id).running
+                if provider == b"pi":
+                    assert b"Queue without finishing" not in cancelled.transcript
                 assert request(path, CANCEL, id).ok  # The turn may already be done when Cancel arrives.
 
                 assert request(path, PROMPT, id, prompt=b"Wait for steering").ok
                 direction = b"Change direction:\n" + b"Keep this line.\n" * 400 + b"End of redirect."
-                assert request(path, PROMPT, id, prompt=direction).ok
+                if provider == b"pi":
+                    (path / "pi-hold-steering").touch()
+                pending = request(path, PROMPT, id, prompt=direction)
+                assert pending.ok and b"\x1eQueued: " + direction in pending.transcript
+                assert b"\x1eYou: " + direction not in pending.transcript
+                if provider == b"pi":
+                    waiting = request(path, GET, id)
+                    assert b"\x1eQueued: " + direction in waiting.transcript
+                    assert b"\x1eYou: " + direction not in waiting.transcript
+                    (path / "pi-deliver-steering").touch()
                 until(lambda: completed(path, id, b": " + direction), "long steered or redirected answer")
                 transcript = request(path, GET, id).transcript
                 assert transcript.count(b"\x1eYou: " + direction) == 1
+                assert b"\x1eQueued: " + direction not in transcript
                 assert transcript.count(b"[Turn cancelled]") == (1 if provider == b"pi" else 2)
                 prompt(path, id, b"Next prompt", b": Next prompt")
 
@@ -346,6 +369,13 @@ def test_chat(work, display, state_home):
             assert context_of(request(path, GET, 1), 1) == (100, 200000)
             assert context_of(request(path, GET, 4), 4) == (100, 100000)
             assert context_of(request(path, GET, 3), 3) == (100, 1048576)
+            for id, config in ((1, claude), (3, agy)):
+                before = launches(path)
+                assert request(path, EDIT, id, name=b"Auto compact", compact_threshold=200, **config).ok
+                prompt(path, id, b"Cross the threshold", b": Cross the threshold")
+                until(lambda: request(path, GET, id).status == b"Context compacted.", "automatic compaction")
+                assert launches(path) == before
+                assert context_of(request(path, GET, id), id)[0] == 100
             assert not request(path, COMPACT, 3, prompt=b"Focus on tests").ok
             (path / "agy-compact-unconfirmed").touch()
             assert request(path, COMPACT, 3).ok
@@ -353,10 +383,15 @@ def test_chat(work, display, state_home):
             assert request(path, GET, 3).agent(3).running
             unavailable = request(path, COMPACT, 3)
             assert not unavailable.ok and b"did not advertise" in unavailable.status
+            assert request(path, EDIT, 3, name=b"AGY threshold", compact_threshold=50, **agy).ok
+            prompt(path, 3, b"No native command advertised", b": No native command advertised")
+            assert request(path, GET, 3).status == b"Ready"
 
             assert request(path, PROMPT, 2, prompt=b"Delay cancellation").ok
             redirected = request(path, PROMPT, 2, prompt=b"Discard this redirect")
             assert redirected.ok and redirected.status == b"Redirecting..."
+            assert b"\x1eQueued: Discard this redirect" in redirected.transcript
+            assert b"\x1eYou: Discard this redirect" not in redirected.transcript
             stopped = request(path, CANCEL, 2)
             assert stopped.ok and stopped.status == b"Cancelling..."
             (path / "cancel-release").touch()
@@ -380,10 +415,26 @@ def test_chat(work, display, state_home):
             assert removed_selected.ok and removed_selected.id == removed_selected.selected == 2
             assert removed_selected.transcript == selected_history
             assert [agent.id for agent in removed_selected.agents[:removed_selected.count]] == [2, 3]
-            new = request(path, CREATE, name=b"New Pi", **pi)
+            new = request(path, CREATE, name=b"New Pi", compact_threshold=246, **pi)
             assert new.ok and new.id == new.selected == 5 > new.count
             assert [agent.id for agent in new.agents[:new.count]] == [2, 3, 5]
-            prompt(path, 5, b"After deletion", b"pi turn 1: After deletion")
+            assert new.agent(5).compact_threshold == 246
+            prompt(path, 5, b"Below threshold", b"pi turn 1: Below threshold")
+            assert request(path, GET, 5).status == b"Ready"
+            for n in (2, 3):
+                message = f"Pi crosses threshold {n}".encode()
+                prompt(path, 5, message, message)
+                until(lambda: request(path, GET, 5).status == b"Context compacted.", "Pi automatic compaction")
+                assert context_of(request(path, GET, 5), 5)[0] == 100
+            (path / "pi-compact-high-estimate").touch()
+            prompt(path, 5, b"Compaction stays above threshold", b"pi turn 4:")
+            until(lambda: request(path, GET, 5).status == b"Context compacted.", "Pi high compaction estimate")
+            assert context_of(request(path, GET, 5), 5)[0] == 999
+            prompt(path, 5, b"Do not loop", b"pi turn 5: Do not loop")
+            assert request(path, GET, 5).status == b"Ready"
+            pid = launches(path)[-1].split()[1]
+            inputs = (path / f"mcp-input-{pid}.jsonl").read_text().splitlines()
+            assert inputs.count('["compact", null]') == 3
             assert_no_registry_socket(path)
 
             pids = [int(line.split()[1]) for line in launches(path)]
@@ -398,6 +449,7 @@ def test_chat(work, display, state_home):
             # Let held fake CLIs finish and see EOF even if an assertion fails.
             (path / "chat-release").touch()
             (path / "cancel-release").touch()
+            (path / "pi-deliver-steering").touch()
             if app.poll() is None:
                 app.terminate()
             app.wait(timeout=5)

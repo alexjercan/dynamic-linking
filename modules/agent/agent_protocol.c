@@ -71,6 +71,7 @@
 #define KEY_COMMAND "command"
 #define KEY_PATH "path"
 #define KEY_FILE_PATH "file_path"
+#define KEY_FILE_PATH_CAMEL "filePath"
 #define KEY_QUERY "query"
 #define KEY_PATTERN "pattern"
 #define KEY_URL "url"
@@ -86,6 +87,7 @@
 #define CLAUDE_TOOL_USE "tool_use"
 #define CLAUDE_TOOL_RESULT "tool_result"
 #define CLAUDE_KEY_TOOL_USE_ID "tool_use_id"
+#define CLAUDE_KEY_TOOL_USE_RESULT "tool_use_result"
 #define CLAUDE_KEY_INPUT "input"
 #define CLAUDE_TYPE_STREAM_EVENT "stream_event"
 #define CLAUDE_TYPE_ASSISTANT "assistant"
@@ -104,7 +106,9 @@
 #define CLAUDE_ABORTED_STREAMING "aborted_streaming"
 #define CLAUDE_ABORTED_TOOLS "aborted_tools"
 #define CLAUDE_EVENT_MESSAGE_START "message_start"
+#define CLAUDE_EVENT_BLOCK_START "content_block_start"
 #define CLAUDE_EVENT_BLOCK_DELTA "content_block_delta"
+#define CLAUDE_KEY_CONTENT_BLOCK "content_block"
 #define CLAUDE_DELTA_TEXT "text_delta"
 #define CLAUDE_KEY_EVENT "event"
 #define CLAUDE_KEY_DELTA "delta"
@@ -129,9 +133,12 @@
 #define PI_TYPE_MESSAGE_END "message_end"
 #define PI_TYPE_AGENT_SETTLED "agent_settled"
 #define PI_TOOL_START "tool_execution_start"
+#define PI_TOOL_UPDATE "tool_execution_update"
+#define PI_KEY_PARTIAL_RESULT "partialResult"
 #define PI_TOOL_END "tool_execution_end"
 #define PI_KEY_TOOL_NAME "toolName"
 #define PI_KEY_TOOL_RESULT "result"
+#define PI_KEY_TOOL_DURATION "durationMs"
 #define PI_KEY_IS_ERROR "isError"
 #define PI_COMMAND_PROMPT "prompt"
 #define PI_COMMAND_STEER "steer"
@@ -208,7 +215,7 @@
 
 enum { CLAUDE = 1, PI, AGY };
 enum { INITIALIZE = 1, OPEN_SESSION, SET_MODEL, SET_THINKING, VERIFY_SESSION, START_CONTEXT,
-       IDLE, TURN, COMPACT, COMPACT_CONTEXT, FAILED };
+       IDLE, TURN, TURN_CONTEXT, COMPACT, COMPACT_CONTEXT, FAILED };
 
 typedef struct json_object Json;
 
@@ -471,16 +478,10 @@ static Json *first_field(Json *obj, const char *first, const char *second)
     return value ? value : get(obj, second);
 }
 
-static const char *tool_detail(Json *obj)
-{
-    const char *value = str(obj);
-    return value ? value : obj ? json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PRETTY) : NULL;
-}
-
 static const char *tool_preview(Json *input)
 {
     static const char *const keys[] = {
-        KEY_DESCRIPTION, KEY_COMMAND, KEY_FILE_PATH, KEY_PATH, KEY_QUERY, KEY_PATTERN, KEY_URL,
+        KEY_COMMAND, KEY_FILE_PATH, KEY_FILE_PATH_CAMEL, KEY_PATH, KEY_QUERY, KEY_PATTERN, KEY_URL, KEY_DESCRIPTION,
     };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
         const char *value = field(input, keys[i]);
@@ -492,10 +493,10 @@ static const char *tool_preview(Json *input)
 }
 
 static void tool(Agent_Protocol *p, const char *id, const char *name, Agent_Tool_State state,
-                 Json *input, Json *output)
+                 Json *input, Json *output, Json *extra, Json *duration)
 {
-    if (present(id)) p->io.tool(p->io.context, id, name, state, tool_preview(input),
-                               tool_detail(input), tool_detail(output));
+    int64_t duration_ms = json_object_is_type(duration, json_type_int) ? json_object_get_int64(duration) : -1;
+    if (present(id)) p->io.tool(p->io.context, id, name, state, tool_preview(input), input, output, extra, duration_ms);
 }
 
 static bool read_count(Json *obj, const char *key, uint64_t *value)
@@ -575,7 +576,10 @@ static void control_error(Agent_Protocol *p, bool cancel_rejected, const char *m
 
 static void text(Agent_Protocol *p, const char *value, bool append)
 {
-    if (present(value)) p->io.text(p->io.context, value, append);
+    if (present(value)) {
+        p->turn_has_text = true;
+        p->io.text(p->io.context, value, append);
+    }
 }
 
 /* Emit a complete assistant message, with only text blocks visible. */
@@ -706,6 +710,7 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
 static bool send_prompt(Agent_Protocol *p, const char *prompt, unsigned phase)
 {
     p->streaming_text = false;
+    p->turn_has_text = false;
     p->denied_permission = false;
     if (p->backend == AGY) {
         Json *params = session_params(p);
@@ -727,6 +732,7 @@ static bool send_prompt(Agent_Protocol *p, const char *prompt, unsigned phase)
         json_object_object_add(frame, KEY_MESSAGE, message);
         json_object_object_add(frame, CLAUDE_KEY_PARENT_TOOL, NULL);
     } else {
+        p->pi_initial_user = true;
         put_string(frame, KEY_TYPE, PI_TYPE_PROMPT);
         put_string(frame, KEY_MESSAGE, prompt);
     }
@@ -739,10 +745,15 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
     return p->phase == IDLE && prompt && send_prompt(p, prompt, TURN);
 }
 
+bool agent_protocol_can_compact(const Agent_Protocol *p)
+{
+    return p->backend == PI || p->backend == CLAUDE || (p->backend == AGY && p->agy_compact_available);
+}
+
 const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity)
 {
     if (p->phase != IDLE) return "The provider is not ready to compact.";
-    if (p->backend == AGY && !p->agy_compact_available) return "AGY did not advertise live compaction.";
+    if (!agent_protocol_can_compact(p)) return "AGY did not advertise live compaction.";
     if (p->backend == AGY && present(instructions)) return "AGY /compact does not accept instructions.";
     p->compact_confirmed = false;
     p->compact_used = used;
@@ -776,11 +787,10 @@ const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, 
     return sent ? NULL : "Could not send /compact to the provider.";
 }
 
-static bool pi_input(Agent_Protocol *p, const char *command, const char *message)
+static bool pi_control(Agent_Protocol *p, const char *command)
 {
     Json *frame = json_object_new_object();
     put_string(frame, KEY_TYPE, command);
-    if (message) put_string(frame, KEY_MESSAGE, message);
     return send_frame(p, frame);
 }
 
@@ -789,10 +799,17 @@ bool agent_protocol_can_steer(const Agent_Protocol *p)
     return p->backend == PI;
 }
 
-bool agent_protocol_steer(Agent_Protocol *p, const char *message)
+bool agent_protocol_steer(Agent_Protocol *p, const char *message, int64_t *request_id)
 {
-    return p->phase == TURN && !p->cancel_requested && agent_protocol_can_steer(p) &&
-           present(message) && pi_input(p, PI_COMMAND_STEER, message);
+    if (p->phase != TURN || p->cancel_requested || !agent_protocol_can_steer(p) || !present(message)) return false;
+    Json *frame = json_object_new_object();
+    char id[REQUEST_ID_TEXT_CAP];
+    *request_id = ++p->request_id;
+    format_request_id(p, id);
+    put_string(frame, KEY_TYPE, PI_COMMAND_STEER);
+    put_string(frame, KEY_ID, id);
+    put_string(frame, KEY_MESSAGE, message);
+    return send_frame(p, frame);
 }
 
 bool agent_protocol_cancel(Agent_Protocol *p)
@@ -801,7 +818,7 @@ bool agent_protocol_cancel(Agent_Protocol *p)
     p->cancel_requested = true;
     if (p->backend == PI) {
         // Pi may continue queued steering after abort unless the queue is cleared first.
-        return pi_input(p, PI_COMMAND_CLEAR_QUEUE, NULL) && pi_input(p, PI_COMMAND_ABORT, NULL);
+        return pi_control(p, PI_COMMAND_CLEAR_QUEUE) && pi_control(p, PI_COMMAND_ABORT);
     }
     if (p->backend == AGY) {
         Json *frame = acp_frame();
@@ -836,19 +853,32 @@ static void claude_record_usage(Agent_Protocol *p, Json *message)
     p->claude_used = used;
 }
 
-static void claude_tools(Agent_Protocol *p, Json *content, bool assistant)
+static void claude_tool_start(Agent_Protocol *p, Json *block)
+{
+    tool(p, field(block, KEY_ID), field(block, KEY_NAME), AGENT_TOOL_RUNNING,
+         get(block, CLAUDE_KEY_INPUT), NULL, NULL, NULL);
+}
+
+static void claude_content(Agent_Protocol *p, Json *content, bool assistant, Json *report)
 {
     if (!json_object_is_type(content, json_type_array)) return;
+    if (report) {
+        size_t results = 0;
+        for (size_t i = 0; i < json_object_array_length(content); ++i) {
+            if (eq(field(json_object_array_get_idx(content, i), KEY_TYPE), CLAUDE_TOOL_RESULT)) ++results;
+        }
+        // Claude's top-level result is not keyed by tool call ID.
+        if (results != 1) report = NULL;
+    }
     for (size_t i = 0; i < json_object_array_length(content); ++i) {
         Json *block = json_object_array_get_idx(content, i);
         const char *type = field(block, KEY_TYPE);
-        if (assistant && eq(type, CLAUDE_TOOL_USE)) {
-            tool(p, field(block, KEY_ID), field(block, KEY_NAME), AGENT_TOOL_RUNNING,
-                 get(block, CLAUDE_KEY_INPUT), NULL);
-        } else if (!assistant && eq(type, CLAUDE_TOOL_RESULT)) {
+        if (assistant && eq(type, CLAUDE_TOOL_USE)) claude_tool_start(p, block);
+        else if (assistant && eq(type, TYPE_TEXT) && !p->streaming_text) text(p, field(block, KEY_TEXT), false);
+        else if (!assistant && eq(type, CLAUDE_TOOL_RESULT)) {
             Agent_Tool_State state = json_object_get_boolean(get(block, CLAUDE_KEY_IS_ERROR)) ?
                                      AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
-            tool(p, field(block, CLAUDE_KEY_TOOL_USE_ID), NULL, state, NULL, get(block, KEY_CONTENT));
+            tool(p, field(block, CLAUDE_KEY_TOOL_USE_ID), NULL, state, NULL, get(block, KEY_CONTENT), report, NULL);
         }
     }
 }
@@ -924,19 +954,19 @@ static void claude_line(Agent_Protocol *p, Json *frame)
         Json *event = get(frame, CLAUDE_KEY_EVENT);
         const char *event_type = field(event, KEY_TYPE);
         if (eq(event_type, CLAUDE_EVENT_MESSAGE_START)) p->streaming_text = false;
-        if (eq(event_type, CLAUDE_EVENT_BLOCK_DELTA)) {
+        if (eq(event_type, CLAUDE_EVENT_BLOCK_START)) {
+            Json *block = get(event, CLAUDE_KEY_CONTENT_BLOCK);
+            if (eq(field(block, KEY_TYPE), CLAUDE_TOOL_USE)) claude_tool_start(p, block);
+        } else if (eq(event_type, CLAUDE_EVENT_BLOCK_DELTA)) {
             Json *update = get(event, CLAUDE_KEY_DELTA);
             if (eq(field(update, KEY_TYPE), CLAUDE_DELTA_TEXT)) delta(p, field(update, KEY_TEXT));
         }
     } else if (eq(type, CLAUDE_TYPE_ASSISTANT)) {
         Json *message = get(frame, KEY_MESSAGE);
         if (!get(frame, CLAUDE_KEY_PARENT_TOOL)) claude_record_usage(p, message);
-        Json *content = get(message, KEY_CONTENT);
-        claude_tools(p, content, true);
-        snapshot(p, content);
-        p->streaming_text = false;
+        claude_content(p, get(message, KEY_CONTENT), true, NULL);
     } else if (eq(type, CLAUDE_TYPE_USER)) {
-        claude_tools(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT), false);
+        claude_content(p, get(get(frame, KEY_MESSAGE), KEY_CONTENT), false, get(frame, CLAUDE_KEY_TOOL_USE_RESULT));
     } else if (eq(type, CLAUDE_TYPE_RESULT)) {
         const char *result = field(frame, CLAUDE_KEY_RESULT);
         const char *reason = field(frame, CLAUDE_KEY_TERMINAL_REASON);
@@ -952,7 +982,7 @@ static void claude_line(Agent_Protocol *p, Json *frame)
                 read_count(model_usage, KEY_CONTEXT_WINDOW, &capacity);
             }
             p->io.usage(p->io.context, p->claude_used, capacity);
-            text(p, result, false);
+            if (!p->turn_has_text) text(p, result, false);
             done(p, false);
         }
     }
@@ -963,6 +993,14 @@ static const char *session_field(Json *obj, const char *key)
     Json *value = get(obj, key);
     const char *id = str(value);
     return id && strlen(id) == (size_t)json_object_get_string_len(value) ? id : NULL;
+}
+
+static void pi_finish_turn(Agent_Protocol *p, bool cancelled)
+{
+    // Publish the current context before the manager can schedule more work.
+    p->phase = TURN_CONTEXT;
+    p->stats_cancelled = cancelled;
+    pi_query(p, PI_COMMAND_SESSION_STATS);
 }
 
 static void pi_line(Agent_Protocol *p, Json *frame)
@@ -1003,6 +1041,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
             } else {
                 context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
                 if (p->phase == START_CONTEXT) ready(p);
+                else if (p->phase == TURN_CONTEXT) done(p, p->stats_cancelled);
             }
         }
         return;
@@ -1022,23 +1061,40 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         }
         return;
     }
-    if (eq(type, PI_TYPE_RESPONSE) && !json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
-        if (eq(command, PI_COMMAND_STEER))
-            control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected steering"));
-        else if (eq(command, PI_COMMAND_CLEAR_QUEUE))
-            control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi could not clear queued messages"));
-        else if (eq(command, PI_COMMAND_ABORT) && p->cancel_requested)
-            control_error(p, true, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the abort"));
+    if (eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_STEER)) {
+        bool success = json_object_get_boolean(get(frame, PI_KEY_SUCCESS));
+        if (!success || eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED)) {
+            const char *id = field(frame, KEY_ID);
+            char *end;
+            intmax_t request = id ? strtoimax(id, &end, 10) : 0;
+            if (request > 0 && request <= INT64_MAX && !*end) p->io.steer_removed(p->io.context, (int64_t)request);
+        }
+        if (!success) control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected steering"));
+        return;
+    }
+    if (eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_CLEAR_QUEUE)) {
+        if (json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) p->io.steer_removed(p->io.context, 0);
+        else control_error(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi could not clear queued messages"));
+        return;
+    }
+    if (eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_ABORT) && p->cancel_requested &&
+        !json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
+        control_error(p, true, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the abort"));
     }
     if (p->phase != TURN) return;
     Json *message = get(frame, KEY_MESSAGE);
     if (eq(type, PI_TYPE_RESPONSE) && eq(command, PI_COMMAND_PROMPT)) {
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
             fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
-        else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED) &&
-                 pi_query(p, PI_COMMAND_SESSION_STATS)) done(p, false);
-    } else if (eq(type, PI_TYPE_MESSAGE_START) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
-        p->streaming_text = false;
+        else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED))
+            pi_finish_turn(p, false);
+    } else if (eq(type, PI_TYPE_MESSAGE_START)) {
+        const char *role = field(message, KEY_ROLE);
+        if (eq(role, ROLE_ASSISTANT)) p->streaming_text = false;
+        else if (eq(role, ROLE_USER)) {
+            if (p->pi_initial_user) p->pi_initial_user = false;
+            else p->io.steer_delivered(p->io.context);
+        }
     } else if (eq(type, PI_TYPE_MESSAGE_UPDATE)) {
         Json *update = get(frame, PI_KEY_EVENT);
         if (eq(field(update, KEY_TYPE), PI_DELTA_TEXT)) delta(p, field(update, PI_KEY_DELTA));
@@ -1046,16 +1102,16 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         json_object_put(p->pi_error);
         p->pi_error = NULL;
         if (eq(field(message, PI_KEY_STOP_REASON), PI_STOP_ERROR)) p->pi_error = json_object_get(message);
-        else snapshot(p, get(message, KEY_CONTENT));
+        else if (!p->streaming_text) snapshot(p, get(message, KEY_CONTENT));
         p->streaming_text = false;
-    } else if (eq(type, PI_TOOL_START)) {
+    } else if (eq(type, PI_TOOL_START) || eq(type, PI_TOOL_UPDATE)) {
         tool(p, field(frame, KEY_TOOL_CALL_ID), field(frame, PI_KEY_TOOL_NAME), AGENT_TOOL_RUNNING,
-             get(frame, KEY_ARGS), NULL);
+             get(frame, KEY_ARGS), get(frame, PI_KEY_PARTIAL_RESULT), NULL, NULL);
     } else if (eq(type, PI_TOOL_END)) {
         Agent_Tool_State state = json_object_get_boolean(get(frame, PI_KEY_IS_ERROR)) ?
                                  AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
         tool(p, field(frame, KEY_TOOL_CALL_ID), field(frame, PI_KEY_TOOL_NAME), state,
-             NULL, get(frame, PI_KEY_TOOL_RESULT));
+             NULL, get(frame, PI_KEY_TOOL_RESULT), NULL, get(frame, PI_KEY_TOOL_DURATION));
     } else if (eq(type, PI_TYPE_AGENT_SETTLED)) {
         bool aborted = json_object_get_boolean(get(frame, PI_KEY_ABORTED));
         if (!aborted && p->pi_error)
@@ -1063,7 +1119,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         else {
             json_object_put(p->pi_error);
             p->pi_error = NULL;
-            if (pi_query(p, PI_COMMAND_SESSION_STATS)) done(p, aborted);
+            pi_finish_turn(p, aborted);
         }
     }
 }
@@ -1145,7 +1201,7 @@ static void acp_line(Agent_Protocol *p, Json *frame)
                 Json *name = first_field(update, KEY_NAME, ACP_KEY_TITLE);
                 tool(p, field(update, KEY_TOOL_CALL_ID), str(name), state,
                      first_field(update, ACP_KEY_RAW_INPUT, KEY_ARGS),
-                     first_field(update, ACP_KEY_RAW_OUTPUT, KEY_CONTENT));
+                     get(update, ACP_KEY_RAW_OUTPUT), get(update, KEY_CONTENT), NULL);
             } else if (p->phase == TURN && eq(kind, ACP_UPDATE_MESSAGE_CHUNK)) {
                 Json *content = get(update, KEY_CONTENT);
                 if (eq(field(content, KEY_TYPE), TYPE_TEXT)) text(p, field(content, KEY_TEXT), true);
