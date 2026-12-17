@@ -12,7 +12,7 @@ fish`, run `make` and `./build/clanker`, then type the registration commands.
 The loader itself starts empty. To register only Agents, type:
 
 ```text
-register modules/agent/chat.c modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent-mcp.ts modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h src/module.h src/command.h src/ui.h vendor/aids.h -- clang -std=c17 -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,defs {source} modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c -o {output} -lraylib -ljson-c -lcurl -lllhttp -pthread
+register modules/agent/chat.c modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent-mcp.ts modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h src/module.h src/command.h src/ui.h vendor/aids.h -- clang -std=c17 -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,defs {source} modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c -o {output} -lraylib -ljson-c -lcurl -lcrypto -lllhttp -pthread
 ```
 
 The Agents module owns the registry inside Clanker and launches each provider
@@ -29,10 +29,14 @@ can also use [Clanker MCP](agent-mcp.md) to work with each other.
 4. Click **Create Agent**.
 
 Click the three dots on a card to open **Edit Agent**. Name changes keep the
-live session. Changing the harness, model, or thinking level starts a fresh
-session and keeps the visible messages. The fresh session does not get the
-old conversation as input. Wait until the current turn finishes before
+session. Changing the harness, model, or thinking level clears the session and
+keeps the visible messages. A stopped agent stays stopped until the next prompt.
+The fresh session does not get the old conversation as input. Wait until the current turn finishes before
 changing the session settings.
+
+To remove an agent and its chat history, click the three dots on its card,
+click **Delete**, then confirm with **Delete Agent**. Stop the agent's current
+turn or wait for it to finish before deleting it.
 
 The module passes the selected model and thinking settings to the CLI without
 substituting other values. It starts Claude Code with
@@ -87,9 +91,36 @@ Save changes to `modules/agent/chat.c` to reload Agents. On successful reload,
 Clanker keeps the same provider processes, in-progress turns, and transcripts.
 If the new module cannot accept the live state, Clanker keeps the old module
 running. Unsent drafts and local editor dialogs do not survive a successful
-reload. Unregistering Agents or closing Clanker stops the provider processes and
-clears the displayed transcripts. Pi still saves session files in its usual
-location.
+reload.
+
+## Reopen a workspace
+
+Unregistering Agents or closing Clanker normally stops the providers and saves
+agent IDs, settings, the selected agent, transcripts, and provider session IDs.
+An in-progress reply is kept with an interruption marker. Unsent drafts,
+queued peer messages, pending redirects, credentials, and child process state
+are not saved.
+
+Clanker stores state in `$XDG_STATE_HOME/clanker`. If `XDG_STATE_HOME` is unset,
+empty, or relative, it uses `~/.local/state/clanker`. Each workspace has a private
+subdirectory named for the SHA-256 hash of its canonical absolute launch
+path. Launching through a symlink uses the same workspace. Moving the workspace
+to a different path gives it a new state directory.
+
+Clanker replaces `agents.json` atomically in that subdirectory. A workspace
+lock prevents a second Clanker instance from opening the same registry. The
+file contains chat text and tool details; do not share it. Clanker reports
+save errors in the terminal. An unclean exit does not save current changes.
+
+Restart Clanker to switch from the old workspace-local state location. Clanker
+does not read, import, or delete an old `.clanker/` directory in the workspace.
+Git no longer ignores that directory, so take care not to add its contents.
+
+On reopen, agents appear stopped. No provider starts until you send a new
+prompt to that agent. Pi, Claude Code, and AGY resume the exact saved session
+without sending the old transcript again. Provider session data stays with the
+provider. If the saved session is invalid or unavailable, Clanker reports an
+error and does not start a fresh conversation in its place.
 
 ## Dictate a prompt
 
@@ -112,6 +143,7 @@ With Python 3 and Xvfb available, run:
 ```fish
 nix develop . --command make test-chat-editor
 nix develop . --command env TMPDIR=/tmp python3 tests/test_chat.py
+nix develop . --command env TMPDIR=/tmp python3 tests/test_workspace.py
 nix develop . --command env TMPDIR=/tmp python3 tests/test_mcp.py
 nix develop . --command env TMPDIR=/tmp python3 tests/test_voice.py
 ```
@@ -120,6 +152,9 @@ The editor test checks text editing, selection, the five-row limit, message
 layout, tool row expansion, and status filtering. The Xvfb test uses mock CLIs.
 It checks creation settings, independent conversations, tool activity and
 history, font loading, window resizing, and an in-flight reply across a UI reload.
+The workspace test checks XDG paths, separate workspaces, private atomic saves,
+the instance lock, exact session continuation for all three harnesses, and
+unavailable sessions.
 The MCP test checks per-harness registration, immediate Claude creation,
 authorization, message queues, and reload with a live session. The voice test
 uses a mock recorder and local HTTP server. It checks WAV uploads, API errors,

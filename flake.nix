@@ -52,7 +52,7 @@
               pkgs.llm-agents.antigravity-cli
               pkgs.llm-agents.pi
             ];
-            buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.llhttp];
+            buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp];
           };
       };
     };

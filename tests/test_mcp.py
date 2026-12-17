@@ -137,6 +137,7 @@ def check_schema(client, pi_id, target):
                         "provider": "string"}, {"name", "harness", "model_id", "thinking"}),
         DELETE_AGENT: ({"agent_id": "integer"}, {"agent_id"}),
     }
+    fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
     for tool in tools:
@@ -162,7 +163,12 @@ def check_schema(client, pi_id, target):
         (CREATE_AGENT, {"name": "Bad provider", **PI, "provider": "test/invalid"}),
         (DELETE_AGENT, {"agent_id": pi_id, "extra": True}),
         (DELETE_AGENT, {"agent_id": True}), (DELETE_AGENT, {"agent_id": 2**32}),
-        (EDIT_AGENT, {"agent_id": pi_id, "name": "Unchanged"}),
+        (EDIT_AGENT, {"name": "Missing ID"}),
+        (EDIT_AGENT, {"agent_id": pi_id, "name": None}),
+        (EDIT_AGENT, {"agent_id": pi_id, "name": ""}),
+        (EDIT_AGENT, {"agent_id": pi_id, "model_id": "test/other-gpt", "extra": True}),
+        (EDIT_AGENT, {"agent_id": target, "provider": "anthropic"}),
+        (EDIT_AGENT, {"agent_id": 2**32 - 1, "name": "Unknown agent"}),
     ):
         client.tool(name, args, error=True)
 
@@ -177,6 +183,10 @@ def queue(client, target, text, **kwargs):
     assert result.keys() == {"message_id", "state"} and result["state"] == "queued"
     assert type(result["message_id"]) is int and result["message_id"] > 0
     return result["message_id"]
+
+
+def edit(client, target, **settings):
+    assert client.tool(EDIT_AGENT, {"agent_id": target, **settings}) == {"agent_id": target, "state": "edited"}
 
 
 def create_claude(path, pi, pi_id, agy_id):
@@ -240,6 +250,13 @@ def check_reload(app, log, work, active, pi, pi_id, claude, claude_id):
         assert result["result"]["structuredContent"]["self_id"] == pi_id
     assert claude.agents(claude_id)[claude_id]["state"] == "active"
     assert pi.agents(pi_id)[pi_id]["state"] == "idle"
+    before = pi.agents(pi_id)[claude_id]
+    pi.tool(EDIT_AGENT, {"agent_id": claude_id, "name": "Must not change", "thinking": "high"}, error=True)
+    assert pi.agents(pi_id)[claude_id] == before
+    edit(claude, claude_id, name="  Busy Claude  ")
+    assert pi.agents(pi_id)[claude_id] == before | {"name": "Busy Claude"}
+    edit(pi, claude_id, name="Claude", provider="anthropic", thinking="max")
+    assert claude.agents(claude_id)[claude_id] == before
     assert launches(path) == initial_launches
     assert expected[0] not in request(path, GET, claude_id).transcript
     (path / "chat-release").touch()
@@ -273,8 +290,9 @@ def check_queue(path, pi, pi_id, claude, claude_id, reply_to):
     assert inputs() == expected + [["prompt", deferred]]
 
 
-def test_mcp(work, display):
+def test_mcp(work, display, state_home):
     env = os.environ | {
+        "XDG_STATE_HOME": str(state_home),
         "DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
         "PATH": f"{work / 'fake-bin'}:{os.environ['PATH']}",
         "CLANKER_MCP_URL": "invalid-inherited-url", "CLANKER_MCP_AUTHORIZATION": "invalid-inherited-auth",
@@ -346,6 +364,33 @@ def test_mcp(work, display):
                     "agent_id": created_id, "name": name, **config, "provider": "test", "model_id": model,
                     "state": "idle",
                 }
+
+            initial_launches = launches(path)
+            before = claude.agents(claude_id)[pi_id]
+            edit(claude, pi_id)
+            assert claude.agents(claude_id)[pi_id] == before
+            edit(claude, pi_id, provider="other")
+            assert claude.agents(claude_id)[pi_id] == before | {"provider": "other", "model_id": "other/gpt"}
+            edit(claude, pi_id, model_id="other-gpt")
+            assert claude.agents(claude_id)[pi_id] == before | {"provider": "other", "model_id": "other/other-gpt"}
+            edit(claude, pi_id, model_id="test/gpt")
+            assert claude.agents(claude_id)[pi_id] == before
+            assert launches(path) == initial_launches
+
+            transcript = request(path, GET, claude_id).transcript
+            assert transcript
+            assert request(path, GET, pi_id).selected == pi_id
+            edit(created, claude_id, harness="pi", model_id="other-gpt", provider="test", thinking="high")
+            assert request(path, LIST).selected == pi_id
+            claude.revoked()
+            restarted = Mcp(path, len(initial_launches), "pi")
+            restarted.initialize()
+            assert restarted.url == claude.url and restarted.authorization != claude.authorization
+            assert restarted.agents(claude_id)[claude_id] == {
+                "agent_id": claude_id, "name": "Claude", "harness": "pi", "provider": "test",
+                "model_id": "test/other-gpt", "thinking": "high", "state": "idle",
+            }
+            assert request(path, GET, claude_id).transcript == transcript
             send(app, f"unregister {CHAT_FIXTURE}\n")
             wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
         except AssertionError as error:
@@ -360,9 +405,9 @@ def test_mcp(work, display):
 
 
 def main():
-    with chat_window() as (work, display):
-        test_mcp(work, display)
-    print("PASS: offline MCP immediate launch, auth, schema, provenance, queue, deletion, and reload")
+    with chat_window() as (work, display, state_home):
+        test_mcp(work, display, state_home)
+    print("PASS: offline MCP launch, auth, schema, provenance, queue, edit, deletion, and reload")
 
 
 if __name__ == "__main__":

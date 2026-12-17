@@ -12,6 +12,7 @@ registration. The loader does not register Agents or start its listener.
 | `list_agents` | None | Your `self_id` and the registry of Clanker agents, with their `agent_id`, name, harness, model provider, model ID, thinking level, and state. |
 | `send_message` | `agent_id`, `message`, optional `reply_to` | A `message_id` and `queued`. This is not a delivery or reply receipt. |
 | `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider` | A new `agent_id` and `created`. |
+| `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider` | The same `agent_id` and `edited`. |
 | `delete_agent` | `agent_id` | `deleted`. This stops the session, removes it from the registry, and drops its incoming queue. |
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
@@ -20,10 +21,24 @@ successful reloads and name changes. They are not settings in the editor.
 or qualify `model_id` as `provider/model`. The list returns qualified Pi
 model IDs. Claude and AGY use their native model IDs and fixed providers
 (`anthropic` and `google`). The same thinking levels apply as in the GUI.
-There is no MCP edit tool. Use the GUI to edit.
 
 `create_agent` starts the requested CLI without confirmation in the window,
 including Claude Code. The new agent appears in the registry when it starts.
+
+`edit_agent` leaves omitted settings unchanged. For Pi, an unqualified model
+keeps the current Pi provider unless you supply another. A qualified model ID
+can change both. To change only the Pi provider, supply `provider` alone.
+If you change the harness, supply any other settings the new harness needs.
+
+As in the editor, a rename does not restart the session. Configuration
+changes are rejected during an active turn. For a running idle agent, a
+configuration change starts a fresh provider session, rotates the credential,
+and drops waiting messages. A stopped agent stays stopped. The registry ID,
+visible transcript, and window selection do not change. `edited` confirms the
+settings change, not that the provider is ready.
+
+A compatible hot reload updates the server's tool list without stopping active
+sessions. Clients that cache the list may need to refresh it to see new tools.
 
 ## Messages
 

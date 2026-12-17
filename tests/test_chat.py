@@ -105,15 +105,15 @@ def package_flags(work, *packages):
 def register_chat(app, work, source):
     runtime = [AGENT_MODULE / name for name in (
         "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c",
-        "voice_transcribe.c", "connection_probe.c",
+        "agent_workspace.c", "voice_transcribe.c", "connection_probe.c",
     )]
     watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
         "agent_protocol.h", "agent_mcp.h", "agent_mcp_http.h", "agent-mcp.ts", "voice_capture.h",
-        "voice_transcribe.h", "connections.h",
+        "agent_workspace.h", "voice_transcribe.h", "connections.h",
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
     if source == CHAT_FIXTURE:
         watch += (AGENT_MODULE / "chat.c",)
-    flags = package_flags(work, "raylib", "json-c", "libcurl", "libllhttp")
+    flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp")
     command = ("register", source, *watch, "--", "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
                "-fPIC", "-shared", "-Wl,-z,defs", "{source}", *runtime, "-o", "{output}", "-pthread", *flags)
     send(app, " ".join(map(str, command)) + "\n")
@@ -128,8 +128,9 @@ def launches(build):
     return (build / CLI_LAUNCH_LOG).read_text().splitlines()
 
 
-def test_chat(work, display):
+def test_chat(work, display, state_home):
     env = os.environ | {
+        "XDG_STATE_HOME": str(state_home),
         "DISPLAY": f":{display}",
         "XDG_SESSION_TYPE": "x11",
         "LIBGL_ALWAYS_SOFTWARE": "1",
@@ -357,23 +358,28 @@ def test_chat(work, display):
             app.wait(timeout=5)
 
 
+def prepare_chat_workspace(work):
+    copy_loader(work)
+    shutil.copytree(ROOT / AGENT_MODULE, work / AGENT_MODULE)
+    (work / CHAT_FIXTURE).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)
+    shutil.copyfile(FIXTURES / "resize_window.c", work / "resize_window.c")
+    fake_bin = work / "fake-bin"
+    fake_bin.mkdir()
+    fixture = fake_bin / "backend"
+    shutil.copyfile(FIXTURES / "fake_chat_backend.py", fixture)
+    fixture.chmod(0o755)
+    for name in ("claude", "pi", "agy"):
+        (fake_bin / name).symlink_to(fixture)
+    subprocess.run(["make"], cwd=work, check=True)
+
+
 @contextmanager
 def chat_window():
     with tempfile.TemporaryDirectory(prefix="clanker-chat-") as temp:
-        work = Path(temp)
-        copy_loader(work)
-        shutil.copytree(ROOT / AGENT_MODULE, work / AGENT_MODULE)
-        (work / CHAT_FIXTURE).parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)
-        shutil.copyfile(FIXTURES / "resize_window.c", work / "resize_window.c")
-        fake_bin = work / "fake-bin"
-        fake_bin.mkdir()
-        fixture = fake_bin / "backend"
-        shutil.copyfile(FIXTURES / "fake_chat_backend.py", fixture)
-        fixture.chmod(0o755)
-        for name in ("claude", "pi", "agy"):
-            (fake_bin / name).symlink_to(fixture)
-        subprocess.run(["make"], cwd=work, check=True)
+        work = Path(temp) / "workspace"
+        state_home = Path(temp) / "xdg" / "state"
+        prepare_chat_workspace(work)
         with subprocess.Popen(
             ["Xvfb", "-displayfd", "1", "-screen", "0", "1280x800x24",
              "-nolisten", "tcp"],
@@ -385,15 +391,15 @@ def chat_window():
                 display = xvfb.stdout.readline().strip()
                 if not display:
                     raise RuntimeError("Xvfb did not report a display")
-                yield work, display
+                yield work, display, state_home
             finally:
                 if xvfb.poll() is None:
                     xvfb.terminate()
 
 
 def main():
-    with chat_window() as (work, display):
-        test_chat(work, display)
+    with chat_window() as (work, display, state_home):
+        test_chat(work, display, state_home)
     print("PASS: agent lifecycle, stable IDs, context, tools, resize, live reload and rollback, cancellation, and steering")
 
 

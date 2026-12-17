@@ -103,7 +103,7 @@ typedef struct {
 
 static Editor draft_edit = {.focused = true};
 static struct {
-    bool open;
+    bool open, confirm_delete;
     uint32_t id;
     size_t harness, model, thinking, menu_cursor;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU } menu;
@@ -292,6 +292,10 @@ static bool is_action(const Agent_Request *request) {
     return request->command != AGENT_GET || request->id != AGENT_SELECTED_ID;
 }
 
+static bool closes_editor(enum Agent_Command command) {
+    return command == AGENT_CREATE || command == AGENT_EDIT || command == AGENT_DELETE;
+}
+
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
     if (reply->id != view.id) {
         all_tools_open = false;
@@ -306,7 +310,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
     if (reply->id != view.id || (reply->ok && request->command == AGENT_PROMPT)) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
-    if (reply->ok && (request->command == AGENT_CREATE || request->command == AGENT_EDIT)) {
+    if (reply->ok && closes_editor(request->command)) {
         agent_editor.open = false;
         draft_edit.focused = true;
         draft_edit.blink_start = now;
@@ -367,7 +371,7 @@ static void refresh_registry(Agent_Request request, double now) {
             notice = action_status;
         }
         if (reply.ok && request.command == AGENT_PROMPT) draft[0] = '\0';
-        if (reply.ok && (request.command == AGENT_CREATE || request.command == AGENT_EDIT)) {
+        if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
     }
@@ -1019,7 +1023,7 @@ static const char *status_message(void) {
     if (notice) return notice;
     if (registry_notice) return registry_notice;
     if (view.status[0] && strcmp(view.status, AGENT_STATUS_READY) &&
-        strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STARTING)) {
+        strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STOPPED)) {
         return view.status;
     }
     return NULL;
@@ -1072,15 +1076,18 @@ static bool click(bool hover) {
     return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-static bool action_button(Rectangle box, const char *text, bool enabled, bool primary) {
+typedef enum { BUTTON_NORMAL, BUTTON_PRIMARY, BUTTON_DANGER } Button_Style;
+
+static bool action_button(Rectangle box, const char *text, bool enabled, Button_Style style) {
     bool hover = control_hover(box, enabled);
-    Color fill = primary && enabled ? clanker_gruber.accent :
-                 hover ? clanker_gruber.hover : clanker_gruber.surface;
-    if (primary && hover) fill = ColorLerp(fill, clanker_gruber.text, 0.15f);
+    bool emphasized = enabled && style != BUTTON_NORMAL;
+    Color accent = style == BUTTON_DANGER ? error_color : clanker_gruber.accent;
+    Color fill = emphasized ? accent : hover ? clanker_gruber.hover : clanker_gruber.surface;
+    if (emphasized && hover) fill = ColorLerp(fill, clanker_gruber.text, 0.15f);
     DrawRectangleRec(box, fill);
     label(text, (int)(box.x + (box.width - text_width(text, LABEL_SIZE)) / 2),
           (int)(box.y + box.height / 2), LABEL_SIZE, !enabled ? clanker_gruber.disabled :
-          primary ? clanker_gruber.bg : clanker_gruber.text);
+          emphasized ? clanker_gruber.bg : clanker_gruber.text);
     return click(hover);
 }
 
@@ -1107,6 +1114,7 @@ static void open_editor(uint32_t id) {
     const Agent_Summary *agent = agent_summary(id);
     if (id && !agent) return;
     agent_editor.open = true;
+    agent_editor.confirm_delete = false;
     agent_editor.id = id;
     agent_editor.menu = NO_MENU;
     agent_editor.harness = harness_index(AGENT_PROVIDER_PI);
@@ -1250,14 +1258,17 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
     bool menu_open = agent_editor.menu != NO_MENU;
-    if (accept_input && editable && IsKeyPressed(KEY_ESCAPE)) {
+    bool confirming = agent_editor.confirm_delete;
+    bool actions = accept_input && editable && !menu_open;
+    bool escape = accept_input && editable && IsKeyPressed(KEY_ESCAPE);
+    if (escape && !confirming) {
         if (!menu_open) {
             close_editor();
             return;
         }
         agent_editor.menu = NO_MENU;
     }
-    bool controls = accept_input && editable && !menu_open;
+    bool controls = actions && !confirming;
     bool compact = bottom < 500;
     int header = compact ? 36 : 50, footer = compact ? 44 : 64;
     int label_top = compact ? 6 : 18, label_gap = compact ? 3 : 8;
@@ -1265,7 +1276,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int label_row = label_top + DIALOG_LABEL_SIZE + label_gap;
     int pad_bottom = compact ? 8 : 22;
     const char *status = notice ? notice : registry_notice;
-    int status_space = status ? SMALL_TEXT_SIZE + 4 : 0;
+    int status_space = SMALL_TEXT_SIZE + 4; // Keep footer buttons in place when a message appears.
     int height = header + 4 * label_row + 3 * field + segment + pad_bottom + status_space + footer;
     int w = clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH), x = (GetScreenWidth() - w) / 2;
     int y = clamp((bottom - height) / 2, 0, bottom);
@@ -1280,7 +1291,7 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
     label(agent_editor.id ? "Edit Agent" : "New Agent", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
-    bool close_hover = control_hover(close, controls);
+    bool close_hover = control_hover(close, actions);
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
           close_hover ? clanker_gruber.accent : clanker_gruber.muted);
 
@@ -1293,9 +1304,9 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     DrawRectangle(left, first_y, inner, field, clanker_gruber.panel);
     DrawRectangleLinesEx((Rectangle){left, first_y, inner, field}, 1,
-                         editable && !menu_open && agent_editor.name_edit.focused ?
+                         editable && !menu_open && !confirming && agent_editor.name_edit.focused ?
                          clanker_gruber.accent : clanker_gruber.border);
-    text_field(&agent_editor.name_edit, &name, agent_editor.name, "Agent name", editable);
+    text_field(&agent_editor.name_edit, &name, agent_editor.name, "Agent name", editable && !confirming);
     const char *keys[] = {"Name", "Harness", "Model", "Thinking"};
     for (size_t i = 0; i < COUNT_OF(keys); ++i) {
         label(keys[i], left, first_y - label_gap - DIALOG_LABEL_SIZE / 2 + (int)i * (field + label_row),
@@ -1334,16 +1345,31 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
     int button_height = compact ? 30 : 38, button_y = actions_y + (footer - button_height) / 2;
-    bool cancel = action_button((Rectangle){left, button_y, 80, button_height}, "Cancel", controls, false);
-    const char *save = agent_editor.id ? "Save Changes" : "Create Agent";
-    int save_width = text_width(save, LABEL_SIZE) + 30;
-    bool submit = action_button((Rectangle){right - save_width, button_y, save_width, button_height},
-                                save, controls && manager, true);
+    const char *submit_text = confirming ? "Delete Agent" : agent_editor.id ? "Save Changes" : "Create Agent";
+    int submit_width = text_width(submit_text, LABEL_SIZE) + 30;
+    int button_width = 80, button_gap = 8;
+    bool cancel = action_button((Rectangle){left, button_y, button_width, button_height},
+                                "Cancel", actions, BUTTON_NORMAL);
+    bool submit = action_button((Rectangle){right - submit_width, button_y, submit_width, button_height},
+                                submit_text, actions && manager, confirming ? BUTTON_DANGER : BUTTON_PRIMARY);
+    bool delete = agent_editor.id && !confirming &&
+                  action_button((Rectangle){left + button_width + button_gap, button_y, button_width, button_height},
+                                "Delete", controls && manager, BUTTON_DANGER);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
+    } else if (confirming) {
+        if (cancel || click(close_hover) || escape) {
+            agent_editor.confirm_delete = false;
+            notice = NULL;
+        } else if (submit) {
+            queue_action(AGENT_DELETE, agent_editor.id);
+        }
     } else if (click(close_hover) || cancel) {
         close_editor();
+    } else if (delete) {
+        agent_editor.confirm_delete = true;
+        notice = NULL;
     } else if (submit || (controls && manager && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
@@ -1354,7 +1380,7 @@ static const Color working_color = {0x73, 0xc9, 0x36, 255};
 typedef struct { const char *label; Color color; } Activity;
 
 static Activity agent_activity(const Agent_Summary *agent) {
-    if (!agent->running) return (Activity){"Error", error_color};
+    if (!agent->running) return (Activity){AGENT_STATUS_STOPPED, clanker_gruber.muted};
     if (agent->busy) return (Activity){"Working", working_color};
     return (Activity){"Idle", clanker_gruber.accent};
 }
@@ -1526,7 +1552,7 @@ static void draw_settings(int bottom, bool accept_input) {
 
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
     bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
-                              "Done", accept_input, false);
+                              "Done", accept_input, BUTTON_NORMAL);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) settings_open = false;
 }
@@ -1547,7 +1573,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     label("Agents", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
     int settings_y = list_y + rows * stride + 2 * SETTINGS_GAP;
     if (action_button((Rectangle){left, settings_y, width, SETTINGS_BUTTON_HEIGHT},
-                      "Settings", interactive, false)) open_settings();
+                      "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;
     Vector2 mouse = GetMousePosition();
     float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? GetMouseWheelMove() : 0;
@@ -1567,7 +1593,9 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         size_t row_index = (size_t)(sidebar_top + i);
         int y = list_y + i * stride;
         if (row_index == view.count) {
-            if (action_button((Rectangle){left, y + 8, width, 39}, "+ New Agent", enabled, false)) open_editor(0);
+            if (action_button((Rectangle){left, y + 8, width, 39}, "+ New Agent", enabled, BUTTON_NORMAL)) {
+                open_editor(0);
+            }
             break;
         }
         const Agent_Summary *agent = &view.agents[row_index];
@@ -1781,10 +1809,11 @@ static void draw_chat(int workspace_bottom) {
     text_field(editor, &layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
     Aids_String_Slice prompt = aids_string_slice_from_cstr(draft);
     aids_string_slice_trim(&prompt);
-    bool controls = !modal && manager && draft_enabled && agent->running;
-    bool can_send = controls && !voice_active(&voice) &&
+    bool controls = !modal && manager && draft_enabled;
+    bool can_send = controls && !voice_active(&voice) && strcmp(view.status, AGENT_STATUS_STARTING) &&
                     (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
-    bool can_cancel = controls && (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
+    bool can_cancel = controls && agent->running &&
+                      (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
     Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - COMPOSER_BUTTON_SIZE / 2,
                       COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
     bool send_hover = control_hover(send, can_send);

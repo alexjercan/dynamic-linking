@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 
 name = Path(sys.argv[0]).name
@@ -26,6 +27,11 @@ MCP_EXTENSION = Path.cwd() / "modules/agent/agent-mcp.ts"
 MCP_HOLD = "Hold for MCP steering"
 MCP_EXIT = "Exit for MCP revocation"
 MCP_RELEASE = BUILD / "mcp-release"
+SESSIONS = BUILD / "fake-provider-sessions"
+SESSIONS.mkdir(exist_ok=True)
+session = None
+resume = False
+credential = None
 
 
 def option(flag):
@@ -34,6 +40,8 @@ def option(flag):
 
 
 def record_mcp(url, authorization):
+    global credential
+    credential = authorization
     parsed = urlsplit(url)
     assert parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and parsed.port
     assert parsed.path == "/mcp" and not (parsed.query or parsed.fragment or parsed.username)
@@ -44,9 +52,30 @@ def record_mcp(url, authorization):
     staged.replace(path)
 
 
-def record_pi_input(command, message):
+def record_input(command, message):
     with (BUILD / f"mcp-input-{PID}.jsonl").open("a") as log:
         log.write(json.dumps([command, message]) + "\n")
+
+
+def open_session(id, reopening):
+    global session, turn
+    assert str(UUID(id)) == id
+    path = SESSIONS / f"{name}-{id}"
+    with (BUILD / f"session-open-{PID}.json").open("w") as log:
+        json.dump({"session": id, "resume": reopening}, log)
+    if reopening:
+        if not path.exists():
+            return False
+        turn = int(path.read_text())
+    else:
+        with path.open("x") as output:
+            output.write("0")
+    session = path
+    return True
+
+
+def send(**message):
+    print(json.dumps(message), flush=True)
 
 
 with CLI_LAUNCH_LOG.open("a") as log:
@@ -66,9 +95,14 @@ elif name == "pi":
     assert extensions == ["builtin:mcp", str(MCP_EXTENSION)] and MCP_EXTENSION.is_file()
     record_mcp(os.environ[MCP_URL], os.environ[MCP_AUTH])
 
-
-def send(**message):
-    print(json.dumps(message), flush=True)
+if name in ("pi", "claude"):
+    resume_flag = {"pi": "--session", "claude": "--resume"}[name]
+    resume = resume_flag in sys.argv
+    assert resume != ("--session-id" in sys.argv)
+    session_id = option(resume_flag if resume else "--session-id")
+    if not open_session(session_id, resume) and name == "claude":
+        send(type="result", subtype="error_during_execution", is_error=True, errors=["Session not found"])
+        sys.exit(1)
 
 
 def wait_for_file(path):
@@ -82,6 +116,7 @@ def wait_for_file(path):
 def reply(prompt):
     global turn
     turn += 1
+    session.write_text(str(turn))
     return f"{name} turn {turn}: {prompt}"
 
 
@@ -100,6 +135,11 @@ for line in sys.stdin:
             continue
         assert request["type"] == "user" and not held
         prompt = request["message"]["content"]
+        record_input("prompt", prompt)
+        if prompt == "Hold with private text":
+            held = prompt
+            send(type="assistant", message={"content": [PARTIAL, {"type": "text", "text": credential}]})
+            continue
         if prompt in HOLD_PROMPTS:
             held = prompt
             send(type="assistant", message={"content": [PARTIAL]})
@@ -140,6 +180,13 @@ for line in sys.stdin:
         assert option("--provider") == "test"
         capacity = {"gpt": 300000, "other-gpt": 100000}[model]
         assert thinking in ("minimal", "high")
+        if request["type"] == "get_state":
+            assert resume
+            # Simulate the CLI opening the wrong session when the old one is gone.
+            send(type="response", id=request["id"], command="get_state", success=True,
+                 data={"sessionId": session_id if session else str(uuid4()),
+                       "sessionFile": str(Path.cwd() / (session or SESSIONS / "wrong-session"))})
+            continue
         if request["type"] == "get_session_stats":
             send(type="response", id=request["id"], command="get_session_stats", success=True,
                  data={"tokens": {"total": 9999}, "contextUsage": {
@@ -161,7 +208,7 @@ for line in sys.stdin:
         if request["type"] == "steer":
             assert held
             message = request["message"]
-            record_pi_input("steer", message)
+            record_input("steer", message)
             send(type="response", command="steer", success=True, data={"disposition": "queued"})
             if held == MCP_HOLD:
                 wait_for_file(MCP_RELEASE)
@@ -179,8 +226,8 @@ for line in sys.stdin:
                 send(type="agent_settled", aborted=False)
                 held = None
             continue
-        assert request["type"] == "prompt" and not held
-        record_pi_input("prompt", request["message"])
+        assert request["type"] == "prompt" and not held and session
+        record_input("prompt", request["message"])
         if request["message"] == MCP_EXIT:
             sys.exit(0)
         if request["message"] in (*HOLD_PROMPTS, MCP_HOLD):
@@ -206,7 +253,7 @@ for line in sys.stdin:
         match request["method"]:
             case "initialize":
                 result = {"protocolVersion": 1}
-            case "session/new":
+            case "session/new" | "session/resume":
                 assert Path(params["cwd"]) == Path.cwd()
                 server, = params["mcpServers"]
                 assert server.keys() == {"name", "type", "url", "headers"}
@@ -214,13 +261,25 @@ for line in sys.stdin:
                 header, = server["headers"]
                 assert header.keys() == {"name", "value"} and header["name"] == AUTHORIZATION
                 record_mcp(server["url"], header["value"])
-                result = {"sessionId": "test-session"}
+                resume = request["method"] == "session/resume"
+                assert resume == ("sessionId" in params)
+                session_id = params["sessionId"] if resume else str(uuid4())
+                if not open_session(session_id, resume):
+                    send(jsonrpc="2.0", id=request["id"], error={"code": -32602, "message": "Session not found"})
+                    continue
+                if resume:
+                    # Resume may report old messages before it returns. These are not new chat turns.
+                    send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Replayed AGY text"},
+                    }})
+                result = {"sessionId": session_id}
             case "session/set_config_option":
+                assert params["sessionId"] == session_id and session
                 config = params["configId"]
                 assert params["value"] == {"model": "gemini-4-neon", "thought_level": "xhigh"}[config]
                 result = {"configOptions": [{"id": config, "currentValue": params["value"]}]}
             case "session/cancel":
-                assert held and "id" not in request and params["sessionId"] == "test-session"
+                assert held and "id" not in request and params["sessionId"] == session_id
                 held_id, held_text = held
                 if held_text == "Delay cancellation":
                     wait_for_file("build/cancel-release")
@@ -228,11 +287,12 @@ for line in sys.stdin:
                 held = None
                 continue
             case "session/prompt":
-                assert not held
+                assert not held and params["sessionId"] == session_id and session
+                record_input("prompt", params["prompt"][0]["text"])
                 if params["prompt"][0]["text"] in HOLD_PROMPTS:
                     held = (request["id"], params["prompt"][0]["text"])
                     send(jsonrpc="2.0", method="session/update", params={
-                        "sessionId": "test-session",
+                        "sessionId": session_id,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": PARTIAL},
                     })
                     continue
@@ -248,15 +308,15 @@ for line in sys.stdin:
                      "status": "failed", "rawOutput": "AGY tool output"},
                 ):
                     send(jsonrpc="2.0", method="session/update", params={
-                        "sessionId": "test-session", "update": update,
+                        "sessionId": session_id, "update": update,
                     })
                 send(jsonrpc="2.0", method="session/update", params={
-                    "sessionId": "test-session",
+                    "sessionId": session_id,
                     "update": {"sessionUpdate": "agent_message_chunk",
                                "content": {"type": "text", "text": text}},
                 })
                 send(jsonrpc="2.0", method="session/update", params={
-                    "sessionId": "test-session",
+                    "sessionId": session_id,
                     "update": {"sessionUpdate": "usage_update", "used": turn * 314, "size": 1048576},
                 })
                 send(jsonrpc="2.0", method="session/update", params={

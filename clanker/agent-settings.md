@@ -22,5 +22,5 @@ Settings. A GUI sign-in flow is future work.
 
 ## Clanker tools through MCP
 
-See [Clanker MCP](agent-mcp.md) for the four tools, message queues, and
+See [Clanker MCP](agent-mcp.md) for the tools, message queues, and
 session-local setup for Pi, Claude Code, and AGY.

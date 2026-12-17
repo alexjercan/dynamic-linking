@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #define GetClipboardText test_get_clipboard
 #define SetClipboardText test_set_clipboard
 #define GetCharPressed test_get_char
@@ -68,6 +69,27 @@ static void test_composer_actions(void) {
     assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, draft) == 0);
 }
 
+static void test_delete_reply(void) {
+    view = (Agent_Reply){.id = 1, .count = 2, .agents = {{.id = 1}, {.id = 19}}};
+    strcpy(draft, "Keep the selected agent's draft");
+    open_editor(19);
+    agent_editor.confirm_delete = true;
+    Agent_Request request = {.command = AGENT_DELETE, .id = 19};
+    Agent_Reply reply = view;
+    strcpy(reply.status, "Wait for the agent to stop before deleting it.");
+    accept_reply(&request, &reply, 0);
+    assert(agent_editor.open && agent_editor.confirm_delete && strcmp(notice, reply.status) == 0);
+
+    reply.ok = true;
+    reply.count = 1;
+    accept_reply(&request, &reply, 0);
+    assert(!agent_editor.open && view.id == 1 && !agent_summary(19));
+    assert(strcmp(draft, "Keep the selected agent's draft") == 0);
+    open_editor(1);
+    assert(agent_editor.open && !agent_editor.confirm_delete);
+    close_editor();
+}
+
 static void test_transcript_scroll(void) {
     Rectangle area = {10, 20, 200, 100};
     Rectangle gutter = {210, 20, 12, 100};
@@ -116,7 +138,11 @@ static void test_transcript_scroll(void) {
     assert(transcript_scroll.offset == 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc != 2 || argv[1][0] != '/' || setenv("XDG_STATE_HOME", argv[1], 1) != 0) {
+        fputs("Use make test-chat-editor to run with temporary state.\n", stderr);
+        return EXIT_FAILURE;
+    }
     assert(!view.id && prompt_metadata(bottom, selected_agent(), false) == bottom);
     ui_scale = 1;
     cell_width = 8;
@@ -251,5 +277,6 @@ int main(void) {
     assert(strlen(draft) == sizeof draft - 1);
     test_transcript_scroll();
     test_composer_actions();
-    puts("PASS: chat editor, message layout and copy, scrolling, status, dictation, and composer actions");
+    test_delete_reply();
+    puts("PASS: chat editor, message layout and copy, scrolling, status, dictation, composer actions, and deletion replies");
 }

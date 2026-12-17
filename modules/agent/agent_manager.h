@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 2u
+#define AGENT_MANAGER_STATE_VERSION 4u
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
@@ -18,6 +18,7 @@
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the manager and chat UI. */
+#define AGENT_STATUS_STOPPED "Stopped"
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
@@ -116,7 +117,7 @@ typedef struct Agent_Manager Agent_Manager;
 
 /* Use on the window thread only. No callbacks are stored between calls. */
 Agent_Manager *agent_manager_create(void);
-/* Validate a handoff and clear the reserved tail without changing live sessions. */
+/* Validate a handoff without changing live sessions or the workspace lock. */
 bool agent_manager_adopt(Agent_Manager *manager, uint32_t version);
 void agent_manager_tick(Agent_Manager *manager);
 /* Replaces the contents of the caller's initialized history builder with the
@@ -124,7 +125,8 @@ void agent_manager_tick(Agent_Manager *manager);
  * means snapshot allocation failed; the command may already have run. */
 bool agent_manager_request(Agent_Manager *manager, const Agent_Request *request,
                            Agent_Reply *reply, Aids_String_Builder *history);
-/* Final unload only. Stops and reaps children. Do not call on state transfer. */
+/* Final unload only. Stops and reaps children, then saves workspace state.
+ * Do not call on state transfer. */
 void agent_manager_destroy(Agent_Manager *manager);
 
 #endif

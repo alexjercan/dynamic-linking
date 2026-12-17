@@ -125,7 +125,8 @@ signal.pause()
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            with patch.dict(os.environ, {"PATH": f"{work}:{os.environ['PATH']}", PCM_PATH: str(pcm_path)}):
+            with patch.dict(os.environ, {"PATH": f"{work}:{os.environ['PATH']}", PCM_PATH: str(pcm_path),
+                                         "XDG_STATE_HOME": str(work / "xdg-state")}):
                 with load_voice(library) as voice:
                     pid = voice.start()
                     assert pid > 0

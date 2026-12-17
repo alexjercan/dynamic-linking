@@ -32,6 +32,7 @@
 #define MCP_LIST "list_agents"
 #define MCP_SEND "send_message"
 #define MCP_CREATE "create_agent"
+#define MCP_EDIT "edit_agent"
 #define MCP_DELETE "delete_agent"
 #define ARG_AGENT_ID "agent_id"
 #define ARG_HARNESS "harness"
@@ -48,10 +49,14 @@
 #define OUT_STOPPED "stopped"
 #define OUT_QUEUED "queued"
 #define OUT_CREATED "created"
+#define OUT_EDITED "edited"
 #define OUT_DELETED "deleted"
 #define SCHEMA_ID "{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295}"
 #define SCHEMA_TEXT "{\"type\":\"string\",\"minLength\":1}"
 #define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
+#define SCHEMA_AGENT_SETTINGS "\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\"" \
+    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\"]}," \
+    "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT
 #define JSON_DEPTH 16
 #define RPC_ID_MAX 128
 
@@ -66,10 +71,12 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "\"" ARG_REPLY_TO "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\",\"" RPC_MESSAGE "\"]}},"
     "{\"name\":\"" MCP_CREATE "\",\"description\":\"Launch a Clanker agent. For Pi, supply provider "
         "and its model_id, or use provider/model as the model_id.\","
-        SCHEMA_START "{\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\""
-        AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\"]},"
-        "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT "},\"required\":[\""
+        SCHEMA_START "{" SCHEMA_AGENT_SETTINGS "},\"required\":[\""
         MCP_NAME "\",\"" ARG_HARNESS "\",\"" ARG_MODEL_ID "\",\"" ARG_THINKING "\"]}},"
+    "{\"name\":\"" MCP_EDIT "\",\"description\":\"Edit a Clanker agent. Omitted settings stay unchanged. "
+        "Configuration changes restart running idle agents and discard their queued messages.\","
+        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "," SCHEMA_AGENT_SETTINGS "},"
+        "\"required\":[\"" ARG_AGENT_ID "\"]}},"
     "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent, discarding its queued messages.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\"]},"
         "\"annotations\":{\"destructiveHint\":true}}]}";
@@ -102,6 +109,24 @@ static bool copy_arg(Json *args, const char *key, char *dst, size_t cap) {
     return true;
 }
 
+static bool qualify_model(Agent_Request *r, const char *provider, size_t n) {
+    size_t model = strlen(r->model);
+    if (n + 1 + model >= sizeof r->model) return false;
+    memmove(r->model + n + 1, r->model, model + 1);
+    memcpy(r->model, provider, n);
+    r->model[n] = AGENT_PI_MODEL_SEPARATOR;
+    return true;
+}
+
+static bool set_model_provider(Agent_Request *r, const char *provider) {
+    if (strcmp(r->provider, AGENT_PROVIDER_CLAUDE) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_CLAUDE) == 0;
+    if (strcmp(r->provider, AGENT_PROVIDER_AGY) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_AGY) == 0;
+    if (strcmp(r->provider, AGENT_PROVIDER_PI) != 0) return false;
+    size_t n = strlen(provider);
+    if (strncmp(r->model, provider, n) == 0 && r->model[n] == AGENT_PI_MODEL_SEPARATOR) return true;
+    return qualify_model(r, provider, n);
+}
+
 static bool read_creation(Json *args, size_t count, Agent_Request *r) {
     Json *value;
     bool has_provider = json_object_object_get_ex(args, ARG_PROVIDER, &value);
@@ -111,17 +136,46 @@ static bool read_creation(Json *args, size_t count, Agent_Request *r) {
         !copy_arg(args, ARG_THINKING, r->thinking, sizeof r->thinking)) return false;
     if (!has_provider) return true;
     const char *provider = string(value, sizeof r->model - 1);
-    if (!provider || strchr(provider, AGENT_PI_MODEL_SEPARATOR)) return false;
-    if (strcmp(r->provider, AGENT_PROVIDER_CLAUDE) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_CLAUDE) == 0;
-    if (strcmp(r->provider, AGENT_PROVIDER_AGY) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_AGY) == 0;
-    if (strcmp(r->provider, AGENT_PROVIDER_PI) != 0) return false;
-    size_t n = strlen(provider), model = strlen(r->model);
-    if (strncmp(r->model, provider, n) == 0 && r->model[n] == AGENT_PI_MODEL_SEPARATOR) return true;
-    if (n + 1 + model >= sizeof r->model) return false;
-    memmove(r->model + n + 1, r->model, model + 1);
-    memcpy(r->model, provider, n);
-    r->model[n] = AGENT_PI_MODEL_SEPARATOR;
-    return true;
+    return provider && !strchr(provider, AGENT_PI_MODEL_SEPARATOR) && set_model_provider(r, provider);
+}
+
+static bool read_edit(Json *args, size_t count, Agent_Request *r, const char **provider) {
+    const struct { const char *key; char *dst; size_t cap; } fields[] = {
+        {MCP_NAME, r->name, sizeof r->name}, {ARG_HARNESS, r->provider, sizeof r->provider},
+        {ARG_MODEL_ID, r->model, sizeof r->model}, {ARG_THINKING, r->thinking, sizeof r->thinking},
+    };
+    size_t known = 1; // agent_id is already validated.
+    Json *value;
+    for (size_t i = 0; i < sizeof fields / sizeof *fields; ++i) {
+        if (!json_object_object_get_ex(args, fields[i].key, &value)) continue;
+        if (!copy_arg(args, fields[i].key, fields[i].dst, fields[i].cap)) return false;
+        ++known;
+    }
+    if (json_object_object_get_ex(args, ARG_PROVIDER, &value)) {
+        *provider = string(value, sizeof r->model - 1);
+        if (!*provider || strchr(*provider, AGENT_PI_MODEL_SEPARATOR)) return false;
+        ++known;
+    }
+    return known == count;
+}
+
+static bool merge_edit(Agent_Request *r, const Agent_Summary *current, const char *provider) {
+    const char *separator = strcmp(current->provider, AGENT_PROVIDER_PI) == 0 ?
+        strchr(current->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
+    if (!r->name[0]) memcpy(r->name, current->name, sizeof r->name);
+    if (!r->provider[0]) memcpy(r->provider, current->provider, sizeof r->provider);
+    if (!r->thinking[0]) memcpy(r->thinking, current->thinking, sizeof r->thinking);
+    bool pi = strcmp(r->provider, AGENT_PROVIDER_PI) == 0;
+    if (!r->model[0]) {
+        if (pi && separator && provider) {
+            memcpy(r->model, separator + 1, strlen(separator + 1) + 1);
+            return qualify_model(r, provider, strlen(provider));
+        }
+        memcpy(r->model, current->model, sizeof r->model);
+    } else if (pi && separator && !provider && !strchr(r->model, AGENT_PI_MODEL_SEPARATOR)) {
+        return qualify_model(r, current->model, (size_t)(separator - current->model));
+    }
+    return !provider || set_model_provider(r, provider);
 }
 
 static bool valid_message(const char *text) {
@@ -225,6 +279,17 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         data = json_object_new_object();
         put_id(data, ARG_AGENT_ID, created);
         put_string(data, OUT_STATE, OUT_CREATED);
+    } else if (strcmp(name, MCP_EDIT) == 0) {
+        Agent_Request r = {.id = arg_id(args, ARG_AGENT_ID)};
+        const char *provider = NULL;
+        if (!r.id || !read_edit(args, count, &r, &provider)) goto invalid;
+        Agent_Summary current;
+        if (!agent_mcp_get(manager, r.id, &current)) error = "Unknown agent";
+        else if (!merge_edit(&r, &current, provider)) goto invalid;
+        else error = agent_mcp_edit(manager, &r);
+        data = json_object_new_object();
+        put_id(data, ARG_AGENT_ID, r.id);
+        put_string(data, OUT_STATE, OUT_EDITED);
     } else if (strcmp(name, MCP_DELETE) == 0) {
         uint32_t target = arg_id(args, ARG_AGENT_ID);
         if (!target || count != 1) goto invalid;

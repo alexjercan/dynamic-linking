@@ -24,6 +24,8 @@ const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id);
 const char *agent_mcp_create(Agent_Manager *, uint32_t sender, const Agent_Request *,
                              uint32_t *id);
+bool agent_mcp_get(Agent_Manager *, uint32_t id, Agent_Summary *);
+const char *agent_mcp_edit(Agent_Manager *, const Agent_Request *);
 const char *agent_mcp_delete(Agent_Manager *, uint32_t id);
 
 #endif

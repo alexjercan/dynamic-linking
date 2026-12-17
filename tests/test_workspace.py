@@ -1,0 +1,255 @@
+"""Exercise clean unload and provider continuation with offline CLIs."""
+
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+
+from test_chat import (
+    CHAT_FIXTURE, CREATE, DELETE, GET, LIST, PROMPT, chat_window,
+    launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
+)
+from test_mcp import Mcp, SEND
+from test_reload import send, wait_for
+
+
+CONFIGS = {
+    "pi": {"provider": b"pi", "model": b"test/gpt", "thinking": b"minimal"},
+    "claude": {"provider": b"claude", "model": b"test-opus", "thinking": b"max"},
+    "agy": {"provider": b"agy", "model": b"gemini-4-neon", "thinking": b"xhigh"},
+}
+FIRST = b"First turn before shutdown"
+NEXT = b"First turn after reopening"
+
+
+@contextmanager
+def start(work, display, label, state_home, *, home=None):
+    env = os.environ | {
+        "DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
+        "PATH": f"{work / 'fake-bin'}:{os.environ['PATH']}",
+    }
+    env.pop("WAYLAND_DISPLAY", None)
+    assert (state_home is not None and Path(state_home).is_absolute()) or (home and home.is_absolute())
+    if state_home is None:
+        env.pop("XDG_STATE_HOME", None)
+    else:
+        env["XDG_STATE_HOME"] = str(state_home)
+    if home is not None:
+        env["HOME"] = str(home)
+    log = work / f"workspace-{label}.log"
+    with log.open("wb") as output, subprocess.Popen(
+        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
+    ) as app:
+        try:
+            wait_for(app, log, "Ready:")
+            register_chat(app, work, CHAT_FIXTURE)
+            wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 1")
+            yield app, log
+            send(app, f"unregister {CHAT_FIXTURE}\n")
+            wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
+        except AssertionError as error:
+            error.add_note(log.read_text(errors="replace"))
+            raise
+        finally:
+            if app.poll() is None:
+                app.terminate()
+            app.wait(timeout=5)
+
+
+def session_open(build, index):
+    _, pid = launches(build)[index].split()
+    return json.loads((build / f"session-open-{pid}.json").read_text())
+
+
+def state_file(state_home, work):
+    key = sha256(os.fsencode(work.resolve())).hexdigest()
+    return state_home / "clanker" / key / "agents.json"
+
+
+def test_isolation(work, display, state_home, source):
+    # The same final path component must not share state, even in one XDG root.
+    other = work.parent / "other" / work.name
+    prepare_chat_workspace(other)
+    legacy = other / ".clanker" / "agents.json"
+    legacy.parent.mkdir(mode=0o700)
+    legacy.write_bytes(source)
+    legacy.chmod(0o600)
+    build = other / "build"
+    with start(other, display, "independent", state_home):
+        assert request(build, LIST).count == 0
+        assert request(build, CREATE, name=b"Independent", **CONFIGS["pi"]).selected == 1
+        prompt(build, 1, b"Other workspace prompt", b"pi turn 1:")
+    with start(other, display, "independent-reopen", state_home):
+        reopened = request(build, GET)
+        assert reopened.count == 1 and not reopened.agent(1).running
+        assert reopened.agent(1).name == b"Independent"
+        assert b"Other workspace prompt" in reopened.transcript and FIRST not in reopened.transcript
+    assert state_file(state_home, other).is_file()
+    assert list(legacy.parent.iterdir()) == [legacy] and legacy.read_bytes() == source
+
+
+def test_default_path(work, display):
+    home = work.parent / "home"
+    home.mkdir()
+    build = work / "build"
+    expected = state_file(home / ".local/state", work)
+    with start(work, display, "default", None, home=home):
+        assert request(build, LIST).count == 0
+        assert request(build, CREATE, name=b"Default path", **CONFIGS["pi"]).selected == 1
+    assert expected.is_file()
+    for value in ("", "relative-state"):
+        with start(work, display, f"default-{value}", value, home=home):
+            reopened = request(build, GET)
+            assert reopened.count == 1 and not reopened.agent(1).running
+            assert reopened.agent(1).name == b"Default path"
+    unsafe = work.parent / "unsafe-state"
+    app_dir = unsafe / "clanker"
+    app_dir.mkdir(parents=True)
+    app_dir.chmod(0o755)
+    saved = expected.read_bytes()
+    with start(work, display, "unsafe-state", unsafe, home=home) as (app, log):
+        wait_for(app, log, "Could not lock workspace state")
+    assert not any(app_dir.iterdir()) and expected.read_bytes() == saved
+    assert not (work / "relative-state").exists()
+    assert not (work / ".clanker").exists()
+
+
+def test_workspace(work, display, state_home):
+    build = work / "build"
+    state_path = state_file(state_home, work)
+    old_history = {}
+    with start(work, display, "initial", state_home):
+        for id, (provider, config) in enumerate(CONFIGS.items(), 1):
+            created = request(build, CREATE, name=provider.upper().encode(), **config)
+            assert created.ok and created.selected == id
+            until(lambda: request(build, GET, id).status == b"Ready", f"ready {provider}")
+            prompt(build, id, FIRST, f"{provider} turn 1:".encode())
+            old_history[id] = request(build, GET, id).transcript
+        # An unused ID must not be reused even if its agent was deleted before shutdown.
+        extra = request(build, CREATE, name=b"Delete me", **CONFIGS["pi"])
+        assert extra.ok and extra.selected == 4 and request(build, DELETE, 4).ok
+
+        assert request(build, PROMPT, 1, prompt=b"Wait for steering").ok
+        until(lambda: b"Partial answer" in request(build, GET, 1).transcript, "live Pi reply")
+        assert request(build, PROMPT, 1, prompt=b"Queue without finishing").ok
+        pi_pid = launches(build)[0].split()[1]
+        pi_inputs = build / f"mcp-input-{pi_pid}.jsonl"
+        until(lambda: '["steer", "Queue without finishing"]' in pi_inputs.read_text(), "queued Pi steering")
+
+        claude = Mcp(build, 1, "claude")
+        claude.initialize()
+        assert request(build, PROMPT, 2, prompt=b"Hold with private text").ok
+        until(lambda: claude.authorization.encode() in request(build, GET, 2).transcript, "live partial reply")
+        assert request(build, PROMPT, 3, prompt=b"Delay cancellation").ok
+        until(lambda: b"Partial answer" in request(build, GET, 3).transcript, "live AGY reply")
+        assert request(build, PROMPT, 3, prompt=b"Do not send this redirect").status == b"Redirecting..."
+        claude.tool(SEND, {"agent_id": 3, "message": "Do not send this peer message"})
+
+    saved = state_path.read_bytes()
+    saved_inode = state_path.stat().st_ino
+    assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((state_path.parent / "agents.lock").stat().st_mode) == 0o600
+    assert stat.S_IMODE(state_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(state_path.parent.parent.stat().st_mode) == 0o700
+    assert not (work / ".clanker").exists()
+    assert claude.authorization.split()[1].encode() not in saved
+    assert b"Do not send" not in saved
+    assert not (state_path.parent / "agents.tmp").exists()
+    entries = json.loads(saved)["agents"]
+    assert [entry["id"] for entry in entries] == [1, 2, 3]
+    for i, entry in enumerate(entries):
+        assert session_open(build, i) == {"session": entry["session"], "resume": False}
+    for pid in (line.split()[1] for line in launches(build)):
+        assert not Path(f"/proc/{pid}").exists()
+
+    initial_launches = launches(build)
+    with start(work, display, "resumed", state_home):
+        reopened = request(build, GET)
+        assert reopened.ok and reopened.count == 3 and reopened.selected == reopened.id == 3
+        alias = work.parent / "alias"
+        alias.symlink_to(work, target_is_directory=True)
+        with start(alias, display, "contender", state_home) as (app, log):
+            wait_for(app, log, "Could not lock workspace state")
+        test_isolation(work, display, state_home, saved)
+        assert state_path.read_bytes() == saved
+        for id, (provider, config) in enumerate(CONFIGS.items(), 1):
+            view = request(build, GET, id)
+            assert view.status == b"Stopped" and not view.live_size
+            agent = view.agent(id)
+            assert not agent.running and not agent.busy and not agent.context_used
+            assert agent.name == provider.upper().encode()
+            assert all(getattr(agent, key) == value for key, value in config.items())
+            assert view.transcript.startswith(old_history[id])
+            assert b"Partial answer" in view.transcript and b"[Turn interrupted]" in view.transcript
+        assert launches(build) == initial_launches
+
+        for id, provider in enumerate(CONFIGS, 1):
+            prompt(build, id, NEXT, f"{provider} turn 2:".encode())
+            view = request(build, GET, id)
+            assert view.transcript.startswith(old_history[id])
+            assert view.transcript.count(FIRST) == 2  # User prompt and fake provider echo.
+            assert b"Replayed AGY text" not in view.transcript
+            index = len(initial_launches) + id - 1
+            assert len(launches(build)) == index + 1
+            assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}
+            assert Mcp(build, index, provider).authorization != Mcp(build, id - 1, provider).authorization
+            pid = launches(build)[index].split()[1]
+            inputs = (build / f"mcp-input-{pid}.jsonl").read_text().splitlines()
+            assert list(map(json.loads, inputs)) == [["prompt", NEXT.decode()]]
+        assert request(build, CREATE, name=b"New ID", **CONFIGS["pi"]).selected == 5
+    assert state_path.stat().st_ino != saved_inode
+
+    # Keep Clanker state, but remove the provider's corresponding conversation.
+    for entry in entries:
+        (build / "fake-provider-sessions" / f"{entry['provider']}-{entry['session']}").unlink()
+    before_failures = len(launches(build))
+    with start(work, display, "unavailable", state_home):
+        errors = (b"Pi did not open the saved session", b"Session not found", b"AGY session/resume failed")
+        for id, (provider, error) in enumerate(zip(CONFIGS, errors), 1):
+            assert request(build, PROMPT, id, prompt=b"No new conversation").ok
+            until(lambda: error in request(build, GET, id).status, f"visible error for {provider}")
+            assert not request(build, GET, id).agent(id).running
+            index = before_failures + id - 1
+            assert len(launches(build)) == index + 1
+            assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}
+            if provider != "claude":  # Claude reports its startup error on its own stream.
+                pid = launches(build)[index].split()[1]
+                assert not (build / f"mcp-input-{pid}.jsonl").exists()
+    assert [agent["session"] for agent in json.loads(state_path.read_bytes())["agents"][:3]] == [
+        entry["session"] for entry in entries
+    ]
+
+    state = json.loads(state_path.read_bytes())
+    state["agents"][0]["session"] = "not-a-uuid"
+    del state["agents"][1]["session"]
+    state["agents"][2]["session"] = None
+    publish(state_path, json.dumps(state).encode())
+    state_path.chmod(0o600)
+    before_failures = launches(build)
+    with start(work, display, "invalid-identities", state_home):
+        assert request(build, LIST).count == 4
+        for id in range(1, 4):
+            refused = request(build, PROMPT, id, prompt=b"Do not launch")
+            assert not refused.ok and b"missing or invalid" in refused.status
+        assert launches(build) == before_failures
+
+    bad_state = b'{"version":1} garbage'
+    state_path.write_bytes(bad_state)
+    with start(work, display, "invalid-state", state_home) as (app, log):
+        wait_for(app, log, "Could not read workspace state")
+    assert state_path.read_bytes() == bad_state
+    assert launches(build) == before_failures
+
+
+def main():
+    with chat_window() as (work, display, state_home):
+        test_workspace(work, display, state_home)
+        test_default_path(work, display)
+    print("PASS: XDG paths, isolated workspaces, private atomic saves, canonical locks, and exact provider resume")
+
+
+if __name__ == "__main__":
+    main()

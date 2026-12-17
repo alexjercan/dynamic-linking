@@ -28,6 +28,9 @@
 #define CLAUDE_ARG_EFFORT "--effort"
 #define CLAUDE_ARG_MCP_CONFIG "--mcp-config"
 #define CLAUDE_ARG_STRICT_MCP_CONFIG "--strict-mcp-config"
+#define CLI_ARG_SESSION_ID "--session-id"
+#define CLAUDE_ARG_RESUME "--resume"
+#define PI_ARG_SESSION "--session"
 #define PI_ARG_MODE "--mode"
 #define PI_MODE_RPC "rpc"
 #define PI_ARG_NO_EXTENSIONS "--no-extensions"
@@ -131,6 +134,9 @@
 #define PI_COMMAND_CLEAR_QUEUE "clear_queue"
 #define PI_KEY_ABORTED "aborted"
 #define PI_COMMAND_SESSION_STATS "get_session_stats"
+#define PI_COMMAND_STATE "get_state"
+#define PI_KEY_SESSION_ID "sessionId"
+#define PI_KEY_SESSION_FILE "sessionFile"
 #define PI_KEY_CONTEXT_USAGE "contextUsage"
 #define PI_KEY_TOKENS "tokens"
 #define PI_DELTA_TEXT "text_delta"
@@ -155,6 +161,7 @@
 #define ACP_VERSION 1
 #define ACP_METHOD_INITIALIZE "initialize"
 #define ACP_METHOD_NEW_SESSION "session/new"
+#define ACP_METHOD_RESUME_SESSION "session/resume"
 #define ACP_METHOD_SET_CONFIG "session/set_config_option"
 #define ACP_METHOD_PROMPT "session/prompt"
 #define ACP_METHOD_CANCEL "session/cancel"
@@ -189,7 +196,7 @@
 #define ACP_STOP_END_TURN "end_turn"
 
 enum { CLAUDE = 1, PI, AGY };
-enum { INITIALIZE = 1, NEW_SESSION, SET_MODEL, SET_THINKING, IDLE, TURN, FAILED };
+enum { INITIALIZE = 1, OPEN_SESSION, SET_MODEL, SET_THINKING, VERIFY_SESSION, IDLE, TURN, FAILED };
 
 typedef struct json_object Json;
 
@@ -245,6 +252,27 @@ static bool valid_config(unsigned backend, const char *model, const char *thinki
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking)
 {
     return valid_config(backend_id(provider), model, thinking);
+}
+
+bool agent_protocol_valid_session(const char *provider, const char *id)
+{
+    unsigned backend = backend_id(provider);
+    if (!backend || !present(id)) return false;
+    size_t length = strnlen(id, AGENT_SESSION_CAP);
+    if (backend == AGY) {
+        if (length == AGENT_SESSION_CAP) return false;
+        for (size_t i = 0; i < length; ++i) {
+            if ((unsigned char)id[i] <= ' ' || id[i] == 127) return false;
+        }
+        return true;
+    }
+    if (length != AGENT_UUID_CAP - 1) return false;
+    for (size_t i = 0; i < length; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-') return false;
+        } else if (!strchr("0123456789abcdef", id[i])) return false;
+    }
+    return true;
 }
 
 /* Copy a fixed argument list and its terminator into argv. */
@@ -367,10 +395,11 @@ void agent_protocol_free_launch(Agent_Launch *launch)
 
 bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                                    const char *model, const char *thinking,
-                                   const char *cwd, Agent_Mcp mcp, char *const envp[])
+                                   const char *cwd, const char *id, bool resume, Agent_Mcp mcp, char *const envp[])
 {
     unsigned backend = backend_id(provider);
-    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || !envp) return false;
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || !envp ||
+        ((resume || backend != AGY) && !agent_protocol_valid_session(provider, id))) return false;
     launch->envp = envp;
     char *m = (char *)model, *t = (char *)thinking;
     switch (backend) {
@@ -378,7 +407,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         launch->config_or_extension = claude_mcp_config(mcp);
         if (!launch->config_or_extension) break;
         SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
-                 CLAUDE_ARG_SKIP_PERMISSIONS,
+                 CLAUDE_ARG_SKIP_PERMISSIONS, resume ? CLAUDE_ARG_RESUME : CLI_ARG_SESSION_ID, (char *)id,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t,
@@ -392,6 +421,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         if (!launch->pi_provider || !launch->config_or_extension ||
             access(launch->config_or_extension, R_OK) != 0 || !pi_mcp_env(launch, mcp, envp)) break;
         SET_ARGV(launch->argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
+                 resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,
                  PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,
                  PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, separator + 1, PI_ARG_THINKING, t);
         return true;
@@ -591,13 +621,13 @@ static void format_request_id(const Agent_Protocol *p, char id[REQUEST_ID_TEXT_C
     snprintf(id, REQUEST_ID_TEXT_CAP, "%" PRId64, p->request_id);
 }
 
-static bool pi_request_usage(Agent_Protocol *p)
+static bool pi_query(Agent_Protocol *p, const char *command)
 {
     char id[REQUEST_ID_TEXT_CAP];
     ++p->request_id;
     format_request_id(p, id);
     Json *frame = json_object_new_object();
-    put_string(frame, KEY_TYPE, PI_COMMAND_SESSION_STATS);
+    put_string(frame, KEY_TYPE, command);
     put_string(frame, KEY_ID, id);
     return send_frame(p, frame);
 }
@@ -611,18 +641,23 @@ static void claude_clear_usage(Agent_Protocol *p)
 
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
-                          const char *cwd, Agent_Mcp mcp, Agent_Protocol_IO io)
+                          const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io)
 {
     if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
-        !io.tool || !io.control_error) return false;
+        !io.tool || !io.control_error || !io.session) return false;
     unsigned backend = backend_id(provider);
-    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) ||
-        (backend == AGY && !present(cwd))) return false;
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || (backend == AGY && !present(cwd)) ||
+        (resume_id && !agent_protocol_valid_session(provider, resume_id))) return false;
     p->backend = backend;
     p->io = io;
     p->mcp = mcp;
+    p->resume_id = resume_id;
     if (backend != AGY) {
-        if (backend == PI && !pi_request_usage(p)) return false;
+        if (backend == PI && resume_id) {
+            p->phase = VERIFY_SESSION;
+            return pi_query(p, PI_COMMAND_STATE);
+        }
+        if (backend == PI && !pi_query(p, PI_COMMAND_SESSION_STATS)) return false;
         ready(p);
         return true;
     }
@@ -809,9 +844,28 @@ static void claude_line(Agent_Protocol *p, Json *frame)
     }
 }
 
+static const char *session_field(Json *obj, const char *key)
+{
+    Json *value = get(obj, key);
+    const char *id = str(value);
+    return id && strlen(id) == (size_t)json_object_get_string_len(value) ? id : NULL;
+}
+
 static void pi_line(Agent_Protocol *p, Json *frame)
 {
     const char *type = field(frame, KEY_TYPE);
+    if (p->phase == VERIFY_SESSION && eq(type, PI_TYPE_RESPONSE)) {
+        char id[REQUEST_ID_TEXT_CAP];
+        format_request_id(p, id);
+        Json *data = get(frame, PI_KEY_DATA), *success = get(frame, PI_KEY_SUCCESS);
+        if (!eq(field(frame, KEY_ID), id) || !eq(field(frame, KEY_COMMAND), PI_COMMAND_STATE) ||
+            !json_object_is_type(success, json_type_boolean) || !json_object_get_boolean(success) ||
+            !eq(session_field(data, PI_KEY_SESSION_ID), p->resume_id) ||
+            !present(session_field(data, PI_KEY_SESSION_FILE))) {
+            fail(p, "Pi did not open the saved session");
+        } else if (pi_query(p, PI_COMMAND_SESSION_STATS)) ready(p);
+        return;
+    }
     if (eq(type, PI_TYPE_RESPONSE) && eq(field(frame, KEY_COMMAND), PI_COMMAND_SESSION_STATS)) {
         char id[REQUEST_ID_TEXT_CAP];
         format_request_id(p, id);
@@ -837,7 +891,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS)))
             fail(p, error_text(field(frame, KEY_ERROR), NULL, "Pi rejected the prompt"));
         else if (eq(field(get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED) &&
-                 pi_request_usage(p)) done(p, false);
+                 pi_query(p, PI_COMMAND_SESSION_STATS)) done(p, false);
     } else if (eq(type, PI_TYPE_MESSAGE_START) && eq(field(message, KEY_ROLE), ROLE_ASSISTANT)) {
         p->streaming_text = false;
     } else if (eq(type, PI_TYPE_MESSAGE_UPDATE)) {
@@ -864,7 +918,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         else {
             json_object_put(p->pi_error);
             p->pi_error = NULL;
-            if (pi_request_usage(p)) done(p, aborted);
+            if (pi_query(p, PI_COMMAND_SESSION_STATS)) done(p, aborted);
         }
     }
 }
@@ -942,8 +996,9 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     Json *result = get(frame, JSONRPC_KEY_RESULT);
     Json *error = get(frame, KEY_ERROR);
     if (error || !json_object_is_type(result, json_type_object)) {
-        // A session/new error may echo the original request, including its headers.
-        fail(p, p->phase == NEW_SESSION ? "AGY session/new failed" :
+        // Session setup errors can echo the original request, including its headers.
+        const char *description = p->resume_id ? "AGY session/resume failed" : "AGY session/new failed";
+        fail(p, p->phase == OPEN_SESSION ? description :
              error_text(field(error, KEY_MESSAGE), NULL, "Invalid or failed AGY ACP response"));
         return;
     }
@@ -967,17 +1022,25 @@ static void acp_line(Agent_Protocol *p, Json *frame)
             fail(p, "Could not prepare AGY session parameters");
             break;
         }
-        acp_request(p, NEW_SESSION, ACP_METHOD_NEW_SESSION, params);
+        if (p->resume_id && !mcp_add(params, ACP_KEY_SESSION_ID, json_object_new_string(p->resume_id))) {
+            json_object_put(params);
+            fail(p, "Could not prepare AGY session resume");
+            break;
+        }
+        acp_request(p, OPEN_SESSION, p->resume_id ? ACP_METHOD_RESUME_SESSION : ACP_METHOD_NEW_SESSION, params);
         break;
     }
-    case NEW_SESSION:
-        if (!present(field(result, ACP_KEY_SESSION_ID))) {
-            fail(p, "AGY did not return a session ID");
+    case OPEN_SESSION: {
+        const char *id = session_field(result, ACP_KEY_SESSION_ID);
+        if (!agent_protocol_valid_session(AGENT_PROVIDER_AGY, id) ||
+            (p->resume_id && !eq(id, p->resume_id)) || !p->io.session(p->io.context, id)) {
+            fail(p, "AGY returned a missing, invalid, or mismatched session ID");
             break;
         }
         p->session_id = json_object_get(get(result, ACP_KEY_SESSION_ID));
         acp_config(p, SET_MODEL, ACP_CONFIG_MODEL, p->model);
         break;
+    }
     case SET_MODEL:
         if (!config_applied(result, ACP_CONFIG_MODEL, p->model)) fail(p, "AGY did not apply the model");
         else acp_config(p, SET_THINKING, ACP_CONFIG_THINKING, p->thinking);

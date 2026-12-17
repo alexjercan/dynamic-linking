@@ -6,6 +6,7 @@
 #include "agent_protocol.h"
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
+#include "agent_workspace.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -61,8 +62,22 @@ typedef struct {
     char name[AGENT_NAME_CAP], text[AGENT_PROMPT_CAP];
 } Agent_Message;
 
-// Keep the version 2 allocation and offsets. The former approval tail is opaque.
-enum { MANAGER_V2_RESERVED_OFFSET = 4160, MANAGER_V2_SIZE = 8576 };
+#define WORKSPACE_VERSION 1
+#define STATE_VERSION "version"
+#define STATE_SELECTED "selected"
+#define STATE_LAST_ID "lastId"
+#define STATE_LAST_MESSAGE "lastMessage"
+#define STATE_AGENTS "agents"
+#define STATE_ID "id"
+#define STATE_NAME "name"
+#define STATE_PROVIDER "provider"
+#define STATE_MODEL "model"
+#define STATE_THINKING "thinking"
+#define STATE_SESSION "session"
+#define STATE_TOOL_SERIAL "toolSerial"
+#define STATE_TRANSCRIPT "transcript"
+
+typedef struct json_object Json;
 
 struct Agent_Manager {
     Aids_Array agents;
@@ -70,11 +85,8 @@ struct Agent_Manager {
     char cwd[PATH_MAX];
     Child *retired;
     Agent_Mcp_Http *mcp;
-    unsigned char reserved[MANAGER_V2_SIZE - MANAGER_V2_RESERVED_OFFSET];
+    Agent_Workspace workspace;
 };
-
-_Static_assert(offsetof(Agent_Manager, reserved) == MANAGER_V2_RESERVED_OFFSET &&
-               sizeof(Agent_Manager) == MANAGER_V2_SIZE, "Agent manager version 2 layout changed");
 
 typedef struct {
     Agent_Summary info;
@@ -92,6 +104,9 @@ typedef struct {
     int input, output;
     bool failed;
     bool starting;
+    bool resume, resuming;
+    char session_id[AGENT_SESSION_CAP];
+    char opening_prompt[AGENT_PROMPT_CAP];
     int64_t last_output;
     Aids_String_Builder line;    // Partial CLI output line.
     Aids_String_Builder pending; // Queued CLI input; bytes before pending_at are sent.
@@ -232,14 +247,48 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
     if (!replace_detail(&call->input, input) || !replace_detail(&call->output, output)) history_error(a);
 }
 
+static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const char *origin);
+
 static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
+    if (a->opening_prompt[0]) {
+        const char *error = submit_prompt(a, a->opening_prompt, false, AGENT_TRANSCRIPT_USER);
+        a->opening_prompt[0] = '\0';
+        if (error && error != a->status) status(a, error);
+    }
+}
+
+static bool opened_session(void *context, const char *id) {
+    Agent *a = context;
+    const char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
+    if (strstr(id, token)) return false;
+    if (!a->resuming) snprintf(a->session_id, sizeof a->session_id, "%s", id);
+    a->resume = true;
+    return true;
+}
+
+static void redact_transcript(Agent *a, size_t start) {
+    if (!a->authorization[0]) return;
+    const char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
+    size_t length = strlen(token), left = a->transcript.items.count - start;
+    if (left < length) return;
+    char *text = (char *)a->transcript.items.items + start;
+    // Tool details or assistant text can echo the credential. This also covers
+    // a token assembled from several streaming chunks.
+    while (left >= length) {
+        char *hit = memmem(text, left, token, length);
+        if (!hit) break;
+        memset(hit, '*', length);
+        left -= (size_t)(hit - text) + length;
+        text = hit + length;
+    }
 }
 
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
+    size_t start = a->transcript.items.count;
     Tool_Call *tools = (Tool_Call *)a->tools.items;
     for (size_t i = 0; i < a->tools.count; ++i) {
         if (!append_tool(&a->transcript, &tools[i], false)) history_error(a);
@@ -249,6 +298,7 @@ static void finish_turn(Agent *a) {
     }
     a->tools.count = 0;
     if (!append_answer(&a->transcript, a)) history_error(a);
+    redact_transcript(a, start);
     aids_string_builder_clear(&a->answer);
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
@@ -271,6 +321,8 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const
         a->transcript.items.count = start;
         return a->failed ? a->status : PROMPT_NOT_SENT;
     }
+    redact_transcript(a, start);
+    a->resume = true;
     a->info.busy = AGENT_ACTIVE;
     a->last_output = now_ms();
     status(a, AGENT_STATUS_WORKING);
@@ -279,6 +331,7 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const
 
 static void done(void *context, bool cancelled) {
     Agent *a = context;
+    a->resuming = false;
     if (cancelled) {
         if (a->answer.items.count) answer(a, "\n", true);
         answer(a, TRANSCRIPT_CANCELLED, true);
@@ -316,22 +369,23 @@ static void context_usage(void *context, uint64_t used, uint64_t capacity) {
 static void protocol_error(void *context, const char *text) {
     Agent *a = context;
     a->failed = true;
-    status(a, text);
+    if (a->resuming) snprintf(a->status, sizeof a->status, "Could not resume %s session: %s", a->info.provider, text);
+    else status(a, text);
 }
 
 static Agent_Protocol_IO protocol_io(Agent *a) {
     return (Agent_Protocol_IO){.context = a, .send = queue_json, .text = answer,
-                              .ready = ready, .done = done, .control_error = control_error,
+                              .ready = ready, .session = opened_session, .done = done, .control_error = control_error,
                               .error = protocol_error, .usage = context_usage, .tool = record_tool};
 }
 
 static void stop_agent(Agent *a) {
-    explicit_bzero(a->authorization, sizeof a->authorization);
     a->messages.count = 0;
     if (a->info.busy) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
     }
+    explicit_bzero(a->authorization, sizeof a->authorization);
     if (a->child) {
         close(a->input);
         close(a->output);
@@ -342,11 +396,11 @@ static void stop_agent(Agent *a) {
         a->manager->retired = child;
         a->child = NULL;
     }
-    a->redirect[0] = '\0';
+    a->redirect[0] = a->opening_prompt[0] = '\0';
     a->info.running = 0;
     context_usage(a, 0, 0);
     a->failed = false;
-    a->starting = false;
+    a->starting = a->resuming = false;
     aids_string_builder_clear(&a->pending);
     a->pending_at = 0;
     aids_string_builder_clear(&a->line);
@@ -426,7 +480,31 @@ static bool issue_credential(Agent *a) {
     return ok;
 }
 
+static bool new_session_uuid(char id[AGENT_SESSION_CAP]) {
+    static const char hex[] = "0123456789abcdef";
+    unsigned char bytes[16];
+    if (getrandom(bytes, sizeof bytes, GRND_NONBLOCK) != (ssize_t)sizeof bytes) return false;
+    bytes[6] = (bytes[6] & 15) | 0x40; // UUID version 4.
+    bytes[8] = (bytes[8] & 63) | 0x80; // RFC variant.
+    size_t at = 0;
+    for (size_t i = 0; i < sizeof bytes; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) id[at++] = '-';
+        id[at++] = hex[bytes[i] >> 4];
+        id[at++] = hex[bytes[i] & 15];
+    }
+    id[at] = '\0';
+    return true;
+}
+
 static bool start_agent(Agent *a) {
+    if (a->resume && !agent_protocol_valid_session(a->info.provider, a->session_id)) {
+        status(a, "Saved provider session ID is missing or invalid");
+        return false;
+    }
+    if (!a->resume && strcmp(a->info.provider, AGENT_PROVIDER_AGY) && !new_session_uuid(a->session_id)) {
+        status(a, "Could not generate a provider session ID");
+        return false;
+    }
     if (!issue_credential(a)) {
         status(a, "Could not generate an agent credential");
         return false;
@@ -434,7 +512,7 @@ static bool start_agent(Agent *a) {
     Agent_Mcp mcp = {agent_mcp_http_url(a->manager->mcp), a->authorization};
     Agent_Launch launch = {0};
     if (!agent_protocol_prepare_launch(&launch, a->info.provider, a->info.model, a->info.thinking,
-                                       a->manager->cwd, mcp, environ)) {
+                                       a->manager->cwd, a->session_id, a->resume, mcp, environ)) {
         status(a, "Could not prepare CLI launch and MCP registration");
         stop_agent(a);
         return false;
@@ -451,10 +529,12 @@ static bool start_agent(Agent *a) {
     a->child = child;
     status(a, AGENT_STATUS_STARTING);
     a->starting = true;
+    a->resuming = a->resume;
     a->info.running = 1;
     a->last_output = now_ms();
     if (!agent_protocol_start(&a->protocol, a->info.provider, a->info.model,
-                              a->info.thinking, a->manager->cwd, mcp, protocol_io(a)) && !a->failed) {
+                              a->info.thinking, a->manager->cwd, a->resume ? a->session_id : NULL,
+                              mcp, protocol_io(a)) && !a->failed) {
         protocol_error(a, "Could not initialize CLI protocol");
     }
     a->protocol.io = (Agent_Protocol_IO){0};
@@ -630,8 +710,28 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     aids_array_init(&a->messages, sizeof(Agent_Message));
     set_name(a, submitted_name(r->name));
     set_config(a, r);
-    start_agent(a);
+    status(a, AGENT_STATUS_STOPPED);
     return a;
+}
+
+static const char *edit_agent(Agent *a, const Agent_Request *r) {
+    if (!a) return UNKNOWN_AGENT;
+    Aids_String_Slice name = submitted_name(r->name);
+    if (!name.len) return INVALID_AGENT_NAME;
+    if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
+    bool restart = config_changed(a, r);
+    if (restart && a->info.busy) return "Cannot change configuration while the agent is working.";
+    set_name(a, name);
+    if (restart) {
+        bool running = a->info.running;
+        stop_agent(a);
+        set_config(a, r);
+        a->resume = false;
+        a->session_id[0] = '\0';
+        status(a, AGENT_STATUS_STOPPED);
+        if (running) start_agent(a);
+    }
+    return NULL;
 }
 
 static void remove_agent(Agent_Manager *manager, Agent *a) {
@@ -693,12 +793,23 @@ const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agen
     *id = ++manager->last_id;
     Agent *a = create_agent(manager, r, *id);
     if (!a) return AGENT_ALLOCATION_FAILED;
-    if (!a->info.running) {
+    if (!start_agent(a)) {
         aids_log(AIDS_ERROR, "Agents: %s", a->status);
         remove_agent(manager, a);
         return "Could not launch agent; see the Clanker terminal";
     }
     return NULL;
+}
+
+bool agent_mcp_get(Agent_Manager *manager, uint32_t id, Agent_Summary *summary) {
+    Agent *a = find_agent(&manager->agents, id);
+    if (!a) return false;
+    *summary = a->info;
+    return true;
+}
+
+const char *agent_mcp_edit(Agent_Manager *manager, const Agent_Request *r) {
+    return edit_agent(find_agent(&manager->agents, r->id), r);
 }
 
 const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
@@ -725,28 +836,14 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
             else {
                 a = created;
                 *selected = id = a->info.id;
+                start_agent(a);
             }
         }
     } else if (r->command == AGENT_LIST || r->command == AGENT_GET) {
         if (a != NULL && r->command == AGENT_GET) *selected = id;
         else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
     } else if (r->command == AGENT_EDIT) {
-        Aids_String_Slice name = submitted_name(r->name);
-        if (a == NULL) error = "Unknown agent";
-        else if (!name.len) error = INVALID_AGENT_NAME;
-        else if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) error = INVALID_AGENT_CONFIG;
-        else {
-            bool restart = config_changed(a, r);
-            if (restart && a->info.busy) error = "Cannot change configuration while the agent is working.";
-            else {
-                set_name(a, name);
-                if (restart) {
-                    stop_agent(a);
-                    set_config(a, r);
-                    start_agent(a);
-                }
-            }
-        }
+        error = edit_agent(a, r);
     } else if (r->command == AGENT_DELETE) {
         if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
         else if (a->info.busy) error = "Wait for the agent to stop before deleting it.";
@@ -768,9 +865,15 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         }
     } else if (r->command == AGENT_PROMPT) {
         if (a->history_failed) error = HISTORY_ERROR;
-        else if (!a->info.running) error = "Agent is not running";
         else if (r->prompt[0] == '\0') error = "Enter a prompt first";
-        else if (a->info.busy == AGENT_IDLE) error = submit_prompt(a, r->prompt, false, AGENT_TRANSCRIPT_USER);
+        else if (!a->info.running && !start_agent(a)) error = a->status;
+        else if (a->starting) {
+            if (a->opening_prompt[0]) error = "Wait for the provider session to open";
+            else memcpy(a->opening_prompt, r->prompt, strlen(r->prompt) + 1);
+        } else if (a->info.busy == AGENT_IDLE) {
+            a->protocol.io = protocol_io(a);
+            error = submit_prompt(a, r->prompt, false, AGENT_TRANSCRIPT_USER);
+        }
         else if (a->info.busy != AGENT_ACTIVE) error = "Wait for the agent to stop";
         else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true, AGENT_TRANSCRIPT_USER);
         // Claude and AGY redirect within the same session after the active turn stops.
@@ -805,31 +908,168 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     return a;
 }
 
+static bool read_uint(Json *entry, const char *key, uint64_t max, uint64_t *value) {
+    Json *field = NULL;
+    if (!json_object_object_get_ex(entry, key, &field) || !json_object_is_type(field, json_type_int) ||
+        json_object_get_int64(field) < 0 || json_object_get_uint64(field) > max) return false;
+    *value = json_object_get_uint64(field);
+    return true;
+}
+
+static bool read_string(Json *field, const char **text, size_t *length) {
+    if (!json_object_is_type(field, json_type_string)) return false;
+    *text = json_object_get_string(field);
+    *length = (size_t)json_object_get_string_len(field);
+    return !memchr(*text, '\0', *length);
+}
+
+static bool read_text(Json *entry, const char *key, char *out, size_t capacity) {
+    const char *text;
+    size_t length;
+    if (!read_string(json_object_object_get(entry, key), &text, &length) || length >= capacity) return false;
+    memcpy(out, text, length + 1);
+    return true;
+}
+
+static bool load_state(Agent_Manager *manager, Json *state) {
+    if (!state) return true;
+    uint64_t version, selected, last_id, last_message;
+    Json *agents = json_object_object_get(state, STATE_AGENTS);
+    if (!read_uint(state, STATE_VERSION, WORKSPACE_VERSION, &version) || version != WORKSPACE_VERSION ||
+        !read_uint(state, STATE_SELECTED, UINT32_MAX, &selected) ||
+        !read_uint(state, STATE_LAST_ID, UINT32_MAX, &last_id) ||
+        !read_uint(state, STATE_LAST_MESSAGE, UINT32_MAX, &last_message) ||
+        !json_object_is_type(agents, json_type_array) || json_object_array_length(agents) > AGENT_LIMIT) return false;
+    for (size_t i = 0; i < json_object_array_length(agents); ++i) {
+        Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
+        Agent_Request r = {0};
+        uint64_t id, serial;
+        const char *transcript;
+        size_t length;
+        if (!read_uint(entry, STATE_ID, last_id, &id) || id == AGENT_SELECTED_ID ||
+            find_agent(&manager->agents, (uint32_t)id) ||
+            !read_uint(entry, STATE_TOOL_SERIAL, UINT64_MAX - 1, &serial) ||
+            !read_text(entry, STATE_NAME, r.name, sizeof r.name) ||
+            !read_text(entry, STATE_PROVIDER, r.provider, sizeof r.provider) ||
+            !read_text(entry, STATE_MODEL, r.model, sizeof r.model) ||
+            !read_text(entry, STATE_THINKING, r.thinking, sizeof r.thinking) ||
+            !read_string(json_object_object_get(entry, STATE_TRANSCRIPT), &transcript, &length) ||
+            validate_create(manager, &r)) return false;
+        Agent *a = create_agent(manager, &r, (uint32_t)id);
+        if (!a || !append_slice(&a->transcript, aids_string_slice_from_parts(
+                        (const unsigned char *)transcript, length))) return false;
+        a->tool_serial = serial;
+        // Only explicit false represents a fresh session. A missing, null,
+        // or malformed identity must not start a new conversation.
+        a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
+                    !json_object_is_type(session, json_type_boolean) || json_object_get_boolean(session);
+        if (a->resume) read_text(entry, STATE_SESSION, a->session_id, sizeof a->session_id);
+    }
+    if (manager->agents.count ? !find_agent(&manager->agents, (uint32_t)selected) : selected != AGENT_SELECTED_ID)
+        return false;
+    manager->last_id = (uint32_t)last_id;
+    manager->selected = (uint32_t)selected;
+    manager->last_message = (uint32_t)last_message;
+    return true;
+}
+
+static bool put(Json *entry, const char *key, Json *value) {
+    if (value && json_object_object_add(entry, key, value) == 0) return true;
+    json_object_put(value);
+    return false;
+}
+
+static bool save_agent(Json *agents, const Agent *a) {
+    Json *entry = json_object_new_object();
+    const char *transcript = a->transcript.items.count ? (const char *)a->transcript.items.items : "";
+    if (entry && a->transcript.items.count < INT_MAX &&
+        put(entry, STATE_ID, json_object_new_uint64(a->info.id)) &&
+        put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
+        put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
+        put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&
+        put(entry, STATE_THINKING, json_object_new_string(a->info.thinking)) &&
+        put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
+        put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
+        (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
+                     put(entry, STATE_SESSION, json_object_new_boolean(false))) &&
+        json_object_array_add(agents, entry) == 0) return true;
+    json_object_put(entry);
+    return false;
+}
+
+static void save_state(Agent_Manager *manager) {
+    Json *state = json_object_new_object();
+    if (!state || !put(state, STATE_AGENTS, json_object_new_array()) ||
+        !put(state, STATE_VERSION, json_object_new_int(WORKSPACE_VERSION)) ||
+        !put(state, STATE_SELECTED, json_object_new_uint64(manager->selected)) ||
+        !put(state, STATE_LAST_ID, json_object_new_uint64(manager->last_id)) ||
+        !put(state, STATE_LAST_MESSAGE, json_object_new_uint64(manager->last_message))) goto failed;
+    Json *agents = json_object_object_get(state, STATE_AGENTS);
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        if (!save_agent(agents, items[i])) goto failed;
+    }
+    if (!agent_workspace_write(manager->workspace, state)) {
+        aids_log(AIDS_ERROR, "Agents: Could not write workspace state: %s", strerror(errno));
+    }
+    json_object_put(state);
+    return;
+
+failed:
+    aids_log(AIDS_ERROR, "Agents: Could not encode workspace state");
+    json_object_put(state);
+}
+
+static void free_manager(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) free_agent(items[i]);
+    aids_array_free(&manager->agents);
+    agent_workspace_close(manager->workspace);
+    free(manager);
+}
+
 Agent_Manager *agent_manager_create(void) {
     Agent_Manager *manager = calloc(1, sizeof *manager);
     if (!manager) {
         aids_log(AIDS_ERROR, "Agents: Could not allocate the registry");
         return NULL;
     }
+    // getcwd returns the physical path, independent of the shell's PWD.
     if (!getcwd(manager->cwd, sizeof manager->cwd)) {
         aids_log(AIDS_ERROR, "Agents: Could not get working directory: %s", strerror(errno));
         free(manager);
         return NULL;
     }
+    aids_array_init(&manager->agents, sizeof(Agent *));
+    if (!agent_workspace_open(&manager->workspace, manager->cwd)) {
+        aids_log(AIDS_ERROR, "Agents: Could not lock workspace state: %s", strerror(errno));
+        goto failed;
+    }
+    Json *state = NULL;
+    if (!agent_workspace_read(manager->workspace, &state)) {
+        aids_log(AIDS_ERROR, "Agents: Could not read workspace state: %s", strerror(errno));
+        goto failed;
+    }
+    bool loaded = load_state(manager, state);
+    json_object_put(state);
+    if (!loaded) {
+        aids_log(AIDS_ERROR, "Agents: Could not decode workspace state");
+        goto failed;
+    }
     manager->mcp = agent_mcp_http_open();
     if (!manager->mcp) {
         aids_log(AIDS_ERROR, "Agents: Could not start the loopback MCP listener: %s", strerror(errno));
-        free(manager);
-        return NULL;
+        goto failed;
     }
-    aids_array_init(&manager->agents, sizeof(Agent *));
     return manager;
+
+failed:
+    free_manager(manager);
+    return NULL;
 }
 
 bool agent_manager_adopt(Agent_Manager *manager, uint32_t version) {
-    if (!manager || version != AGENT_MANAGER_STATE_VERSION) return false;
-    memset(manager->reserved, 0, sizeof manager->reserved);
-    return true;
+    return manager && version == AGENT_MANAGER_STATE_VERSION;
 }
 
 void agent_manager_tick(Agent_Manager *manager) {
@@ -886,9 +1126,11 @@ void agent_manager_destroy(Agent_Manager *manager) {
     if (!manager) return;
     agent_mcp_http_close(manager->mcp);
     Agent **items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) {
-        stop_agent(items[i]);
-        free_agent(items[i]);
+    for (size_t i = 0; i < manager->agents.count; ++i) stop_agent(items[i]);
+    if (manager->retired) {
+        // Allow providers to flush their own sessions before forcing exit.
+        struct timespec grace = { .tv_nsec = SHUTDOWN_GRACE_MS * 1000000L };
+        while (nanosleep(&grace, &grace) != 0 && errno == EINTR) {}
     }
     for (Child *child = manager->retired; child; child = child->next) {
         kill(-child->pid, SIGKILL);
@@ -899,6 +1141,6 @@ void agent_manager_destroy(Agent_Manager *manager) {
         while (waitpid(child->pid, NULL, 0) < 0 && errno == EINTR) {}
         free(child);
     }
-    aids_array_free(&manager->agents);
-    free(manager);
+    save_state(manager);
+    free_manager(manager);
 }

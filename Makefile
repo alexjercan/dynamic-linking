@@ -6,10 +6,12 @@ JSON_CFLAGS = $(shell pkg-config --cflags json-c)
 JSON_LIBS = $(shell pkg-config --libs json-c)
 CURL_CFLAGS = $(shell pkg-config --cflags libcurl)
 CURL_LIBS = $(shell pkg-config --libs libcurl)
+CRYPTO_CFLAGS = $(shell pkg-config --cflags libcrypto)
+CRYPTO_LIBS = $(shell pkg-config --libs libcrypto)
 HTTP_CFLAGS = $(shell pkg-config --cflags libllhttp)
 HTTP_LIBS = $(shell pkg-config --libs libllhttp)
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h
 PI_EXTENSION = modules/agent/agent-mcp.ts
 LOADER_HDR = src/module.h src/command.h src/ui.h
 
@@ -18,9 +20,9 @@ CHAT_MODULE = modules/agent/chat.c
 CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c
 CHAT_HDR = $(AGENT_HDR) modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
-CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(HTTP_CFLAGS)
+CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 CHAT_FLAGS = $(CHAT_CFLAGS) -fPIC -shared -Wl,-z,defs
-CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(HTTP_LIBS) -pthread
+CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -pthread
 
 .PHONY: all run test-chat-editor
 all: build/clanker
@@ -30,7 +32,9 @@ run: all
 	              'register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)' | ./build/clanker
 
 test-chat-editor: build/test-chat-editor
-	./build/test-chat-editor
+	python3 -c 'import subprocess, tempfile; \
+	    state = tempfile.TemporaryDirectory(prefix="clanker-editor-"); \
+	    subprocess.run(["./build/test-chat-editor", state.name], check=True)'
 
 build/test-chat-editor: tests/fixtures/chat_editor.c $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
