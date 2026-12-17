@@ -118,6 +118,7 @@ typedef struct {
     bool failed;
     bool starting;
     bool resume, resuming;
+    bool start_on_select;
     char session_id[AGENT_SESSION_CAP];
     char *opening_prompt;
     int64_t last_output;
@@ -557,6 +558,7 @@ static bool new_session_uuid(char id[AGENT_SESSION_CAP]) {
 }
 
 static bool start_agent(Agent *a) {
+    a->start_on_select = false;
     if (a->resume && !agent_protocol_valid_session(a->info.provider, a->session_id)) {
         status(a, "Saved provider session ID is missing or invalid");
         return false;
@@ -983,8 +985,10 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
             }
         }
     } else if (r->command == AGENT_LIST || r->command == AGENT_GET) {
-        if (a != NULL && r->command == AGENT_GET) *selected = id;
-        else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
+        if (a != NULL && r->command == AGENT_GET) {
+            *selected = id;
+            if (a->start_on_select) start_agent(a);
+        } else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
     } else if (r->command == AGENT_EDIT) {
         error = edit_agent(a, r);
     } else if (r->command == AGENT_DELETE) {
@@ -1132,6 +1136,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
                     !json_object_is_type(session, json_type_boolean) || json_object_get_boolean(session);
         if (a->resume) read_text(entry, STATE_SESSION, a->session_id, sizeof a->session_id);
+        a->start_on_select = true;
     }
     if (manager->agents.count ? !find_agent(&manager->agents, (uint32_t)selected) : selected != AGENT_SELECTED_ID)
         return false;

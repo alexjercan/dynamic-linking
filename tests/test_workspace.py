@@ -9,8 +9,8 @@ import stat
 import subprocess
 
 from test_chat import (
-    CHAT_FIXTURE, CREATE, DELETE, GET, LIST, PROMPT, chat_window,
-    launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
+    CHAT_FIXTURE, COMPACT, CREATE, DELETE, GET, LIST, PROMPT, chat_window,
+    context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
 )
 from test_mcp import Mcp, SEND
 from test_reload import send, wait_for
@@ -84,7 +84,7 @@ def test_isolation(work, display, state_home, source):
         prompt(build, 1, b"Other workspace prompt", b"pi turn 1:")
     with start(other, display, "independent-reopen", state_home):
         reopened = request(build, GET)
-        assert reopened.count == 1 and not reopened.agent(1).running
+        assert reopened.count == 1 and reopened.agent(1).running
         assert reopened.agent(1).name == b"Independent"
         assert b"Other workspace prompt" in reopened.transcript and FIRST not in reopened.transcript
     assert state_file(state_home, other).is_file()
@@ -103,7 +103,7 @@ def test_default_path(work, display):
     for value in ("", "relative-state"):
         with start(work, display, f"default-{value}", value, home=home):
             reopened = request(build, GET)
-            assert reopened.count == 1 and not reopened.agent(1).running
+            assert reopened.count == 1 and reopened.agent(1).running
             assert reopened.agent(1).name == b"Default path"
     unsafe = work.parent / "unsafe-state"
     app_dir = unsafe / "clanker"
@@ -132,6 +132,9 @@ def test_workspace(work, display, state_home):
         extra = request(build, CREATE, name=b"Delete me", **CONFIGS["pi"])
         assert extra.ok and extra.selected == 4 and request(build, DELETE, 4).ok
 
+        assert request(build, COMPACT, 1).ok
+        until(lambda: request(build, GET, 1).status == b"Context compacted.", "Pi compaction")
+        assert context_of(request(build, GET, 1), 1) == (100, 300000)
         assert request(build, PROMPT, 1, prompt=b"Wait for steering").ok
         until(lambda: b"Partial answer" in request(build, GET, 1).transcript, "live Pi reply")
         assert request(build, PROMPT, 1, prompt=b"Queue without finishing").ok
@@ -175,31 +178,35 @@ def test_workspace(work, display, state_home):
             wait_for(app, log, "Could not lock workspace state")
         test_isolation(work, display, state_home, saved)
         assert state_path.read_bytes() == saved
-        for id, (provider, config) in enumerate(CONFIGS.items(), 1):
+        assert not reopened.agent(1).running and not reopened.agent(2).running
+        for offset, (id, provider, used, capacity) in enumerate((
+            (3, "agy", 314, 1048576), (1, "pi", (1 << 64) - 1, 300000), (2, "claude", 160, 200000),
+        )):
+            request(build, GET, id)
+            until(lambda: request(build, GET, id).status == b"Ready", f"ready before prompting {provider}")
+            expect_context(build, id, used, capacity)
             view = request(build, GET, id)
-            assert view.status == b"Stopped" and not view.live_size
             agent = view.agent(id)
-            assert not agent.running and not agent.busy and not agent.context_used
+            assert agent.running and not agent.busy and not view.live_size
             assert agent.name == provider.upper().encode()
-            assert all(getattr(agent, key) == value for key, value in config.items())
+            assert all(getattr(agent, key) == value for key, value in CONFIGS[provider].items())
             assert view.transcript.startswith(old_history[id])
             assert b"Partial answer" in view.transcript and b"[Turn interrupted]" in view.transcript
-        assert launches(build) == initial_launches
-
-        for id, provider in enumerate(CONFIGS, 1):
+            index = len(initial_launches) + offset
+            assert len(launches(build)) == index + 1
+            assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}
+            assert Mcp(build, index, provider).authorization != Mcp(build, id - 1, provider).authorization
+            pid = launches(build)[index].split()[1]
+            assert not (build / f"mcp-input-{pid}.jsonl").exists()
             prompt(build, id, NEXT, f"{provider} turn 2:".encode())
             view = request(build, GET, id)
             assert view.transcript.startswith(old_history[id])
             assert view.transcript.count(FIRST) == 2  # User prompt and fake provider echo.
             assert b"Replayed AGY text" not in view.transcript
-            index = len(initial_launches) + id - 1
-            assert len(launches(build)) == index + 1
-            assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}
-            assert Mcp(build, index, provider).authorization != Mcp(build, id - 1, provider).authorization
-            pid = launches(build)[index].split()[1]
             inputs = (build / f"mcp-input-{pid}.jsonl").read_text().splitlines()
             assert list(map(json.loads, inputs)) == [["prompt", NEXT.decode()]]
         assert request(build, CREATE, name=b"New ID", **CONFIGS["pi"]).selected == 5
+        assert request(build, GET, 3).selected == 3
     assert state_path.stat().st_ino != saved_inode
 
     # Keep Clanker state, but remove the provider's corresponding conversation.
@@ -207,17 +214,16 @@ def test_workspace(work, display, state_home):
         (build / "fake-provider-sessions" / f"{entry['provider']}-{entry['session']}").unlink()
     before_failures = len(launches(build))
     with start(work, display, "unavailable", state_home):
-        errors = (b"Pi did not open the saved session", b"Session not found", b"AGY session/resume failed")
-        for id, (provider, error) in enumerate(zip(CONFIGS, errors), 1):
-            assert request(build, PROMPT, id, prompt=b"No new conversation").ok
-            until(lambda: error in request(build, GET, id).status, f"visible error for {provider}")
+        for offset, (id, error) in enumerate(((3, b"AGY session/resume failed"),
+                                               (1, b"Pi did not open the saved session"),
+                                               (2, b"Session not found"))):
+            until(lambda: error in request(build, GET, id).status, f"visible error for agent {id}")
             assert not request(build, GET, id).agent(id).running
-            index = before_failures + id - 1
+            index = before_failures + offset
             assert len(launches(build)) == index + 1
             assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}
-            if provider != "claude":  # Claude reports its startup error on its own stream.
-                pid = launches(build)[index].split()[1]
-                assert not (build / f"mcp-input-{pid}.jsonl").exists()
+            pid = launches(build)[index].split()[1]
+            assert not (build / f"mcp-input-{pid}.jsonl").exists()
     assert [agent["session"] for agent in json.loads(state_path.read_bytes())["agents"][:3]] == [
         entry["session"] for entry in entries
     ]

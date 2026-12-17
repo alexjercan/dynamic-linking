@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 7u
+#define AGENT_MANAGER_STATE_VERSION 8u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64

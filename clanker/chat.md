@@ -132,11 +132,12 @@ Restart Clanker to switch from the old workspace-local state location. Clanker
 does not read, import, or delete an old `.clanker/` directory in the workspace.
 Git no longer ignores that directory, so take care not to add its contents.
 
-On reopen, agents appear stopped. No provider starts until you send a new
-prompt to that agent. Pi, Claude Code, and AGY resume the exact saved session
-without sending the old transcript again. Provider session data stays with the
-provider. If the saved session is invalid or unavailable, Clanker reports an
-error and does not start a fresh conversation in its place.
+On reopen, Clanker starts the selected agent right away. Other restored agents
+start when you first select them or send them a message. The harness resumes
+the exact saved session without sending a prompt or replaying the transcript.
+The context meter updates when the harness reports usage. If the saved session
+is invalid or unavailable, Clanker reports an error instead of starting a new
+conversation.
 
 ## Dictate a prompt
 
