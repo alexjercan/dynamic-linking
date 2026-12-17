@@ -12,10 +12,11 @@ result or timeout, and cancels them when the module unloads.
 
 Codex usage and connection status come from the Codex CLI account. This may
 not be the same account that Pi uses for Codex. Claude Code reports its own
-sign-in state, 5-hour limit, and weekly limit. The usage check does not send a
-prompt or use tokens. Clanker shows limits only when the CLI reports them. The
-fill shows usage. The white mark shows elapsed time in the window, not a
-forecast. Reset times use the local clock.
+sign-in state, 5-hour limit, and weekly limit. AGY reports sign-in state and
+Gemini quotas through `agy usage --json`. The probes do not send prompts or use
+model tokens. Clanker shows limits only when the CLI reports them. The fill
+shows usage. If a reset time is available, the white mark shows elapsed time
+in the window, not a forecast. Reset times use the local clock.
 
 The CLIs own credentials. Sign in through the relevant CLI and reopen
 Settings. A GUI sign-in flow is future work.

@@ -21,6 +21,7 @@
 #define CASE_REOPEN "reopen"
 #define CASE_EXPECT_CLAUDE "claude.pids"
 #define CASE_EXPECT_CODEX "codex.pids"
+#define CASE_EXPECT_AGY "agy.pids"
 #define FRAME_BUDGET_MS 200
 #define TEST_MARGIN_MS 2000
 
@@ -59,7 +60,7 @@ static void report(ConnectionAccount account)
 static void complete(Connections *state)
 {
     int64_t deadline = now_ms() + CONNECTION_TIMEOUT_MS + TEST_MARGIN_MS;
-    while (state->codex_probe || state->claude_probe) {
+    while (state->codex_probe || state->claude_probe || state->agy_probe) {
         assert(now_ms() < deadline);
         frame(state);
     }
@@ -77,17 +78,19 @@ int main(int argc, char **argv)
     assert(now_ms() - start < FRAME_BUDGET_MS);
     bool destroy = argc > 1 && strcmp(argv[1], CASE_DESTROY) == 0;
     if (destroy || (argc > 1 && strcmp(argv[1], CASE_EXIT) == 0)) {
-        while (access(CASE_EXPECT_CODEX, F_OK) < 0 || access(CASE_EXPECT_CLAUDE, F_OK) < 0) {
+        while (access(CASE_EXPECT_CODEX, F_OK) < 0 || access(CASE_EXPECT_CLAUDE, F_OK) < 0 ||
+               access(CASE_EXPECT_AGY, F_OK) < 0) {
             assert(now_ms() - start < CONNECTION_TIMEOUT_MS);
             frame(&state);
         }
         assert(connection_probe_running(state.codex_probe));
         assert(connection_probe_running(state.claude_probe));
+        assert(connection_probe_running(state.agy_probe));
         if (destroy) {
             start = now_ms();
             connections_destroy(&state);
             assert(now_ms() - start < FRAME_BUDGET_MS);
-            assert(!state.codex_probe && !state.claude_probe);
+            assert(!state.codex_probe && !state.claude_probe && !state.agy_probe);
             assert(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD);
         }
         return 0;

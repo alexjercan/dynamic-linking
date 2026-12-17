@@ -2003,7 +2003,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, bool draw) 
     } accounts[] = {
         {"OpenAI Codex", "Pi / openai-codex", &connections.codex, connections.codex_probe},
         {"Claude Code", "Claude Code / Anthropic", &connections.claude, connections.claude_probe},
-        {"Gemini (AGY)", "AGY / Google", &connections.agy, NULL},
+        {"Gemini (AGY)", "AGY / Google", &connections.agy, connections.agy_probe},
     };
     int top = y;
     if (draw) label("Connections", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);

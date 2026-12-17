@@ -24,7 +24,7 @@ typedef struct {
 
 typedef struct {
     ConnectionStatus status;
-    unsigned int quota_count; // Zero means no complete usage windows were available.
+    unsigned int quota_count; // Zero means no usage windows were reported.
     ConnectionQuota quotas[CONNECTION_QUOTA_CAP];
 } ConnectionAccount;
 
@@ -32,7 +32,7 @@ typedef struct ConnectionProbe ConnectionProbe;
 
 typedef struct {
     ConnectionAccount codex, claude, agy;
-    ConnectionProbe *codex_probe, *claude_probe;
+    ConnectionProbe *codex_probe, *claude_probe, *agy_probe;
 } Connections;
 
 // Zero-initialize Connections. Call all functions from the same thread.
@@ -40,7 +40,7 @@ typedef struct {
 void connections_start(Connections *state);
 // Nonblocking. Call once per frame, even after settings closes.
 void connections_pump(Connections *state);
-// On unload: kill and reap both provider groups without waiting for results.
+// On unload: kill and reap provider groups without waiting for results.
 void connections_destroy(Connections *state);
 // Usage windows may still arrive after the account status becomes CONNECTED.
 bool connection_probe_running(const ConnectionProbe *probe);

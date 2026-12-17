@@ -32,6 +32,23 @@ if mode == "hang":
         Path(name + ".tmp").rename(name + ".pids")
     while True:
         signal.pause()
+if name == "agy":
+    assert sys.argv[1:] == ["usage", "--json"]
+    assert not sys.stdin.read()
+    if mode == "out":
+        print("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.", file=sys.stderr)
+        sys.exit(1)
+    if mode == "bad":
+        print("Could not load usage", file=sys.stderr)
+        sys.exit(1)
+    weekly = {"id": "gemini-weekly", "remaining_fraction": 0.125, "reset_time": "2028-03-01T00:00:00Z"}
+    five_hour = {"id": "gemini-5h", "remaining_fraction": 0.75}
+    if mode == "partial":
+        five_hour.pop("remaining_fraction")
+    groups = [{"buckets": [{"id": "3p-weekly", "remaining_fraction": 0.1}]},
+              {"buckets": [weekly, five_hour]}]
+    print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}))
+    sys.exit(0)
 if name == "claude" and sys.argv[1] != "auth":
     assert sys.argv[1:] == ["--print", "--input-format", "stream-json", "--output-format", "stream-json",
                             "--verbose", "--safe-mode", "--no-session-persistence"]
@@ -134,19 +151,19 @@ def build(work):
     return harness
 
 
-def fixture(work, codex, claude):
+def fixture(work, codex, claude, agy):
     (work / "bin").mkdir(parents=True)
-    for name, mode in (("codex", codex), ("claude", claude)):
+    for name, mode in (("codex", codex), ("claude", claude), ("agy", agy)):
         if mode != "missing":
             script = work / "bin" / name
             script.write_text(f"#!{sys.executable}\n{FAKE}")
             script.chmod(0o700)
     # The sole PATH entry makes accidental real account calls impossible.
-    return {**os.environ, "PATH": str(work / "bin"), "CODEX_MODE": codex, "CLAUDE_MODE": claude}
+    return {**os.environ, "PATH": str(work / "bin"), "CODEX_MODE": codex, "CLAUDE_MODE": claude, "AGY_MODE": agy}
 
 
 def pids(work):
-    return [int(pid) for name in ("codex", "claude") for pid in (work / f"{name}.pids").read_text().split()]
+    return [int(pid) for name in ("codex", "claude", "agy") for pid in (work / f"{name}.pids").read_text().split()]
 
 
 def assert_stopped(pids, timeout=2):
@@ -171,9 +188,9 @@ def assert_stopped(pids, timeout=2):
 def check_connections(work):
     harness = build(work)
 
-    def run(case, codex, claude, *args):
+    def run(case, codex, claude, *args, agy="missing"):
         path = work / case
-        env = fixture(path, codex, claude)
+        env = fixture(path, codex, claude, agy)
         with subprocess.Popen([harness, *args], env=env, cwd=path, text=True, stdout=subprocess.PIPE) as app:
             try:
                 output, _ = app.communicate(timeout=5)
@@ -188,22 +205,24 @@ def check_connections(work):
     windows = "3 2 25 18000 1730947200 52.5 604800 4000000000"
     claude_session = "3 2 23 18000 1797440400"
     claude_windows = claude_session + " 62.5 604800 1835481600"
-    result, path = run("normal", "yes", "yes", "reopen")
-    assert result == [windows, claude_windows, "0 0"] * 2
+    agy_weekly = "87.5 604800 1835481600"
+    result, path = run("normal", "yes", "yes", "reopen", agy="yes")
+    assert result == [windows, claude_windows, "3 2 25 18000 0 " + agy_weekly] * 2
+    assert (path / "agy.invocations").read_text().splitlines() == ["started"] * 2
     assert (path / "codex.methods").read_text().splitlines() == [*HANDSHAKE, RATE_LIMITS] * 2
     assert (path / "claude.invocations").read_text().splitlines() == ["started"] * 4
     assert (path / "codex.invocations").read_text().splitlines() == ["started"] * 2
 
-    result, path = run("out", "out", "out")
-    assert result == ["2 0", "2 0", "0 0"]
+    result, path = run("out", "out", "out", agy="out")
+    assert result == ["2 0"] * 3
     assert not (path / "claude.usage").exists()
     assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
-    result, path = run("bad", "bad", "bad")
+    result, path = run("bad", "bad", "bad", agy="bad")
     assert result == ["0 0"] * 3
     assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
 
-    result, _ = run("partial", "partial", "partial")
-    assert result == ["3 1 25 18000 1730947200", "3 1 23 18000 1797440400", "0 0"]
+    result, _ = run("partial", "partial", "partial", agy="partial")
+    assert result == ["3 1 25 18000 1730947200", "3 1 23 18000 1797440400", "3 1 " + agy_weekly]
     result, _ = run("quota-error", "quota_error", "quota_error")
     assert result == ["3 0", "3 0", "0 0"]
     result, path = run("closed-pipes", "drop_input", "auth_hang")
@@ -218,14 +237,14 @@ def check_connections(work):
     result, _ = run("missing-providers", "missing", "missing")
     assert result == ["0 0"] * 3
 
-    result, path = run("timeout", "hang", "hang")
+    result, path = run("timeout", "hang", "hang", agy="hang")
     assert result == ["0 0"] * 3
     assert_stopped(pids(path))
-    result, path = run("destroy", "hang", "hang", "destroy")
+    result, path = run("destroy", "hang", "hang", "destroy", agy="hang")
     assert result == []
     assert_stopped(pids(path))
 
-    result, path = run("exit", "hang", "hang", "exit")
+    result, path = run("exit", "hang", "hang", "exit", agy="hang")
     assert result == []
     assert_stopped(pids(path))
 

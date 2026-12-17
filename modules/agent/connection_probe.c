@@ -19,6 +19,7 @@
 
 #define CONNECTION_CODEX "codex"
 #define CONNECTION_CLAUDE "claude"
+#define CONNECTION_AGY "agy"
 #define CONNECTION_DEV_NULL "/dev/null"
 #define CODEX_APP_SERVER "app-server"
 #define CODEX_LISTEN "--listen"
@@ -35,6 +36,21 @@
 #define CLAUDE_VERBOSE "--verbose"
 #define CLAUDE_SAFE_MODE "--safe-mode"
 #define CLAUDE_NO_SESSION "--no-session-persistence"
+#define AGY_USAGE "usage"
+#define AGY_JSON "--json"
+#define AGY_STATUS "status"
+#define AGY_SUCCESS "SUCCESS"
+#define AGY_COMMAND "command"
+#define AGY_COMMAND_NAME "name"
+#define AGY_DATA "data"
+#define AGY_GROUPS "groups"
+#define AGY_BUCKETS "buckets"
+#define AGY_BUCKET_ID "id"
+#define AGY_GEMINI_WEEKLY "gemini-weekly"
+#define AGY_GEMINI_FIVE_HOUR "gemini-5h"
+#define AGY_REMAINING "remaining_fraction"
+#define AGY_RESET "reset_time"
+#define AGY_SIGN_IN_ERROR "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
 
 #define CONTROL_TYPE "type"
 #define CONTROL_REQUEST "control_request"
@@ -53,6 +69,7 @@
 #define USAGE_RESETS_AT "resets_at"
 #define USAGE_TIME_FORMAT "%4d-%2d-%2dT%2d:%2d:%2d%n"
 #define USAGE_TIME_UTC "+00:00"
+#define USAGE_TIME_UTC_SHORT "Z"
 
 #define RPC_METHOD "method"
 #define RPC_PARAMS "params"
@@ -83,7 +100,7 @@ enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_INPUT_CAP = 1024, PROBE_READ_CAP = 16
        PROBE_LINES_PER_FRAME = 16, SECONDS_PER_MINUTE = 60,
        SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE, SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR };
 
-typedef enum { CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, STOPPED } ProbePhase;
+typedef enum { CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE, STOPPED } ProbePhase;
 
 struct ConnectionProbe {
     pid_t pid; // Also owns this process group until waitpid reaps its leader.
@@ -140,8 +157,10 @@ static bool probe_spawn(Probe *probe, char *const argv[], bool wants_input)
         if (wants_input) result = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
         else result = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, CONNECTION_DEV_NULL, O_RDONLY, 0);
         if (result == 0) result = posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
-        if (result == 0) result = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO,
-                                                                   CONNECTION_DEV_NULL, O_WRONLY, 0);
+        if (result == 0 && probe->phase == AGY_USAGE_PROBE)
+            result = posix_spawn_file_actions_adddup2(&actions, output[1], STDERR_FILENO);
+        else if (result == 0) result = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO,
+                                                                       CONNECTION_DEV_NULL, O_WRONLY, 0);
         posix_spawnattr_t attrs;
         if (result == 0) result = posix_spawnattr_init(&attrs);
         if (result == 0) {
@@ -345,9 +364,8 @@ static bool codex_message(Probe *probe, ConnectionAccount *account, json_object 
     return false;
 }
 
-// The CLI reports UTC times such as 2026-01-02T03:04:05.678901+00:00.
-// Round to the nearest second. Reject other forms.
-static bool claude_time(const char *text, int64_t *unix_seconds)
+// The CLIs report UTC with either +00:00 or Z. Round to the nearest second.
+static bool usage_time(const char *text, int64_t *unix_seconds)
 {
     static const int month_days[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
     int year, month, day, hour, minute, second, length = 0;
@@ -361,7 +379,7 @@ static bool claude_time(const char *text, int64_t *unix_seconds)
         text++;
         text += strspn(text, "0123456789");
     }
-    if (strcmp(text, USAGE_TIME_UTC) != 0) return false;
+    if (strcmp(text, USAGE_TIME_UTC) != 0 && strcmp(text, USAGE_TIME_UTC_SHORT) != 0) return false;
     // Count leap days through the previous year, or this year after February.
     int leap_year = month > 2 ? year : year - 1;
     int64_t days = (int64_t)(year - 1970) * 365 + month_days[month - 1] + day - 1 +
@@ -378,11 +396,11 @@ static void claude_window(ConnectionAccount *account, json_object *limits, const
     double percent;
     int64_t resets_at;
     if (!reset || !probe_number(window, USAGE_UTILIZATION, &percent) || percent < 0 ||
-        !claude_time(json_object_get_string(reset), &resets_at)) return;
+        !usage_time(json_object_get_string(reset), &resets_at)) return;
     account->quotas[account->quota_count++] = (ConnectionQuota){percent, period, resets_at};
 }
 
-static bool claude_string_is(json_object *object, const char *key, const char *expected)
+static bool probe_string_is(json_object *object, const char *key, const char *expected)
 {
     json_object *field = probe_field(object, key, json_type_string);
     return field && strcmp(json_object_get_string(field), expected) == 0;
@@ -411,9 +429,9 @@ static bool claude_usage_start(Probe *probe)
 static bool claude_usage_message(ConnectionAccount *account, json_object *message)
 {
     json_object *response = probe_field(message, CONTROL_RESPONSE_BODY, json_type_object);
-    if (!claude_string_is(message, CONTROL_TYPE, CONTROL_RESPONSE) ||
-        !claude_string_is(response, CONTROL_REQUEST_ID, CONTROL_USAGE_ID)) return true;
-    if (claude_string_is(response, CONTROL_SUBTYPE, CONTROL_SUCCESS)) {
+    if (!probe_string_is(message, CONTROL_TYPE, CONTROL_RESPONSE) ||
+        !probe_string_is(response, CONTROL_REQUEST_ID, CONTROL_USAGE_ID)) return true;
+    if (probe_string_is(response, CONTROL_SUBTYPE, CONTROL_SUCCESS)) {
         json_object *result = probe_field(response, CONTROL_RESPONSE_BODY, json_type_object);
         json_object *limits = probe_field(result, USAGE_RATE_LIMITS, json_type_object);
         claude_window(account, limits, USAGE_FIVE_HOUR, 5 * SECONDS_PER_HOUR);
@@ -444,11 +462,58 @@ static bool probe_reap(Probe *probe, int flags)
     return true;
 }
 
-static bool claude_auth_pump(Probe *probe, ConnectionAccount *account)
+static void agy_window(ConnectionAccount *account, json_object *groups, const char *id, int64_t period)
+{
+    for (size_t i = 0; i < json_object_array_length(groups); i++) {
+        json_object *group = json_object_array_get_idx(groups, i);
+        json_object *buckets = probe_field(group, AGY_BUCKETS, json_type_array);
+        if (!buckets) continue;
+        for (size_t j = 0; j < json_object_array_length(buckets); j++) {
+            json_object *bucket = json_object_array_get_idx(buckets, j);
+            if (!probe_string_is(bucket, AGY_BUCKET_ID, id)) continue;
+            double remaining;
+            if (!probe_number(bucket, AGY_REMAINING, &remaining) || remaining < 0 || remaining > 1) return;
+            int64_t reset_unix = 0;
+            json_object *reset = probe_field(bucket, AGY_RESET, json_type_string);
+            if (reset) usage_time(json_object_get_string(reset), &reset_unix);
+            account->quotas[account->quota_count++] = (ConnectionQuota){100 * (1 - remaining), period, reset_unix};
+            return;
+        }
+    }
+}
+
+static bool agy_start(Probe *probe)
+{
+    char *argv[] = {CONNECTION_AGY, AGY_USAGE, AGY_JSON, NULL};
+    return probe_spawn(probe, argv, false);
+}
+
+static void agy_usage_document(ConnectionAccount *account, Aids_String_Slice text, int exit_status)
+{
+    if (exit_status != 0) {
+        while (text.len && (text.str[text.len - 1] == '\n' || text.str[text.len - 1] == '\r')) text.len--;
+        if (text.len == sizeof AGY_SIGN_IN_ERROR - 1 && memcmp(text.str, AGY_SIGN_IN_ERROR, text.len) == 0)
+            account->status = CONNECTION_SIGNED_OUT;
+        return;
+    }
+    json_object *result = probe_json(text);
+    json_object *command = probe_field(result, AGY_COMMAND, json_type_object);
+    json_object *data = probe_field(command, AGY_DATA, json_type_object);
+    json_object *groups = probe_field(data, AGY_GROUPS, json_type_array);
+    if (groups && probe_string_is(result, AGY_STATUS, AGY_SUCCESS) && probe_string_is(command, AGY_COMMAND_NAME, AGY_USAGE)) {
+        account->status = CONNECTION_CONNECTED;
+        // The AGY harness uses Gemini models, not AGY's third-party pool.
+        agy_window(account, groups, AGY_GEMINI_FIVE_HOUR, 5 * SECONDS_PER_HOUR);
+        agy_window(account, groups, AGY_GEMINI_WEEKLY, 7 * SECONDS_PER_DAY);
+    }
+    json_object_put(result);
+}
+
+static bool probe_document(Probe *probe, ConnectionAccount *account)
 {
     if (probe->end == sizeof(probe->data)) return false;
     if (probe->output >= 0) return true;
-    // Claude auth writes a whole JSON document. Require EOF and its exit code.
+    // One-shot commands write a whole document. Require EOF and inspect the exit code.
     // Inspect the exit without reaping so the group ID stays ours until we kill it.
     siginfo_t info = {0};
     if (waitid(P_PID, (id_t)probe->pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
@@ -459,8 +524,12 @@ static bool claude_auth_pump(Probe *probe, ConnectionAccount *account)
     probe_kill(probe);
     if (!probe_reap(probe, WNOHANG)) return true;
     if (info.si_code != CLD_EXITED) return false;
-    json_object *result = probe_json(aids_string_slice_from_parts((const unsigned char *)probe->data,
-                                                                 probe->end));
+    Aids_String_Slice text = aids_string_slice_from_parts((const unsigned char *)probe->data, probe->end);
+    if (probe->phase == AGY_USAGE_PROBE) {
+        agy_usage_document(account, text, info.si_status);
+        return false;
+    }
+    json_object *result = probe_json(text);
     json_object *logged_in = probe_field(result, CLAUDE_LOGGED_IN, json_type_boolean);
     if (logged_in) {
         bool connected = json_object_get_boolean(logged_in);
@@ -481,7 +550,7 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
         if (probe->sent == probe->queued) probe->sent = probe->queued = 0;
     }
     if (!probe_read(probe)) return false;
-    if (probe->phase == CLAUDE_AUTH_PROBE) return claude_auth_pump(probe, account);
+    if (probe->phase == CLAUDE_AUTH_PROBE || probe->phase == AGY_USAGE_PROBE) return probe_document(probe, account);
     if (probe->queued > 0) return probe->output >= 0;
     for (unsigned int i = 0; i < PROBE_LINES_PER_FRAME; i++) {
         Aids_String_Slice line;
@@ -508,7 +577,7 @@ static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase pha
     probe->input = probe->output = -1;
     probe->deadline_ms = now + CONNECTION_TIMEOUT_MS;
     probe->phase = phase;
-    if (!(phase == CODEX_INIT ? codex_start(probe) : claude_auth_start(probe))) {
+    if (!(phase == CODEX_INIT ? codex_start(probe) : phase == AGY_USAGE_PROBE ? agy_start(probe) : claude_auth_start(probe))) {
         free(probe);
         return;
     }
@@ -536,16 +605,16 @@ void connections_start(Connections *state)
     int64_t now = probe_now_ms();
     probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now);
     probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now);
-    // AGY exposes no account status or usage command for non-interactive clients.
-    state->agy = (ConnectionAccount){0};
+    probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now);
 }
 
 void connections_pump(Connections *state)
 {
-    if (!state->codex_probe && !state->claude_probe) return;
+    if (!state->codex_probe && !state->claude_probe && !state->agy_probe) return;
     int64_t now = probe_now_ms();
     probe_pump(&state->codex_probe, &state->codex, now);
     probe_pump(&state->claude_probe, &state->claude, now);
+    probe_pump(&state->agy_probe, &state->agy, now);
 }
 
 bool connection_probe_running(const ConnectionProbe *probe)
@@ -555,11 +624,11 @@ bool connection_probe_running(const ConnectionProbe *probe)
 
 void connections_destroy(Connections *state)
 {
-    Probe *probes[] = {state->codex_probe, state->claude_probe};
+    Probe *probes[] = {state->codex_probe, state->claude_probe, state->agy_probe};
     for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
         if (probes[i] && probes[i]->phase != STOPPED) probe_kill(probes[i]);
     }
-    // Both groups have been killed. This waits only for reaping at unload.
+    // The groups have been killed. This waits only for reaping at unload.
     for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
         if (!probes[i]) continue;
         while (!probe_reap(probes[i], 0) && errno == EINTR) {}
