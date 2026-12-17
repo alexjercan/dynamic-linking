@@ -8,13 +8,13 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 5u
+#define AGENT_MANAGER_STATE_VERSION 6u
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
 #define AGENT_MODEL_CAP 128
 #define AGENT_THINKING_CAP 16
-#define AGENT_PROMPT_CAP 4097
+#define AGENT_MESSAGE_CAP 4097
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the manager and chat UI. */
@@ -91,7 +91,6 @@ enum Agent_Turn_State {
 #define AGENT_OPTION_LIMIT 4
 #define AGENT_QUESTION_CAP 257
 #define AGENT_OPTION_CAP 97
-#define AGENT_QUESTION_TEXT_CAP 257
 
 typedef struct {
     uint32_t count, multiple, freeform;
@@ -106,7 +105,7 @@ typedef struct {
 
 typedef struct {
     uint32_t choices; // Bit i selects option i.
-    char text[AGENT_QUESTION_TEXT_CAP];
+    const char *text; // Borrowed for the request; NULL is empty.
 } Agent_Question_Answer;
 
 /* CREATE and EDIT both require name, provider, model, and thinking. */
@@ -115,7 +114,7 @@ typedef struct {
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
-    char prompt[AGENT_PROMPT_CAP];
+    const char *prompt; // Borrowed, NUL-terminated UTF-8.
     char name[AGENT_NAME_CAP];
     uint32_t history_id;
     uint64_t history_at;

@@ -1,7 +1,7 @@
 """Exercise the in-process Agents manager and live Clanker reloads under Xvfb."""
 
 from contextlib import contextmanager
-from ctypes import Structure, c_char, c_uint32, c_uint64, sizeof
+from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, sizeof
 import os
 from pathlib import Path
 import re
@@ -36,12 +36,12 @@ class Question(Structure):
 
 
 class QuestionAnswer(Structure):
-    _fields_ = [("choices", c_uint32), ("text", c_char * 257)]
+    _fields_ = [("choices", c_uint32), ("text", c_char_p)]
 
 
 class Request(Structure):
     _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
-                ("prompt", c_char * 4097), ("name", c_char * NAME_CAP),
+                ("prompt", c_char_p), ("name", c_char * NAME_CAP),
                 ("history_id", c_uint32), ("history_at", c_uint64),
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3)]
 
@@ -72,7 +72,12 @@ def publish(path, data):
 def request(path, command, id=0, **kwargs):
     response = path / REPLY_FILE
     assert not response.exists(), "Unconsumed chat reply"
-    publish(path / REQUEST_FILE, bytes(Request(command, id, **kwargs)))
+    answers = kwargs.pop("answers", (QuestionAnswer * 3)())
+    texts = [kwargs.pop("prompt", b""), *(answer.text or b"" for answer in answers)]
+    assert all(b"\0" not in text for text in texts)
+    wire_answers = (QuestionAnswer * 3)(*(QuestionAnswer(answer.choices) for answer in answers))
+    header = Request(command, id, answers=wire_answers, **kwargs)
+    publish(path / REQUEST_FILE, bytes(header) + b"\0".join(texts) + b"\0")
     until(response.exists, f"chat reply to command {command}, agent {id}")
     data = response.read_bytes()
     response.unlink()
@@ -317,10 +322,11 @@ def test_chat(work, display, state_home):
                 assert request(path, CANCEL, id).ok  # The turn may already be done when Cancel arrives.
 
                 assert request(path, PROMPT, id, prompt=b"Wait for steering").ok
-                assert request(path, PROMPT, id, prompt=b"Change direction").ok
-                until(lambda: completed(path, id, b": Change direction"), "steered answer")
+                direction = b"Change direction:\n" + b"Keep this line.\n" * 400 + b"End of redirect."
+                assert request(path, PROMPT, id, prompt=direction).ok
+                until(lambda: completed(path, id, b": " + direction), "long steered or redirected answer")
                 transcript = request(path, GET, id).transcript
-                assert transcript.count(b"\x1eYou: Change direction") == 1
+                assert transcript.count(b"\x1eYou: " + direction) == 1
                 assert transcript.count(b"[Turn cancelled]") == (1 if provider == b"pi" else 2)
                 prompt(path, id, b"Next prompt", b": Next prompt")
 

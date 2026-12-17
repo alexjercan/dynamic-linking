@@ -323,20 +323,27 @@ def check_questions(app, log, path, pi, pi_id, child, child_id):
     reloaded = request(path, GET, pi_id)
     assert reloaded.question.id == qid and message not in reloaded.transcript
     assert not request(path, ANSWER, pi_id, question_id=qid).ok
-    answers = (QuestionAnswer * 3)(QuestionAnswer(3), QuestionAnswer(text=b"Keep both"))
+    note = b"Keep both.\n" + b"Long answer line.\n" * 400 + b"Last line."
+    answers = (QuestionAnswer * 3)(QuestionAnswer(3), QuestionAnswer(text=note))
     assert not request(path, ANSWER, pi_id, question_id=qid + 1, answers=answers).ok
     assert request(path, ANSWER, pi_id, question_id=qid, answers=answers).ok
     until(lambda: completed(path, pi_id, message), "queued peer message after the answer")
     result = request(path, GET, pi_id)
     assert not result.question.id and not result.agent(pi_id).waiting
     assert b"Selected: Alpha\nSelected: Beta" in result.transcript
-    assert result.transcript.index(b"Typed answer: Keep both") < result.transcript.index(message)
+    assert result.transcript.index(b"Typed answer: " + note) < result.transcript.index(message)
 
     assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok
     again = pi.tool(ASK_USER, {"questions": [{"question": "Dismiss me?"}]})["question_id"]
     until(lambda: not request(path, GET, pi_id).agent(pi_id).busy, "second question ends turn")
     assert request(path, DISMISS_QUESTION, pi_id, question_id=again).ok
     until(lambda: completed(path, pi_id, b"The user dismissed the question"), "dismissal reaches agent")
+
+    oversized = request(path, PROMPT, pi_id, prompt=b"/" * (4 * 1024 * 1024))
+    assert not oversized.ok and b"too large" in oversized.status and oversized.agent(pi_id).running
+    long_prompt = b"Long prompt line.\n" * 400 + b"End of long prompt."
+    assert request(path, PROMPT, pi_id, prompt=long_prompt).ok
+    until(lambda: completed(path, pi_id, b": " + long_prompt), "long prompt reaches agent")
 
 
 def test_mcp(work, display, state_home):

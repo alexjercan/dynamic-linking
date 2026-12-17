@@ -14,7 +14,7 @@
 
 #include <assert.h>
 
-static char clipboard[AGENT_PROMPT_CAP];
+static char clipboard[32 * 1024];
 static int key, typed;
 static bool ctrl, shift, mouse_down, mouse_pressed;
 static Vector2 mouse;
@@ -32,7 +32,7 @@ bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mous
 float test_get_wheel(void) { return wheel; }
 double test_get_time(void) { return 0; }
 
-static char text[AGENT_PROMPT_CAP];
+static char text[AGENT_MESSAGE_CAP];
 static Editor editor = {.focused = true};
 static Text_Layout layout;
 static const int bottom = 300;
@@ -41,17 +41,23 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
     key = pressed;
     ctrl = control;
     shift = extend;
-    update_field(&editor, text, sizeof text, &layout, bottom, 63, true, multiline);
+    update_field(&editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline);
+}
+
+static void set_editor_text(Aids_String_Builder *builder, const char *value) {
+    clear_editor_text(builder);
+    Editor insert = {0};
+    assert(replace_selection(&insert, (Text_Buffer){.grow = builder}, aids_string_slice_from_cstr(value)));
 }
 
 static void test_composer_actions(void) {
     manager = agent_manager_create();
     assert(manager);
     view.id = 1;
-    strcpy(draft, "Keep this draft");
+    set_editor_text(&draft, "Keep this draft");
     key = KEY_ESCAPE;
     composer_action(true, true, false, false, false);
-    assert(queued.command == AGENT_CANCEL && queued.id == 1 && strcmp(draft, "Keep this draft") == 0);
+    assert(queued.command == AGENT_CANCEL && queued.id == 1 && strcmp(builder_text(&draft), "Keep this draft") == 0);
     queued.command = 0;
     key = 0;
     composer_action(true, true, true, false, true);
@@ -66,14 +72,20 @@ static void test_composer_actions(void) {
     assert(queued.command == 0);
     shift = false;
     composer_action(true, true, true, false, false);
-    assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, draft) == 0);
+    assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, builder_text(&draft)) == 0);
 }
 
 static void test_question_keys(void) {
     queued.command = 0;
-    view = (Agent_Reply){.id = 1, .count = 1, .agents = {{.id = 1}},
+    notice = NULL;
+    view = (Agent_Reply){.id = 1, .count = 1, .agents = {{.id = 1, .waiting = 1}},
         .question = {.id = 7, .count = 2, .items = {{.count = 2, .multiple = 1, .freeform = 1}, {.freeform = 1}}}};
     sync_question_draft();
+    strcpy(view.status, AGENT_STATUS_QUESTION);
+    assert(!chat_status() && !strcmp(agent_activity(selected_agent()).label, "Waiting"));
+    voice.recording = true;
+    assert(!strcmp(chat_status(), "Recording voice... Ctrl+R to stop"));
+    voice.recording = false;
     const Agent_Question_Item *options = &view.question.items[0];
     assert(!question_edit.focused && question_cursor == 0);
     key = KEY_SPACE;
@@ -102,18 +114,42 @@ static void test_question_keys(void) {
     question_action(true, false, false, false, false);
     assert(question_page == 0 && !question_edit.focused);
     shift = false;
+    key = 0;
+    set_editor_text(&question_answers[1].text, "earlier draft");
+    question_action(true, false, false, false, true);
+    assert(question_page == 0 && !queued.command);
+    clear_editor_text(&question_answers[1].text);
     key = KEY_ENTER;
     question_action(true, false, false, false, false);
     assert(question_page == 1 && !queued.command);
     question_action(true, false, false, false, false);
     assert(!queued.command);
-    strcpy(question_answers[1].text, "typed answer");
+    shift = true;
+    Text_Layout input = {0};
+    Text_Buffer question_buffer = {.grow = &question_answers[1].text};
+    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true);
+    assert(input.count == 2 && !strcmp(buffer_text(question_buffer), "\n"));
+    set_editor_text(&question_answers[1].text, "typed answer");
+    question_action(true, false, false, false, false);
+    assert(!queued.command);
+    shift = false;
     question_action(false, false, false, false, false);
     assert(!queued.command);
     question_action(true, false, false, false, false);
     assert(queued.command == AGENT_ANSWER && queued.question_id == 7);
     assert(queued.answers[0].choices == 3 && !strcmp(queued.answers[1].text, "typed answer"));
     queued.command = 0;
+    clear_editor_text(&question_answers[1].text);
+    question_edit = (Editor){.focused = true};
+    for (size_t i = 0; i < sizeof clipboard - 1; ++i) clipboard[i] = i % 2 ? '\n' : 'x';
+    clipboard[sizeof clipboard - 1] = '\0';
+    ctrl = true;
+    key = KEY_V;
+    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true);
+    assert(strlen(buffer_text(question_buffer)) == sizeof clipboard - 1);
+    assert(input.count > 4096 && input.visible == PROMPT_MAX_ROWS && question_edit.top > 0);
+    free_field_layout(&input);
+    ctrl = false;
     key = KEY_ESCAPE;
     question_action(true, false, false, false, false);
     assert(queued.command == AGENT_DISMISS_QUESTION && queued.question_id == 7);
@@ -122,7 +158,7 @@ static void test_question_keys(void) {
 
 static void test_delete_reply(void) {
     view = (Agent_Reply){.id = 1, .count = 2, .agents = {{.id = 1}, {.id = 19}}};
-    strcpy(draft, "Keep the selected agent's draft");
+    set_editor_text(&draft, "Keep the selected agent's draft");
     open_editor(19);
     agent_editor.confirm_delete = true;
     Agent_Request request = {.command = AGENT_DELETE, .id = 19};
@@ -135,7 +171,7 @@ static void test_delete_reply(void) {
     reply.count = 1;
     accept_reply(&request, &reply, 0);
     assert(!agent_editor.open && view.id == 1 && !agent_summary(19));
-    assert(strcmp(draft, "Keep the selected agent's draft") == 0);
+    assert(strcmp(builder_text(&draft), "Keep the selected agent's draft") == 0);
     open_editor(1);
     assert(agent_editor.open && !agent_editor.confirm_delete);
     close_editor();
@@ -314,18 +350,20 @@ int main(int argc, char **argv) {
     view.agents[0].busy = AGENT_IDLE;
     strcpy(view.status, AGENT_STATUS_READY);
     assert(!chat_status());
-    strcpy(draft, "typed");
-    draft_edit.caret = draft_edit.anchor = strlen(draft);
+    set_editor_text(&draft, "typed");
+    draft_edit.caret = draft_edit.anchor = strlen(builder_text(&draft));
     assert(append_dictation("  caf\xc3\xa9\nhello  "));
-    assert(strcmp(draft, "typed caf\xc3\xa9 hello") == 0);
-    assert(draft_edit.caret == strlen(draft));
+    assert(strcmp(builder_text(&draft), "typed caf\xc3\xa9 hello") == 0);
+    assert(draft_edit.caret == strlen(builder_text(&draft)));
     draft_edit.caret = draft_edit.anchor = 0;
     assert(append_dictation(" again"));
-    assert(draft_edit.caret == 0 && strcmp(draft, "typed caf\xc3\xa9 hello again") == 0);
-    memset(draft, 'x', sizeof draft - 1);
-    draft[sizeof draft - 1] = '\0';
-    assert(!append_dictation(" overflow"));
-    assert(strlen(draft) == sizeof draft - 1);
+    assert(draft_edit.caret == 0 && strcmp(builder_text(&draft), "typed caf\xc3\xa9 hello again") == 0);
+    memset(clipboard, 'x', sizeof clipboard - 1);
+    clipboard[sizeof clipboard - 1] = '\0';
+    set_editor_text(&draft, clipboard);
+    assert(append_dictation(" more"));
+    assert(strlen(builder_text(&draft)) == sizeof clipboard + 4);
+    free_field_layout(&layout);
     test_transcript_scroll();
     test_composer_actions();
     test_question_keys();

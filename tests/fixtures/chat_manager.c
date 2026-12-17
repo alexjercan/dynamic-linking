@@ -21,12 +21,22 @@ static void pump_test_request(void) {
         return;
     }
     Agent_Request request;
-    bool ok = fread(&request, sizeof request, 1, input) == 1 && fgetc(input) == EOF && !ferror(input);
+    char *text[AGENT_QUESTION_LIMIT + 1] = {0};
+    bool ok = fread(&request, sizeof request, 1, input) == 1;
+    for (size_t i = 0; ok && i < sizeof text / sizeof *text; ++i) {
+        size_t cap = 0;
+        ssize_t n = getdelim(&text[i], &cap, '\0', input);
+        ok = n > 0 && text[i][n - 1] == '\0';
+    }
+    ok = ok && fgetc(input) == EOF && !ferror(input);
     fclose(input);
     if (unlink(TEST_REQUEST) != 0 || !ok) {
         test_error("Could not consume request file");
+        for (size_t i = 0; i < sizeof text / sizeof *text; ++i) free(text[i]);
         return;
     }
+    request.prompt = text[0];
+    for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i) request.answers[i].text = text[i + 1];
     Agent_Reply reply;
     Aids_String_Builder history;
     aids_string_builder_init(&history);
@@ -46,6 +56,7 @@ static void pump_test_request(void) {
         }
     }
     aids_string_builder_free(&history);
+    for (size_t i = 0; i < sizeof text / sizeof *text; ++i) free(text[i]);
 }
 
 static void test_update(float delta_seconds) {

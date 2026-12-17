@@ -67,8 +67,10 @@ Use Tab and Shift+Tab to change questions, Enter to go next or submit on the
 last question, and Esc to dismiss. Use Up and Down to move between choices
 and the text field, and Space to select the highlighted choice. Ctrl+R starts
 or stops dictation for the free-text answer on the current question. Recording
-and transcription status appear above the agent details. Free-text answers wrap
-and scroll like the normal prompt field. Use Shift+Enter to add a line.
+and transcription status appear above the agent details. Free-text answers wrap,
+scroll, and grow like the normal prompt field. Use Shift+Enter to add a line.
+Neither field has a fixed editing limit. If the text does not fit in a provider
+CLI request, Clanker reports the error and keeps the draft.
 
 Only agents created by the user in the window can ask the user directly.
 `list_agents` shows `parent_id` for agents created through MCP. They must send

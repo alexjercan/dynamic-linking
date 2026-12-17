@@ -30,7 +30,12 @@
 #define QUESTION_INTERRUPT_MS 5000
 #define QUESTION_ANSWER_HEADER "Clanker user response to your pending question.\n"
 #define QUESTION_DISMISSED "The user dismissed the question without answering.\n"
-#define PEER_ENVELOPE_CAP (AGENT_PROMPT_CAP + AGENT_NAME_CAP + 160)
+#define PEER_ENVELOPE_CAP (AGENT_MESSAGE_CAP + AGENT_NAME_CAP + 160)
+/* Leave room for the JSON envelope, including escaped provider session IDs. */
+#define CLI_TEXT_FRAME_RESERVE 4096
+#define PROMPT_TOO_LARGE "Text is too large to send to the provider CLI."
+#define PROMPT_ALLOCATION_FAILED "Could not allocate the prompt."
+#define ANSWER_INCOMPLETE "Answer each question before submitting."
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
 
@@ -62,7 +67,7 @@ typedef struct Child {
 
 typedef struct {
     uint32_t id, sender, reply_to;
-    char name[AGENT_NAME_CAP], text[AGENT_PROMPT_CAP];
+    char name[AGENT_NAME_CAP], text[AGENT_MESSAGE_CAP];
 } Agent_Message;
 
 #define WORKSPACE_VERSION 1
@@ -95,7 +100,7 @@ struct Agent_Manager {
 typedef struct {
     Agent_Summary info;
     char status[AGENT_STATUS_CAP];
-    char redirect[AGENT_PROMPT_CAP];
+    char *redirect;
     Aids_String_Builder transcript, answer;
     Aids_Array tools, messages;
     char authorization[AGENT_MCP_AUTH_CAP];
@@ -114,7 +119,7 @@ typedef struct {
     bool starting;
     bool resume, resuming;
     char session_id[AGENT_SESSION_CAP];
-    char opening_prompt[AGENT_PROMPT_CAP];
+    char *opening_prompt;
     int64_t last_output;
     Aids_String_Builder line;    // Partial CLI output line.
     Aids_String_Builder pending; // Queued CLI input; bytes before pending_at are sent.
@@ -123,6 +128,19 @@ typedef struct {
 
 static void status(Agent *a, const char *text) {
     snprintf(a->status, sizeof a->status, "%s", text);
+}
+
+static bool prompt_fits(const char *text) {
+    size_t left = LINE_LIMIT - CLI_TEXT_FRAME_RESERVE;
+    for (const unsigned char *c = (const unsigned char *)text; *c; ++c) {
+        size_t bytes = 1;
+        if (*c == '\n' || *c == '\r' || *c == '\t' || *c == '\b' || *c == '\f' ||
+            *c == '"' || *c == '\\' || *c == '/') bytes = 2;
+        else if (*c < ' ') bytes = 6;
+        if (bytes > left) return false;
+        left -= bytes;
+    }
+    return true;
 }
 
 static bool queue_json(void *context, const char *line) {
@@ -261,9 +279,10 @@ static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
-    if (a->opening_prompt[0]) {
+    if (a->opening_prompt) {
         const char *error = submit_prompt(a, a->opening_prompt, false, AGENT_TRANSCRIPT_USER);
-        a->opening_prompt[0] = '\0';
+        free(a->opening_prompt);
+        a->opening_prompt = NULL;
         if (error) {
             a->question_reply = false;
             if (error != a->status) status(a, error);
@@ -351,20 +370,22 @@ static void done(void *context, bool cancelled) {
     finish_turn(a);
     if (!a->history_failed) {
         status(a, AGENT_STATUS_READY);
-        if (!a->question.id && a->redirect[0]) {
+        if (!a->question.id && a->redirect) {
             const char *error = submit_prompt(a, a->redirect, false, AGENT_TRANSCRIPT_USER);
             if (error && error != a->status) status(a, error);
         }
     }
-    a->redirect[0] = '\0';
+    free(a->redirect);
+    a->redirect = NULL;
 }
 
 static void control_error(void *context, bool cancel_rejected, const char *message) {
     Agent *a = context;
     if (cancel_rejected) {
         if (a->info.busy) a->info.busy = AGENT_ACTIVE;
-        if (a->redirect[0]) {
-            a->redirect[0] = '\0';
+        if (a->redirect) {
+            free(a->redirect);
+            a->redirect = NULL;
             snprintf(a->status, sizeof a->status, "Steering not sent: %s", message);
             return;
         }
@@ -408,7 +429,9 @@ static void stop_agent(Agent *a) {
         a->manager->retired = child;
         a->child = NULL;
     }
-    a->redirect[0] = a->opening_prompt[0] = '\0';
+    free(a->redirect);
+    free(a->opening_prompt);
+    a->redirect = a->opening_prompt = NULL;
     a->question_reply = false;
     a->info.running = 0;
     context_usage(a, 0, 0);
@@ -421,6 +444,8 @@ static void stop_agent(Agent *a) {
 }
 
 static void free_agent(Agent *a) {
+    free(a->redirect);
+    free(a->opening_prompt);
     aids_string_builder_free(&a->line);
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
@@ -667,8 +692,7 @@ static void deliver_message(Agent *a) {
 
 static bool valid_request(const Agent_Request *r) {
     return memchr(r->provider, 0, sizeof r->provider) && memchr(r->model, 0, sizeof r->model) &&
-           memchr(r->thinking, 0, sizeof r->thinking) && memchr(r->prompt, 0, sizeof r->prompt) &&
-           memchr(r->name, 0, sizeof r->name);
+           memchr(r->thinking, 0, sizeof r->thinking) && memchr(r->name, 0, sizeof r->name);
 }
 
 static Aids_String_Slice submitted_name(const char *text) {
@@ -855,30 +879,32 @@ const char *agent_mcp_ask(Agent_Manager *manager, uint32_t id, Agent_Question *q
     return NULL;
 }
 
-static bool append_question_reply(Aids_String_Builder *prompt, const Agent_Question *question,
-                                  const Agent_Request *r) {
-    if (!append_text(prompt, QUESTION_ANSWER_HEADER)) return false;
+static const char *append_question_reply(Aids_String_Builder *prompt, const Agent_Question *question,
+                                         const Agent_Request *r) {
+    if (!append_text(prompt, QUESTION_ANSWER_HEADER)) return PROMPT_ALLOCATION_FAILED;
     bool dismissed = r->command == AGENT_DISMISS_QUESTION;
-    if (dismissed && !append_text(prompt, QUESTION_DISMISSED)) return false;
+    if (dismissed && !append_text(prompt, QUESTION_DISMISSED)) return PROMPT_ALLOCATION_FAILED;
     for (uint32_t i = 0; i < question->count; ++i) {
         const Agent_Question_Item *item = &question->items[i];
-        if (!append_text(prompt, "\nQuestion: ") || !append_text(prompt, item->text)) return false;
+        if (!append_text(prompt, "\nQuestion: ") || !append_text(prompt, item->text)) return PROMPT_ALLOCATION_FAILED;
         if (dismissed) continue;
         const Agent_Question_Answer *reply = &r->answers[i];
         uint32_t choices = reply->choices;
-        if (!memchr(reply->text, '\0', sizeof reply->text) || choices >> item->count ||
-            (!item->multiple && (choices & (choices - 1))) ||
-            (!item->freeform && reply->text[0])) return false;
-        Aids_String_Slice text = aids_string_slice_from_cstr(reply->text);
+        Aids_String_Slice text = aids_string_slice_from_cstr(reply->text ? reply->text : "");
         aids_string_slice_trim(&text);
-        if (!choices && !text.len) return false;
+        if (choices >> item->count || (!item->multiple && (choices & (choices - 1))) ||
+            (!item->freeform && text.len) || (!choices && !text.len)) return ANSWER_INCOMPLETE;
+        if (text.len >= LINE_LIMIT) return PROMPT_TOO_LARGE;
         for (uint32_t j = 0; j < item->count; ++j) {
             if ((choices & (1u << j)) && (!append_text(prompt, "\nSelected: ") ||
-                                        !append_text(prompt, item->options[j]))) return false;
+                                        !append_text(prompt, item->options[j]))) return PROMPT_ALLOCATION_FAILED;
         }
-        if (text.len && (!append_text(prompt, "\nTyped answer: ") || !append_slice(prompt, text))) return false;
+        if (text.len && (!append_text(prompt, "\nTyped answer: ") ||
+                         !append_slice(prompt, text))) return PROMPT_ALLOCATION_FAILED;
+        if (prompt->items.count >= LINE_LIMIT) return PROMPT_TOO_LARGE;
     }
-    return aids_string_builder_appendc(prompt, '\0') == AIDS_OK;
+    if (aids_string_builder_appendc(prompt, '\0') != AIDS_OK) return PROMPT_ALLOCATION_FAILED;
+    return prompt_fits((const char *)prompt->items.items) ? NULL : PROMPT_TOO_LARGE;
 }
 
 static const char *answer_question(Agent *a, const Agent_Request *r) {
@@ -886,12 +912,17 @@ static const char *answer_question(Agent *a, const Agent_Request *r) {
     if (a->info.busy || a->starting) return "Wait for the current turn to end.";
     Aids_String_Builder prompt;
     aids_string_builder_init(&prompt);
-    const char *error = NULL;
-    if (!append_question_reply(&prompt, &a->question, r) || prompt.items.count > AGENT_PROMPT_CAP) {
-        error = "Answer each question before submitting.";
-    } else if (!a->info.running && !start_agent(a)) error = a->status;
-    else if (a->starting) memcpy(a->opening_prompt, prompt.items.items, prompt.items.count);
-    else error = submit_prompt(a, (const char *)prompt.items.items, false, AGENT_TRANSCRIPT_USER);
+    const char *error = append_question_reply(&prompt, &a->question, r);
+    if (!error) {
+        if (!a->info.running && !start_agent(a)) error = a->status;
+        else if (a->starting) {
+            a->opening_prompt = (char *)prompt.items.items;
+            aids_string_builder_init(&prompt); // The agent now owns the allocation.
+        } else {
+            a->protocol.io = protocol_io(a);
+            error = submit_prompt(a, (const char *)prompt.items.items, false, AGENT_TRANSCRIPT_USER);
+        }
+    }
     aids_string_builder_free(&prompt);
     if (!error) {
         a->question = (Agent_Question){0};
@@ -948,7 +979,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = AGENT_STATUS_QUESTION;
     } else if (r->command == AGENT_CANCEL) {
         if (a->info.busy == AGENT_REDIRECTING) {
-            a->redirect[0] = '\0';
+            free(a->redirect);
+            a->redirect = NULL;
             a->info.busy = AGENT_CANCELLING;
             status(a, AGENT_STATUS_CANCELLING);
         } else if (a->info.busy == AGENT_ACTIVE && !agent_protocol_cancel(&a->protocol)) {
@@ -959,11 +991,12 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         }
     } else if (r->command == AGENT_PROMPT) {
         if (a->history_failed) error = HISTORY_ERROR;
-        else if (r->prompt[0] == '\0') error = "Enter a prompt first";
+        else if (!r->prompt || !r->prompt[0]) error = "Enter a prompt first";
+        else if (!prompt_fits(r->prompt)) error = PROMPT_TOO_LARGE;
         else if (!a->info.running && !start_agent(a)) error = a->status;
         else if (a->starting) {
-            if (a->opening_prompt[0]) error = "Wait for the provider session to open";
-            else memcpy(a->opening_prompt, r->prompt, strlen(r->prompt) + 1);
+            if (a->opening_prompt) error = "Wait for the provider session to open";
+            else if (!(a->opening_prompt = strdup(r->prompt))) error = PROMPT_ALLOCATION_FAILED;
         } else if (a->info.busy == AGENT_IDLE) {
             a->protocol.io = protocol_io(a);
             error = submit_prompt(a, r->prompt, false, AGENT_TRANSCRIPT_USER);
@@ -971,11 +1004,17 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else if (a->info.busy != AGENT_ACTIVE) error = "Wait for the agent to stop";
         else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true, AGENT_TRANSCRIPT_USER);
         // Claude and AGY redirect within the same session after the active turn stops.
-        else if (!agent_protocol_cancel(&a->protocol)) error = a->failed ? a->status : "Agent could not redirect";
         else {
-            memcpy(a->redirect, r->prompt, strlen(r->prompt) + 1);
-            a->info.busy = AGENT_REDIRECTING;
-            status(a, AGENT_STATUS_REDIRECTING);
+            char *redirect = strdup(r->prompt);
+            if (!redirect) error = PROMPT_ALLOCATION_FAILED;
+            else if (!agent_protocol_cancel(&a->protocol)) {
+                free(redirect);
+                error = a->failed ? a->status : "Agent could not redirect";
+            } else {
+                a->redirect = redirect;
+                a->info.busy = AGENT_REDIRECTING;
+                status(a, AGENT_STATUS_REDIRECTING);
+            }
         }
     } else error = "Unknown command";
     Agent **items = (Agent **)agents->items;

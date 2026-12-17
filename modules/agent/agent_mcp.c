@@ -331,7 +331,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         data = json_object_new_object();
         list_agents(manager, caller, data);
     } else if (strcmp(name, MCP_SEND) == 0) {
-        const char *message = string(get(args, RPC_MESSAGE), AGENT_PROMPT_CAP - 1);
+        const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
         uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;
         bool has_reply = json_object_object_get_ex(args, ARG_REPLY_TO, &value);
         if (!valid_message(message) || !target || count != (size_t)(2 + has_reply) || (has_reply && !reply)) goto invalid;

@@ -9,7 +9,7 @@ bool test_voice_key_down(int key) { return shortcut && key == KEY_LEFT_CONTROL; 
 // Drive the chat voice lifecycle without a window or a real microphone.
 pid_t test_voice_start(void) {
     notice = NULL;
-    draft[0] = '\0';
+    clear_editor_text(&draft);
     view.id = 1;
     view.question = (Agent_Question){0};
     voice_question_id = 0;
@@ -18,7 +18,10 @@ pid_t test_voice_start(void) {
 
 pid_t test_voice_question_start(void) {
     notice = NULL;
-    strcpy(draft, "Keep the composer draft");
+    clear_editor_text(&draft);
+    Editor insert = {0};
+    if (!replace_selection(&insert, (Text_Buffer){.grow = &draft},
+                           aids_string_slice_from_cstr("Keep the composer draft"))) return 0;
     view.id = 1;
     view.question = (Agent_Question){.id = 4, .count = 2, .items = {{.freeform = 1}, {.freeform = 1}}};
     shortcut = true;
@@ -36,11 +39,11 @@ void test_voice_question_stop(void) {
 }
 
 const char *test_voice_answer(void) {
-    return question_answers[0].text;
+    return builder_text(&question_answers[0].text);
 }
 
 const char *test_voice_other_answer(void) {
-    return question_answers[1].text;
+    return builder_text(&question_answers[1].text);
 }
 
 void test_voice_stop(void) {
@@ -53,7 +56,7 @@ const char *test_voice_frame(void) {
 }
 
 const char *test_voice_draft(void) {
-    return draft;
+    return builder_text(&draft);
 }
 
 size_t test_voice_buffered(void) {

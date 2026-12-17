@@ -83,7 +83,11 @@ static bool tried_manager;
 static Agent_Reply view;
 static uint32_t question_draft_id, question_page, question_cursor;
 static int question_text_top;
-static Agent_Question_Answer question_answers[AGENT_QUESTION_LIMIT];
+typedef struct {
+    uint32_t choices;
+    Aids_String_Builder text;
+} Question_Draft;
+static Question_Draft question_answers[AGENT_QUESTION_LIMIT];
 static Aids_String_Builder transcript = {.items.item_size = 1};
 static Aids_String_Builder history_delta = {.items.item_size = 1};
 static bool transcript_layout_dirty = true;
@@ -93,6 +97,7 @@ static int transcript_layout_width, transcript_height;
 static const char *registry_notice;
 static const char *notice;
 static const char text_limit_notice[] = "Text field is full.";
+static const char text_memory_notice[] = "Could not allocate text field memory.";
 static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
@@ -100,7 +105,51 @@ static Voice_Capture voice = {.capture = -1};
 static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
-static char draft[AGENT_PROMPT_CAP];
+static Aids_String_Builder draft;
+static uint64_t editor_text_revision;
+static void free_composer_layouts(void);
+
+typedef struct {
+    char *fixed;
+    size_t capacity;
+    Aids_String_Builder *grow;
+} Text_Buffer;
+
+static const char *builder_text(const Aids_String_Builder *text) {
+    return text->items.count ? (const char *)text->items.items : "";
+}
+
+static Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
+    return aids_string_slice_from_parts((const unsigned char *)builder_text(text),
+                                        text->items.count ? text->items.count - 1 : 0);
+}
+
+static const char *buffer_text(Text_Buffer field) {
+    return field.grow ? builder_text(field.grow) : field.fixed;
+}
+
+static void clear_editor_text(Aids_String_Builder *text) {
+    if (text->items.count) {
+        text->items.items[0] = '\0';
+        text->items.count = 1;
+        ++editor_text_revision;
+    }
+}
+
+/* Unlike append, a failed reserve must leave the old text intact. */
+static bool reserve_editor_array(Aids_Array *array, size_t count, size_t item_size) {
+    if (count <= array->capacity) return true;
+    const size_t max = SIZE_MAX / item_size;
+    if (count > max) return false;
+    size_t cap = array->capacity ? array->capacity : 16;
+    while (cap < count) cap = cap > max / 2 ? count : cap * 2;
+    void *bytes = realloc(array->items, cap * item_size);
+    if (!bytes) return false;
+    array->items = bytes;
+    array->item_size = item_size;
+    array->capacity = cap;
+    return true;
+}
 typedef struct {
     size_t caret, anchor;
     int top, left, columns;
@@ -273,6 +322,9 @@ __attribute__((destructor)) static void unload(void) {
     agent_manager_destroy(manager);
     aids_string_builder_free(&history_delta);
     aids_string_builder_free(&transcript);
+    aids_string_builder_free(&draft);
+    free_composer_layouts();
+    for (size_t i = 0; i < COUNT_OF(question_answers); ++i) aids_string_builder_free(&question_answers[i].text);
     aids_array_free(&transcript_rows);
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
         Font font = chat_fonts[chat_font_sizes[i]];
@@ -314,7 +366,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         all_tools_open = false;
         tool_override = 0;
         follow_transcript();
-        draft[0] = '\0';
+        clear_editor_text(&draft);
     }
     if (reply->id != view.id || (reply->ok && (request->command == AGENT_PROMPT ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
@@ -326,7 +378,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         draft_edit.blink_start = now;
     }
     if (reply->ok && request->command == AGENT_PROMPT) {
-        draft[0] = '\0';
+        clear_editor_text(&draft);
         follow_transcript();
     }
     if (is_action(request) && !reply->ok) {
@@ -380,7 +432,7 @@ static void refresh_registry(Agent_Request request, double now) {
             snprintf(action_status, sizeof action_status, "%s", reply.status);
             notice = action_status;
         }
-        if (reply.ok && request.command == AGENT_PROMPT) draft[0] = '\0';
+        if (reply.ok && request.command == AGENT_PROMPT) clear_editor_text(&draft);
         if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
@@ -457,13 +509,27 @@ static size_t word_right(const char *text, size_t pos) {
 static size_t selection_start(const Editor *e) { return e->caret < e->anchor ? e->caret : e->anchor; }
 static size_t selection_end(const Editor *e) { return e->caret > e->anchor ? e->caret : e->anchor; }
 
-static bool replace_selection(Editor *e, char *text, size_t capacity, Aids_String_Slice insert) {
-    size_t start = selection_start(e), end = selection_end(e), length = strlen(text);
-    if (insert.len >= capacity - (length - (end - start))) {
+static bool replace_selection(Editor *e, Text_Buffer field, Aids_String_Slice insert) {
+    size_t start = selection_start(e), end = selection_end(e);
+    size_t length = field.grow ? builder_slice(field.grow).len : strlen(field.fixed);
+    size_t remaining = length - (end - start);
+    char *text = field.fixed;
+    if (field.grow) {
+        Aids_Array *bytes = &field.grow->items;
+        if (insert.len >= SIZE_MAX - remaining ||
+            !reserve_editor_array(bytes, remaining + insert.len + 1, sizeof(char))) {
+            notice = text_memory_notice;
+            return false;
+        }
+        text = (char *)bytes->items;
+        if (!bytes->count) text[0] = '\0';
+        bytes->count = remaining + insert.len + 1;
+        ++editor_text_revision;
+    } else if (insert.len >= field.capacity - remaining) {
         notice = text_limit_notice;
         return false;
     }
-    if (notice == text_limit_notice) notice = NULL;
+    if (notice == text_limit_notice || notice == text_memory_notice) notice = NULL;
     memmove(text + start + insert.len, text + end, length - end + 1);
     if (insert.len) memcpy(text + start, insert.str, insert.len);
     e->caret = e->anchor = start + insert.len;
@@ -476,7 +542,7 @@ static void focus_question_page(uint32_t page) {
     question_cursor = 0;
     question_text_top = 0;
     const Agent_Question_Item *item = &view.question.items[page];
-    size_t tail = strlen(question_answers[page].text);
+    size_t tail = strlen(builder_text(&question_answers[page].text));
     question_edit = (Editor){.focused = item->freeform && !item->count,
                              .caret = tail, .anchor = tail, .blink_start = GetTime()};
 }
@@ -484,42 +550,45 @@ static void focus_question_page(uint32_t page) {
 static void sync_question_draft(void) {
     if (view.question.id && view.question.id != question_draft_id) {
         question_draft_id = view.question.id;
-        memset(question_answers, 0, sizeof question_answers);
+        for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
+            question_answers[i].choices = 0;
+            clear_editor_text(&question_answers[i].text);
+        }
         focus_question_page(0);
     }
 }
 
 static bool append_dictation(const char *text) {
-    char *field = draft;
-    size_t capacity = sizeof draft;
+    Text_Buffer field = {.grow = &draft};
     Editor *editor = &draft_edit;
     if (voice_question_id) {
         if (view.question.id != voice_question_id || voice_question_page >= view.question.count) return false;
-        field = question_answers[voice_question_page].text;
-        capacity = sizeof question_answers[voice_question_page].text;
+        field.grow = &question_answers[voice_question_page].text;
         editor = voice_question_page == question_page ? &question_edit : NULL;
     }
     const char *end = text + strlen(text);
     while (text < end && (*text == ' ' || *text == '\n' || *text == '\r' || *text == '\t')) ++text;
     while (end > text && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\r' || end[-1] == '\t')) --end;
     if (text == end) return true;
-    size_t tail = strlen(field);
-    bool separator = tail && field[tail - 1] != ' ' && field[tail - 1] != '\n' && field[tail - 1] != '\t';
-    size_t len = (size_t)(end - text);
-    if (len + separator >= capacity - tail) return false;
-    size_t start = tail + separator;
+    const char *before = buffer_text(field);
+    size_t tail = strlen(before), len = (size_t)(end - text);
+    bool separator = tail && before[tail - 1] != ' ' && before[tail - 1] != '\n' && before[tail - 1] != '\t';
+    unsigned char *normalized = malloc(len + separator);
+    if (!normalized) return false;
+    if (separator) normalized[0] = ' ';
     for (size_t i = 0; i < len; ++i) {
         unsigned char c = (unsigned char)text[i];
-        field[start + i] = c < 32 || c == 127 ? ' ' : (char)c;
+        normalized[i + separator] = c < 32 || c == 127 ? ' ' : c;
     }
-    if (separator) field[tail] = ' ';
-    field[start + len] = '\0';
-    if (editor && editor->caret == tail && editor->anchor == tail) {
-        editor->caret = editor->anchor = start + len;
+    Editor append = {.caret = tail, .anchor = tail};
+    bool inserted = replace_selection(&append, field, (Aids_String_Slice){normalized, len + separator});
+    free(normalized);
+    if (inserted && editor && editor->caret == tail && editor->anchor == tail) {
+        editor->caret = editor->anchor = append.caret;
         editor->row_end = false;
         editor->columns = 0; // Reveal the new end on the next layout.
     }
-    return true;
+    return inserted;
 }
 
 static void poll_voice(void) {
@@ -552,7 +621,7 @@ static void poll_voice(void) {
     }
     Voice_Reply reply = {0};
     const char *error = voice_poll(&voice, &reply);
-    if (!error && reply.ok && !append_dictation(reply.text)) error = "Dictation stopped: text field is full.";
+    if (!error && reply.ok && !append_dictation(reply.text)) error = "Could not insert dictation into the text field.";
     if (error) {
         snprintf(voice_notice, sizeof voice_notice, "%s", error);
         notice = voice_notice;
@@ -560,49 +629,57 @@ static void poll_voice(void) {
     }
 }
 
-static void paste(Editor *e, char *text, size_t capacity, bool multiline) {
+static void paste(Editor *e, Text_Buffer field, bool multiline) {
     const char *clipboard = GetClipboardText();
-    if (!clipboard) return;
-    // Normalize line endings and keep only complete UTF-8 codepoints.
-    unsigned char buffer[AGENT_PROMPT_CAP];
-    size_t available = capacity - 1 - strlen(text) + selection_end(e) - selection_start(e);
+    if (!clipboard || !*clipboard) return;
+    // Normalization never increases the byte count.
+    unsigned char *buffer = malloc(strlen(clipboard));
+    if (!buffer) {
+        notice = text_memory_notice;
+        return;
+    }
     size_t length = 0;
     for (const char *p = clipboard; *p;) {
         int bytes;
         int cp = GetCodepointNext(p, &bytes);
         if (cp == '\r' || cp == '\n' || cp == '\t') {
-            if (length == available) {
-                notice = text_limit_notice;
-                return;
-            }
             buffer[length++] = multiline && cp != '\t' ? '\n' : ' ';
             if (cp == '\r' && p[1] == '\n') ++p;
         } else if (cp >= 32 && cp != 127 && (cp != '?' || *p == '?')) {
-            if ((size_t)bytes > available - length) {
-                notice = text_limit_notice;
-                return;
-            }
             memcpy(buffer + length, p, (size_t)bytes);
             length += (size_t)bytes;
         }
         p += bytes;
     }
-    if (length) replace_selection(e, text, capacity, (Aids_String_Slice){buffer, length});
+    if (length) replace_selection(e, field, (Aids_String_Slice){buffer, length});
+    free(buffer);
 }
 
 typedef struct { size_t start, end; } Text_Row;
 typedef struct {
-    Text_Row rows[AGENT_PROMPT_CAP];
-    int count, columns, visible;
+    Aids_Array storage;
+    Text_Row *rows;
+    const Aids_String_Builder *source;
+    uint64_t revision;
+    int count, columns, visible, max_visible;
     Rectangle rect;
 } Text_Layout;
 
-static void layout_field(Text_Layout *l, const char *text, int y, int width, bool multiline) {
-    l->columns = clamp((width - 2 * FIELD_PADDING - 2) / cell_width, 1, AGENT_PROMPT_CAP);
+static Text_Layout composer_layout, question_input_layout;
+
+static bool reflow_field(Text_Layout *l, const char *text, bool multiline) {
     size_t start = 0, end = 0;
     l->count = 0;
-    for (int col = 0;;) {
-        if (!text[end] || text[end] == '\n' || (multiline && col == l->columns)) {
+    for (size_t col = 0;;) {
+        if (!text[end] || text[end] == '\n' || (multiline && col == (size_t)l->columns)) {
+            if (l->count == INT_MAX || !reserve_editor_array(&l->storage, (size_t)l->count + 1, sizeof(Text_Row))) {
+                static Text_Row empty;
+                l->rows = &empty;
+                l->count = 1;
+                notice = text_memory_notice;
+                return false;
+            }
+            l->rows = (Text_Row *)l->storage.items;
             l->rows[l->count++] = (Text_Row){start, end};
             if (!text[end]) break;
             if (text[end] == '\n') ++end;
@@ -613,22 +690,48 @@ static void layout_field(Text_Layout *l, const char *text, int y, int width, boo
             ++col;
         }
     }
-    l->visible = clamp(l->count, 1, multiline ? PROMPT_MAX_ROWS : 1);
+    return true;
+}
+
+static bool layout_field(Text_Layout *l, const char *text, int y, int width, bool multiline,
+                         const Aids_String_Builder *source) {
+    int columns = clamp((width - 2 * FIELD_PADDING - 2) / cell_width, 1, INT_MAX);
+    bool cached = multiline && source && l->source == source && l->revision == editor_text_revision &&
+                  columns == l->columns;
+    l->columns = columns;
+    bool ok = cached || reflow_field(l, text, multiline);
+    l->source = ok && multiline ? source : NULL;
+    l->revision = editor_text_revision;
+    int max_rows = l->max_visible ? l->max_visible : PROMPT_MAX_ROWS;
+    l->visible = clamp(l->count, 1, multiline ? max_rows : 1);
     int height = (l->rect.height > 0 && !multiline ? (int)l->rect.height : FIELD_HEIGHT) +
                  (l->visible - 1) * line_height;
     l->rect.y = multiline ? y - height : y;
     l->rect.width = width;
     l->rect.height = height;
+    return ok;
+}
+
+static void free_field_layout(Text_Layout *layout) {
+    aids_array_free(&layout->storage);
+    *layout = (Text_Layout){0};
+}
+
+static void free_composer_layouts(void) {
+    free_field_layout(&composer_layout);
+    free_field_layout(&question_input_layout);
 }
 
 static int caret_row(const Text_Layout *l, const Editor *e) {
     // A soft wrap shares one byte offset between the end of one row and the next start.
-    int row = 0;
-    while (row + 1 < l->count && l->rows[row + 1].start <= e->caret) {
-        if (e->row_end && l->rows[row].end == e->caret) break;
-        ++row;
+    int lo = 0, hi = l->count - 1;
+    while (lo < hi) {
+        int mid = lo + (hi - lo + 1) / 2;
+        if (l->rows[mid].start <= e->caret) lo = mid;
+        else hi = mid - 1;
     }
-    return row;
+    if (e->row_end && lo > 0 && l->rows[lo - 1].end == e->caret) --lo;
+    return lo;
 }
 
 static int column_at(const char *text, size_t start, size_t end) {
@@ -646,7 +749,8 @@ static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
 static bool shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
 static bool key_step(int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); }
 
-static bool edit_keys(Editor *e, char *text, size_t capacity, const Text_Layout *l, bool multiline) {
+static bool edit_keys(Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
+    const char *text = buffer_text(field);
     bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     bool shift = shift_down(), changed = true;
     size_t start = selection_start(e), end = selection_end(e);
@@ -657,15 +761,17 @@ static bool edit_keys(Editor *e, char *text, size_t capacity, const Text_Layout 
         e->row_end = false;
     } else if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X))) {
         if (start != end) {
-            char selection[AGENT_PROMPT_CAP];
-            memcpy(selection, text + start, end - start);
-            selection[end - start] = '\0';
-            SetClipboardText(selection);
-            if (IsKeyPressed(KEY_X)) replace_selection(e, text, capacity, (Aids_String_Slice){0});
-            else changed = false;
+            Aids_String_Slice slice = aids_string_slice_from_parts((const unsigned char *)text + start, end - start);
+            char *selection;
+            if (aids_string_slice_to_cstr(&slice, &selection) == AIDS_OK) {
+                SetClipboardText(selection);
+                free(selection);
+                if (IsKeyPressed(KEY_X)) replace_selection(e, field, (Aids_String_Slice){0});
+                else changed = false;
+            } else notice = text_memory_notice;
         }
     } else if (ctrl && IsKeyPressed(KEY_V)) {
-        paste(e, text, capacity, multiline);
+        paste(e, field, multiline);
     } else if (key_step(KEY_LEFT) || key_step(KEY_RIGHT)) {
         bool left = key_step(KEY_LEFT);
         if (!shift && start != end) e->caret = left ? start : end;
@@ -692,10 +798,10 @@ static bool edit_keys(Editor *e, char *text, size_t capacity, const Text_Layout 
             if (key_step(KEY_BACKSPACE)) e->anchor = ctrl ? word_left(text, start) : prev_char(text, start);
             else e->anchor = ctrl ? word_right(text, end) : next_char(text, end);
         }
-        replace_selection(e, text, capacity, (Aids_String_Slice){0});
-    } else if (multiline && shift && key_step(KEY_ENTER)) {
+        replace_selection(e, field, (Aids_String_Slice){0});
+    } else if (multiline && shift && (key_step(KEY_ENTER) || key_step(KEY_KP_ENTER))) {
         unsigned char newline = '\n';
-        replace_selection(e, text, capacity, (Aids_String_Slice){&newline, 1});
+        replace_selection(e, field, (Aids_String_Slice){&newline, 1});
     } else {
         changed = false;
     }
@@ -703,15 +809,19 @@ static bool edit_keys(Editor *e, char *text, size_t capacity, const Text_Layout 
         if (ctrl || cp < 32 || cp == 127) continue;
         int bytes;
         const char *utf8 = CodepointToUTF8(cp, &bytes);
-        changed |= replace_selection(e, text, capacity, (Aids_String_Slice){
+        changed |= replace_selection(e, field, (Aids_String_Slice){
             (unsigned char *)utf8, (size_t)bytes});
     }
     return changed;
 }
 
-static void update_field(Editor *e, char *text, size_t capacity, Text_Layout *l,
+static void update_field(Editor *e, Text_Buffer field, Text_Layout *l,
                          int y, int width, bool enabled, bool multiline) {
-    layout_field(l, text, y, width, multiline);
+    const char *text = buffer_text(field);
+    if (!layout_field(l, text, y, width, multiline, field.grow)) {
+        e->top = e->left = 0;
+        return;
+    }
     Vector2 mouse = GetMousePosition();
     bool hover = enabled && CheckCollisionPointRec(mouse, l->rect);
     bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -745,8 +855,12 @@ static void update_field(Editor *e, char *text, size_t capacity, Text_Layout *l,
         reveal |= pressed || before != e->caret;
     }
     if (enabled && e->focused) {
-        if (edit_keys(e, text, capacity, l, multiline)) {
-            layout_field(l, text, y, width, multiline);
+        if (edit_keys(e, field, l, multiline)) {
+            text = buffer_text(field);
+            if (!layout_field(l, text, y, width, multiline, field.grow)) {
+                e->top = e->left = 0;
+                return;
+            }
             reveal = true;
         }
     }
@@ -1340,16 +1454,17 @@ static void draw_editor(int bottom, bool accept_input) {
 
     Text_Layout name = {.rect = {.x = left + 6, .height = field}};
     if (accept_input) {
-        update_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, &name,
-                     first_y, inner - 12, controls, false);
+        update_field(&agent_editor.name_edit, (Text_Buffer){agent_editor.name, sizeof agent_editor.name, NULL},
+                     &name, first_y, inner - 12, controls, false);
     } else {
-        layout_field(&name, agent_editor.name, first_y, inner - 12, false);
+        layout_field(&name, agent_editor.name, first_y, inner - 12, false, NULL);
     }
     DrawRectangle(left, first_y, inner, field, clanker_gruber.panel);
     DrawRectangleLinesEx((Rectangle){left, first_y, inner, field}, 1,
                          editable && !menu_open && !confirming && agent_editor.name_edit.focused ?
                          clanker_gruber.accent : clanker_gruber.border);
     text_field(&agent_editor.name_edit, &name, agent_editor.name, "Agent name", editable && !confirming);
+    free_field_layout(&name);
     const char *keys[] = {"Name", "Harness", "Model", "Thinking"};
     for (size_t i = 0; i < COUNT_OF(keys); ++i) {
         label(keys[i], left, first_y - label_gap - DIALOG_LABEL_SIZE / 2 + (int)i * (field + label_row),
@@ -1812,16 +1927,16 @@ static void composer_action(bool can_send, bool can_cancel, bool focused, bool s
         queue_action(AGENT_CANCEL, view.id);
     } else if (can_send && (send_clicked || (focused && !shift_down() && IsKeyPressed(KEY_ENTER))) &&
                queue_action(AGENT_PROMPT, view.id)) {
-        memcpy(queued.prompt, draft, strlen(draft) + 1);
+        queued.prompt = builder_text(&draft);
     }
 }
 
-static void toggle_question_choice(const Agent_Question_Item *item, Agent_Question_Answer *answer, uint32_t index) {
+static void toggle_question_choice(const Agent_Question_Item *item, Question_Draft *answer, uint32_t index) {
     uint32_t bit = 1u << index;
     answer->choices = item->multiple ? answer->choices ^ bit : (answer->choices & bit) ? 0 : bit;
 }
 
-static void question_choice_keys(const Agent_Question_Item *item, Agent_Question_Answer *answer) {
+static void question_choice_keys(const Agent_Question_Item *item, Question_Draft *answer) {
     if (!item->count) return;
     if (key_step(KEY_UP)) {
         if (question_edit.focused) {
@@ -1841,7 +1956,7 @@ static void question_choice_keys(const Agent_Question_Item *item, Agent_Question
 
 static bool question_complete(void) {
     for (uint32_t i = 0; i < view.question.count; ++i) {
-        Aids_String_Slice typed = aids_string_slice_from_cstr(question_answers[i].text);
+        Aids_String_Slice typed = builder_slice(&question_answers[i].text);
         aids_string_slice_trim(&typed);
         if (!question_answers[i].choices && !typed.len) return false;
     }
@@ -1861,7 +1976,10 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
             if (dismiss && voice_active(&voice)) voice_cancel(&voice);
             queued.question_id = view.question.id;
-            memcpy(queued.answers, question_answers, sizeof queued.answers);
+            for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
+                queued.answers[i] = (Agent_Question_Answer){question_answers[i].choices,
+                                                           builder_text(&question_answers[i].text)};
+            }
         }
     } else if (question_page && (back || (tab && shift_down()))) {
         focus_question_page(question_page - 1);
@@ -1874,19 +1992,24 @@ static int draw_question(int bottom, bool enabled) {
     const Agent_Question *q = &view.question;
     if (!q->id) return bottom;
     const Agent_Question_Item *item = &q->items[question_page];
-    Agent_Question_Answer *answer = &question_answers[question_page];
+    Question_Draft *answer = &question_answers[question_page];
     if (enabled) question_choice_keys(item, answer);
     int left = chat_margin + QUESTION_PAD, width = chat_width - 2 * QUESTION_PAD;
     Text_Layout text = {0};
-    layout_field(&text, item->text, 0, width, true);
-    int rows = clamp(text.count, 1, QUESTION_TEXT_ROWS);
+    layout_field(&text, item->text, 0, width, true, NULL);
     int nav_y = bottom - QUESTION_PAD - QUESTION_ROW_HEIGHT;
-    Text_Layout input = {.rect.x = left};
+    int fixed_height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count);
+    int footer_room = COMPOSER_GAP + METADATA_SIZE + CONTEXT_SIZE + 4 + ui(STATUS_GAP) + line_height;
+    int base_input = item->freeform ? FIELD_HEIGHT : 0;
+    int available_rows = (bottom - chat_margin - footer_room - fixed_height - base_input) / line_height;
+    int rows = clamp(text.count, 1, clamp(available_rows, 1, QUESTION_TEXT_ROWS));
+    Text_Layout *input = &question_input_layout;
     if (item->freeform) {
-        update_field(&question_edit, answer->text, sizeof answer->text, &input, nav_y, width, enabled, true);
+        input->rect.x = left;
+        input->max_visible = clamp(1 + available_rows - rows, 1, PROMPT_MAX_ROWS);
+        update_field(&question_edit, (Text_Buffer){.grow = &answer->text}, input, nav_y, width, enabled, true);
     }
-    int height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count) +
-                 rows * line_height + (int)input.rect.height;
+    int height = fixed_height + rows * line_height + (item->freeform ? (int)input->rect.height : 0);
     int top = bottom - height, y = top + QUESTION_PAD;
     Rectangle panel = {chat_margin, top, chat_width, height};
     DrawRectangleRec(panel, clanker_gruber.panel);
@@ -1905,6 +2028,7 @@ static int draw_question(int bottom, bool enabled) {
                      left, y + line_height / 2, width, LABEL_SIZE, clanker_gruber.text);
         y += line_height;
     }
+    free_field_layout(&text);
     for (uint32_t i = 0; i < item->count; ++i) {
         Rectangle row = {left, y, width, QUESTION_ROW_HEIGHT};
         bool hover = control_hover(row, enabled);
@@ -1922,8 +2046,8 @@ static int draw_question(int bottom, bool enabled) {
         y += QUESTION_ROW_HEIGHT;
     }
     if (item->freeform) {
-        DrawRectangleLinesEx(input.rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
-        text_field(&question_edit, &input, answer->text, "Type an answer... (Ctrl+R to dictate)", enabled);
+        DrawRectangleLinesEx(input->rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
+        text_field(&question_edit, input, builder_text(&answer->text), "Type an answer... (Ctrl+R to dictate)", enabled);
     }
     y = nav_y;
     int button = clamp(width / 3 - 2, 1, QUESTION_BUTTON_WIDTH), right = left + width;
@@ -1950,8 +2074,9 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     DrawLineEx((Vector2){chevron_x, cy - 5}, (Vector2){chevron_x + 4, cy}, 2, clanker_gruber.accent);
     DrawLineEx((Vector2){chevron_x + 4, cy}, (Vector2){chevron_x, cy + 5}, 2, clanker_gruber.accent);
     if (modal) editor->focused = false;
-    text_field(editor, layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
-    Aids_String_Slice prompt = aids_string_slice_from_cstr(draft);
+    const char *text = builder_text(&draft);
+    text_field(editor, layout, text, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
+    Aids_String_Slice prompt = builder_slice(&draft);
     aids_string_slice_trim(&prompt);
     bool controls = !modal && manager && draft_enabled;
     bool can_send = controls && !voice_active(&voice) && strcmp(view.status, AGENT_STATUS_STARTING) &&
@@ -1988,7 +2113,8 @@ static void draw_chat(int workspace_bottom) {
     int panel_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
     bool draft_enabled = view.id && !action_pending();
     const Agent_Summary *agent = selected_agent();
-    Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
+    Text_Layout *layout = &composer_layout;
+    layout->rect.x = chat_margin + COMPOSER_ICON_WIDTH;
     Editor preview = draft_edit;
     Editor *editor = modal ? &preview : &draft_edit;
     int meta_bottom;
@@ -1996,9 +2122,10 @@ static void draw_chat(int workspace_bottom) {
         meta_bottom = draw_question(panel_bottom, !modal && !action_pending());
     } else {
         int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
-        update_field(editor, draft, sizeof draft, &layout, panel_bottom, field_width, draft_enabled && !modal, true);
+        update_field(editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
+                     draft_enabled && !modal, true);
         if (toggled) draft_edit.focused = draft_was_focused;
-        meta_bottom = (int)layout.rect.y - COMPOSER_GAP;
+        meta_bottom = (int)layout->rect.y - COMPOSER_GAP;
     }
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
@@ -2010,7 +2137,7 @@ static void draw_chat(int workspace_bottom) {
     if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
-    if (!showing_question) draw_composer(editor, &layout, agent, draft_enabled, modal);
+    if (!showing_question) draw_composer(editor, layout, agent, draft_enabled, modal);
     draw_burger(toggle, !modal);
     if (tip.id && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }
