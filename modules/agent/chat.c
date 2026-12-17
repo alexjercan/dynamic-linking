@@ -31,6 +31,10 @@
 #define NARROW_SIDEBAR_WIDTH 220
 #define SIDEBAR_PADDING 12
 #define SIDEBAR_ROW_HEIGHT 36
+#define QUESTION_ROW_HEIGHT 27
+#define QUESTION_PAD 8
+#define QUESTION_BUTTON_WIDTH 74
+#define QUESTION_TEXT_ROWS 4
 #define SIDEBAR_ROW_GAP 3
 #define MENU_WIDTH 31
 #define MENU_HEIGHT 28
@@ -77,6 +81,9 @@ static Agent_Manager *manager;
 static bool tried_manager;
 // The manager owns the registry and transcripts. The UI cache is disposable.
 static Agent_Reply view;
+static uint32_t question_draft_id, question_page, question_cursor;
+static int question_text_top;
+static Agent_Question_Answer question_answers[AGENT_QUESTION_LIMIT];
 static Aids_String_Builder transcript = {.items.item_size = 1};
 static Aids_String_Builder history_delta = {.items.item_size = 1};
 static bool transcript_layout_dirty = true;
@@ -90,6 +97,7 @@ static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
 static Voice_Capture voice = {.capture = -1};
+static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
 static char draft[AGENT_PROMPT_CAP];
@@ -102,6 +110,7 @@ typedef struct {
 } Editor;
 
 static Editor draft_edit = {.focused = true};
+static Editor question_edit;
 static struct {
     bool open, confirm_delete;
     uint32_t id;
@@ -297,17 +306,18 @@ static bool closes_editor(enum Agent_Command command) {
 }
 
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
+    if (voice_active(&voice) && (reply->id != view.id || reply->question.id != view.question.id)) {
+        voice_cancel(&voice);
+        notice = "Dictation stopped because the active text field changed.";
+    }
     if (reply->id != view.id) {
         all_tools_open = false;
         tool_override = 0;
-        if (voice_active(&voice)) {
-            voice_cancel(&voice);
-            notice = "Dictation stopped because the selected agent changed.";
-        }
         follow_transcript();
         draft[0] = '\0';
     }
-    if (reply->id != view.id || (reply->ok && request->command == AGENT_PROMPT)) {
+    if (reply->id != view.id || (reply->ok && (request->command == AGENT_PROMPT ||
+            request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
     if (reply->ok && closes_editor(request->command)) {
@@ -461,31 +471,59 @@ static bool replace_selection(Editor *e, char *text, size_t capacity, Aids_Strin
     return true;
 }
 
+static void focus_question_page(uint32_t page) {
+    question_page = page;
+    question_cursor = 0;
+    question_text_top = 0;
+    const Agent_Question_Item *item = &view.question.items[page];
+    size_t tail = strlen(question_answers[page].text);
+    question_edit = (Editor){.focused = item->freeform && !item->count,
+                             .caret = tail, .anchor = tail, .blink_start = GetTime()};
+}
+
+static void sync_question_draft(void) {
+    if (view.question.id && view.question.id != question_draft_id) {
+        question_draft_id = view.question.id;
+        memset(question_answers, 0, sizeof question_answers);
+        focus_question_page(0);
+    }
+}
+
 static bool append_dictation(const char *text) {
+    char *field = draft;
+    size_t capacity = sizeof draft;
+    Editor *editor = &draft_edit;
+    if (voice_question_id) {
+        if (view.question.id != voice_question_id || voice_question_page >= view.question.count) return false;
+        field = question_answers[voice_question_page].text;
+        capacity = sizeof question_answers[voice_question_page].text;
+        editor = voice_question_page == question_page ? &question_edit : NULL;
+    }
     const char *end = text + strlen(text);
     while (text < end && (*text == ' ' || *text == '\n' || *text == '\r' || *text == '\t')) ++text;
     while (end > text && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\r' || end[-1] == '\t')) --end;
     if (text == end) return true;
-    size_t tail = strlen(draft);
-    bool separator = tail && draft[tail - 1] != ' ' && draft[tail - 1] != '\n' && draft[tail - 1] != '\t';
+    size_t tail = strlen(field);
+    bool separator = tail && field[tail - 1] != ' ' && field[tail - 1] != '\n' && field[tail - 1] != '\t';
     size_t len = (size_t)(end - text);
-    if (len + separator >= sizeof draft - tail) return false;
+    if (len + separator >= capacity - tail) return false;
     size_t start = tail + separator;
     for (size_t i = 0; i < len; ++i) {
         unsigned char c = (unsigned char)text[i];
-        draft[start + i] = c < 32 || c == 127 ? ' ' : (char)c;
+        field[start + i] = c < 32 || c == 127 ? ' ' : (char)c;
     }
-    if (separator) draft[tail] = ' ';
-    draft[start + len] = '\0';
-    if (draft_edit.caret == tail && draft_edit.anchor == tail) {
-        draft_edit.caret = draft_edit.anchor = start + len;
-        draft_edit.row_end = false;
-        draft_edit.columns = 0; // Reveal the new end on the next layout.
+    if (separator) field[tail] = ' ';
+    field[start + len] = '\0';
+    if (editor && editor->caret == tail && editor->anchor == tail) {
+        editor->caret = editor->anchor = start + len;
+        editor->row_end = false;
+        editor->columns = 0; // Reveal the new end on the next layout.
     }
     return true;
 }
 
 static void poll_voice(void) {
+    sync_question_draft();
     if (!chat_modal_open() && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) &&
         IsKeyPressed(KEY_R)) {
         if (voice.recording) {
@@ -493,6 +531,8 @@ static void poll_voice(void) {
         } else if (!voice_active(&voice)) {
             if (!view.id || action_pending()) {
                 notice = "Select an agent before starting dictation.";
+            } else if (view.question.id && !view.question.items[question_page].freeform) {
+                notice = "This question does not accept a typed answer.";
             } else {
                 int result = voice_start(&voice);
                 if (result) {
@@ -501,15 +541,18 @@ static void poll_voice(void) {
                     notice = voice_notice;
                 } else {
                     notice = NULL;
-                    draft_edit.focused = true;
-                    draft_edit.blink_start = GetTime();
+                    voice_question_id = view.question.id;
+                    voice_question_page = question_page;
+                    Editor *editor = voice_question_id ? &question_edit : &draft_edit;
+                    editor->focused = true;
+                    editor->blink_start = GetTime();
                 }
             }
         }
     }
     Voice_Reply reply = {0};
     const char *error = voice_poll(&voice, &reply);
-    if (!error && reply.ok && !append_dictation(reply.text)) error = "Dictation stopped: prompt is full.";
+    if (!error && reply.ok && !append_dictation(reply.text)) error = "Dictation stopped: text field is full.";
     if (error) {
         snprintf(voice_notice, sizeof voice_notice, "%s", error);
         notice = voice_notice;
@@ -1380,6 +1423,7 @@ static const Color working_color = {0x73, 0xc9, 0x36, 255};
 typedef struct { const char *label; Color color; } Activity;
 
 static Activity agent_activity(const Agent_Summary *agent) {
+    if (agent->waiting) return (Activity){AGENT_STATUS_QUESTION, RED};
     if (!agent->running) return (Activity){AGENT_STATUS_STOPPED, clanker_gruber.muted};
     if (agent->busy) return (Activity){"Working", working_color};
     return (Activity){"Idle", clanker_gruber.accent};
@@ -1766,6 +1810,126 @@ static void composer_action(bool can_send, bool can_cancel, bool focused, bool s
     }
 }
 
+static void toggle_question_choice(const Agent_Question_Item *item, Agent_Question_Answer *answer, uint32_t index) {
+    uint32_t bit = 1u << index;
+    answer->choices = item->multiple ? answer->choices ^ bit : (answer->choices & bit) ? 0 : bit;
+}
+
+static void question_choice_keys(const Agent_Question_Item *item, Agent_Question_Answer *answer) {
+    if (!item->count) return;
+    if (key_step(KEY_UP)) {
+        if (question_edit.focused) {
+            question_edit.focused = false;
+            question_cursor = item->count - 1;
+        } else if (question_cursor) --question_cursor;
+    } else if (!question_edit.focused && key_step(KEY_DOWN)) {
+        if (question_cursor + 1 < item->count) ++question_cursor;
+        else if (item->freeform) {
+            question_edit.focused = true;
+            question_edit.blink_start = GetTime();
+        }
+    }
+    if (!question_edit.focused && IsKeyPressed(KEY_SPACE)) toggle_question_choice(item, answer, question_cursor);
+}
+
+static bool question_complete(void) {
+    for (uint32_t i = 0; i < view.question.count; ++i) {
+        Aids_String_Slice typed = aids_string_slice_from_cstr(question_answers[i].text);
+        aids_string_slice_trim(&typed);
+        if (!question_answers[i].choices && !typed.len) return false;
+    }
+    return true;
+}
+
+static void question_action(bool enabled, bool dismiss, bool back, bool next, bool send) {
+    if (!enabled) return;
+    bool has_next = question_page + 1 < view.question.count;
+    bool ready = !selected_agent()->busy;
+    bool can_send = ready && !voice_active(&voice) && question_complete();
+    bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+    bool tab = IsKeyPressed(KEY_TAB);
+    dismiss = ready && (dismiss || IsKeyPressed(KEY_ESCAPE));
+    send = can_send && (send || (enter && !has_next));
+    if (dismiss || send) {
+        if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
+            if (dismiss && voice_active(&voice)) voice_cancel(&voice);
+            queued.question_id = view.question.id;
+            memcpy(queued.answers, question_answers, sizeof queued.answers);
+        }
+    } else if (question_page && (back || (tab && shift_down()))) {
+        focus_question_page(question_page - 1);
+    } else if (has_next && (next || enter || (tab && !shift_down()))) {
+        focus_question_page(question_page + 1);
+    }
+}
+
+static int draw_question(int bottom, bool enabled) {
+    const Agent_Question *q = &view.question;
+    if (!q->id) return bottom;
+    const Agent_Question_Item *item = &q->items[question_page];
+    Agent_Question_Answer *answer = &question_answers[question_page];
+    if (enabled) question_choice_keys(item, answer);
+    int left = chat_margin + QUESTION_PAD, width = chat_width - 2 * QUESTION_PAD;
+    Text_Layout text = {0};
+    layout_field(&text, item->text, 0, width, true);
+    int rows = clamp(text.count, 1, QUESTION_TEXT_ROWS);
+    int height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count) + rows * line_height +
+                 (item->freeform ? FIELD_HEIGHT : 0);
+    int top = bottom - height - COMPOSER_GAP, y = top + QUESTION_PAD;
+    Rectangle panel = {chat_margin, top, chat_width, height};
+    DrawRectangleRec(panel, clanker_gruber.panel);
+    DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
+    fitted_label(TextFormat("Question %u of %u%s", question_page + 1, q->count, rows < text.count ? " (scroll)" : ""),
+                 left, y + QUESTION_ROW_HEIGHT / 2, width, SMALL_TEXT_SIZE, clanker_gruber.accent);
+    y += QUESTION_ROW_HEIGHT;
+    if (enabled && CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, y, width, rows * line_height})) {
+        float wheel = GetMouseWheelMove();
+        if (wheel) question_text_top += wheel > 0 ? -1 : 1;
+    }
+    question_text_top = clamp(question_text_top, 0, text.count - rows);
+    for (int i = 0; i < rows; ++i) {
+        const Text_Row *row = &text.rows[question_text_top + i];
+        fitted_label(TextFormat("%.*s", (int)(row->end - row->start), item->text + row->start),
+                     left, y + line_height / 2, width, LABEL_SIZE, clanker_gruber.text);
+        y += line_height;
+    }
+    for (uint32_t i = 0; i < item->count; ++i) {
+        Rectangle row = {left, y, width, QUESTION_ROW_HEIGHT};
+        bool hover = control_hover(row, enabled);
+        if (click(hover)) {
+            question_cursor = i;
+            question_edit.focused = false;
+            toggle_question_choice(item, answer, i);
+        }
+        bool chosen = (answer->choices & (1u << i)) != 0;
+        bool focused = enabled && !question_edit.focused && question_cursor == i;
+        if (chosen || hover || focused) DrawRectangleRec(row, chosen ? clanker_gruber.selected : clanker_gruber.hover);
+        if (focused || hover) DrawRectangleLinesEx(row, 1, focused ? clanker_gruber.accent : clanker_gruber.border);
+        fitted_label(TextFormat("[%s] %s", chosen ? "x" : " ", item->options[i]), left + QUESTION_PAD,
+                     y + QUESTION_ROW_HEIGHT / 2, width - 2 * QUESTION_PAD, LABEL_SIZE, clanker_gruber.text);
+        y += QUESTION_ROW_HEIGHT;
+    }
+    if (item->freeform) {
+        Text_Layout input = {.rect.x = left};
+        update_field(&question_edit, answer->text, sizeof answer->text, &input, y, width, enabled, false);
+        DrawRectangleLinesEx(input.rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
+        text_field(&question_edit, &input, answer->text, "Type an answer... (Ctrl+R to dictate)", enabled);
+        y += FIELD_HEIGHT;
+    }
+    int button = clamp(width / 4 - 2, 1, QUESTION_BUTTON_WIDTH), right = left + width;
+    bool ready = enabled && !selected_agent()->busy;
+    bool dismiss = action_button((Rectangle){left, y, button, QUESTION_ROW_HEIGHT}, "Dismiss", ready, BUTTON_NORMAL);
+    bool back = q->count > 1 && action_button((Rectangle){left + button + 2, y, button, QUESTION_ROW_HEIGHT},
+                                             "Back", enabled && question_page > 0, BUTTON_NORMAL);
+    bool next = question_page + 1 < q->count &&
+                action_button((Rectangle){right - 2 * button - 2, y, button, QUESTION_ROW_HEIGHT},
+                              "Next", enabled, BUTTON_NORMAL);
+    bool send = action_button((Rectangle){right - button, y, button, QUESTION_ROW_HEIGHT},
+                              "Submit", ready && !voice_active(&voice) && question_complete(), BUTTON_NORMAL);
+    question_action(enabled, dismiss, back, next, send);
+    return top - COMPOSER_GAP;
+}
+
 static void draw_chat(int workspace_bottom) {
     Rectangle toggle = sidebar_toggle();
     bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
@@ -1778,7 +1942,7 @@ static void draw_chat(int workspace_bottom) {
     bool modal = chat_modal_open();
     int context_bottom = workspace_bottom - chat_margin;
     int prompt_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
-    bool draft_enabled = view.id && !action_pending();
+    bool draft_enabled = view.id && !view.question.id && !action_pending();
     const Agent_Summary *agent = selected_agent();
     Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
     int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
@@ -1792,7 +1956,8 @@ static void draw_chat(int workspace_bottom) {
     int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
     bool copy_notice = GetTime() < copy_notice_until;
     int transcript_top = chat_margin + (copy_notice ? line_height + ui(BUBBLE_GAP) : 0);
-    draw_transcript(transcript_top, status_y);
+    int transcript_bottom = draw_question(status_y, !modal && !action_pending());
+    draw_transcript(transcript_top, transcript_bottom);
     if (copy_notice) draw_status(chat_margin, "Message copied");
     if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);

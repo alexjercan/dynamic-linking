@@ -33,6 +33,12 @@
 #define MCP_SEND "send_message"
 #define MCP_CREATE "create_agent"
 #define MCP_EDIT "edit_agent"
+#define MCP_ASK "ask_user"
+#define ARG_QUESTIONS "questions"
+#define ARG_QUESTION "question"
+#define ARG_OPTIONS "options"
+#define ARG_MULTIPLE "allowMultiple"
+#define ARG_FREEFORM "allowFreeform"
 #define MCP_DELETE "delete_agent"
 #define ARG_AGENT_ID "agent_id"
 #define ARG_HARNESS "harness"
@@ -42,6 +48,12 @@
 #define ARG_REPLY_TO "reply_to"
 #define OUT_AGENTS "agents"
 #define OUT_SELF "self_id"
+#define OUT_PARENT "parent_id"
+#define OUT_QUESTION "question_id"
+#define OUT_WAITING "waiting_for_user"
+#define OUT_INSTRUCTIONS "instructions"
+#define MCP_GUIDANCE "Delegate work without waiting in the same turn. If list_agents shows a parent_id for your agent, " \
+    "send questions to that parent with send_message, then end the turn. Only user-created agents can use ask_user."
 #define OUT_STATE "state"
 #define OUT_MESSAGE_ID "message_id"
 #define OUT_IDLE "idle"
@@ -59,6 +71,8 @@
     "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT
 #define JSON_DEPTH 16
 #define RPC_ID_MAX 128
+#define SCHEMA_STR_(x) #x
+#define SCHEMA_STR(x) SCHEMA_STR_(x)
 
 typedef struct json_object Json;
 
@@ -77,6 +91,13 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "Configuration changes restart running idle agents and discard their queued messages.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "," SCHEMA_AGENT_SETTINGS "},"
         "\"required\":[\"" ARG_AGENT_ID "\"]}},"
+    "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_GUIDANCE "\","
+        SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
+        "\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
+        "\"" ARG_QUESTION "\":" SCHEMA_TEXT ",\"" ARG_OPTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":"
+        SCHEMA_STR(AGENT_OPTION_LIMIT) ",\"items\":" SCHEMA_TEXT "},\"" ARG_MULTIPLE "\":{\"type\":\"boolean\"},"
+        "\"" ARG_FREEFORM "\":{\"type\":\"boolean\"}},\"required\":[\"" ARG_QUESTION "\"]}}},"
+        "\"required\":[\"" ARG_QUESTIONS "\"]}},"
     "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent, discarding its queued messages.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\"]},"
         "\"annotations\":{\"destructiveHint\":true}}]}";
@@ -186,6 +207,47 @@ static bool valid_message(const char *text) {
     return true;
 }
 
+static bool read_questions(Json *args, Agent_Question *q) {
+    Json *questions = get(args, ARG_QUESTIONS);
+    if (json_object_object_length(args) != 1 || !json_object_is_type(questions, json_type_array)) return false;
+    size_t count = json_object_array_length(questions);
+    if (!count || count > AGENT_QUESTION_LIMIT) return false;
+    q->count = (uint32_t)count;
+    for (size_t i = 0; i < count; ++i) {
+        Json *entry = json_object_array_get_idx(questions, i), *value;
+        Agent_Question_Item *item = &q->items[i];
+        if (!json_object_is_type(entry, json_type_object) ||
+            !copy_arg(entry, ARG_QUESTION, item->text, sizeof item->text) || !valid_message(item->text)) return false;
+        size_t known = 1;
+        if (json_object_object_get_ex(entry, ARG_OPTIONS, &value)) {
+            if (!json_object_is_type(value, json_type_array)) return false;
+            size_t options = json_object_array_length(value);
+            if (!options || options > AGENT_OPTION_LIMIT) return false;
+            item->count = (uint32_t)options;
+            for (size_t j = 0; j < options; ++j) {
+                const char *text = string(json_object_array_get_idx(value, j), sizeof item->options[j] - 1);
+                if (!valid_message(text) || strpbrk(text, "\r\n\t")) return false;
+                memcpy(item->options[j], text, strlen(text) + 1);
+            }
+            ++known;
+        }
+        item->freeform = !item->count;
+        if (json_object_object_get_ex(entry, ARG_FREEFORM, &value)) {
+            if (!json_object_is_type(value, json_type_boolean)) return false;
+            item->freeform = json_object_get_boolean(value);
+            ++known;
+        }
+        if (json_object_object_get_ex(entry, ARG_MULTIPLE, &value)) {
+            if (!json_object_is_type(value, json_type_boolean)) return false;
+            item->multiple = json_object_get_boolean(value);
+            ++known;
+        }
+        if (known != (size_t)json_object_object_length(entry) || (!item->freeform && !item->count) ||
+            (item->multiple && !item->count)) return false;
+    }
+    return true;
+}
+
 static uint32_t arg_id(Json *args, const char *key) {
     Json *v = get(args, key);
     if (!json_object_is_type(v, json_type_int)) return 0;
@@ -231,6 +293,7 @@ static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
         const Agent_Summary *agent = &reply.agents[i];
         Json *item = json_object_new_object();
         put_id(item, ARG_AGENT_ID, agent->id);
+        if (agent->parent_id) put_id(item, OUT_PARENT, agent->parent_id);
         put_string(item, MCP_NAME, agent->name);
         put_string(item, ARG_HARNESS, agent->provider);
         if (strcmp(agent->provider, AGENT_PROVIDER_PI) == 0) {
@@ -242,7 +305,8 @@ static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
         }
         put_string(item, ARG_MODEL_ID, agent->model);
         put_string(item, ARG_THINKING, agent->thinking);
-        put_string(item, OUT_STATE, !agent->running ? OUT_STOPPED : agent->busy ? OUT_ACTIVE : OUT_IDLE);
+        put_string(item, OUT_STATE, agent->waiting ? OUT_WAITING :
+                   !agent->running ? OUT_STOPPED : agent->busy ? OUT_ACTIVE : OUT_IDLE);
         json_object_array_add(list, item);
     }
     put_id(data, OUT_SELF, caller);
@@ -258,6 +322,10 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     size_t count = args ? json_object_object_length(args) : 0;
     const char *error = NULL;
     Json *data;
+    Agent_Summary self;
+    if (strcmp(name, MCP_LIST) && agent_mcp_get(manager, caller, &self) && self.waiting) {
+        return envelope(id, RPC_RESULT, tool_result(NULL, AGENT_STATUS_QUESTION));
+    }
     if (strcmp(name, MCP_LIST) == 0) {
         if (count) goto invalid;
         data = json_object_new_object();
@@ -290,6 +358,13 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         data = json_object_new_object();
         put_id(data, ARG_AGENT_ID, r.id);
         put_string(data, OUT_STATE, OUT_EDITED);
+    } else if (strcmp(name, MCP_ASK) == 0) {
+        Agent_Question question = {0};
+        if (!args || !read_questions(args, &question)) goto invalid;
+        error = agent_mcp_ask(manager, caller, &question);
+        data = json_object_new_object();
+        put_id(data, OUT_QUESTION, question.id);
+        put_string(data, OUT_STATE, OUT_WAITING);
     } else if (strcmp(name, MCP_DELETE) == 0) {
         uint32_t target = arg_id(args, ARG_AGENT_ID);
         if (!target || count != 1) goto invalid;
@@ -318,6 +393,7 @@ static Json *initialize(Json *params) {
     const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_VERSION;
     Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
     put_string(value, MCP_PROTOCOL, version);
+    put_string(value, OUT_INSTRUCTIONS, MCP_GUIDANCE);
     put_string(info, MCP_NAME, AGENT_MCP_NAME);
     put_string(info, "version", "1.0.0");
     json_object_object_add(rules, MCP_TOOLS, json_object_new_object());

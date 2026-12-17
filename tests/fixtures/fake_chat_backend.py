@@ -83,6 +83,7 @@ with CLI_LAUNCH_LOG.open("a") as log:
 
 if name == "claude":
     assert sys.argv.count("--strict-mcp-config") == 1
+    assert option("--disallowed-tools") == "AskUserQuestion"
     config = json.loads(option("--mcp-config"))
     assert config.keys() == {"mcpServers"} and config["mcpServers"].keys() == {"clanker"}
     server = config["mcpServers"]["clanker"]

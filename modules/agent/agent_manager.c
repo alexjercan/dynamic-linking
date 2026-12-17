@@ -27,6 +27,9 @@
 #define LINE_LIMIT (8u * 1024u * 1024u)
 #define SHUTDOWN_GRACE_MS 300
 #define AGENT_TIMEOUT_MS 600000
+#define QUESTION_INTERRUPT_MS 5000
+#define QUESTION_ANSWER_HEADER "Clanker user response to your pending question.\n"
+#define QUESTION_DISMISSED "The user dismissed the question without answering.\n"
 #define PEER_ENVELOPE_CAP (AGENT_PROMPT_CAP + AGENT_NAME_CAP + 160)
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
@@ -76,12 +79,13 @@ typedef struct {
 #define STATE_SESSION "session"
 #define STATE_TOOL_SERIAL "toolSerial"
 #define STATE_TRANSCRIPT "transcript"
+#define STATE_PARENT "parentId"
 
 typedef struct json_object Json;
 
 struct Agent_Manager {
     Aids_Array agents;
-    uint32_t selected, last_id, last_message;
+    uint32_t selected, last_id, last_message, last_question;
     char cwd[PATH_MAX];
     Child *retired;
     Agent_Mcp_Http *mcp;
@@ -96,6 +100,10 @@ typedef struct {
     Aids_Array tools, messages;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
+    bool parent_known;
+    bool question_reply;
+    Agent_Question question;
+    int64_t question_interrupt_at;
     bool history_failed;
     uint64_t tool_serial;
     Agent_Manager *manager;
@@ -256,7 +264,10 @@ static void ready(void *context) {
     if (a->opening_prompt[0]) {
         const char *error = submit_prompt(a, a->opening_prompt, false, AGENT_TRANSCRIPT_USER);
         a->opening_prompt[0] = '\0';
-        if (error && error != a->status) status(a, error);
+        if (error) {
+            a->question_reply = false;
+            if (error != a->status) status(a, error);
+        }
     }
 }
 
@@ -302,6 +313,7 @@ static void finish_turn(Agent *a) {
     aids_string_builder_clear(&a->answer);
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
+    a->question_reply = false;
 }
 
 static int64_t now_ms(void) {
@@ -332,14 +344,14 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, const
 static void done(void *context, bool cancelled) {
     Agent *a = context;
     a->resuming = false;
-    if (cancelled) {
+    if (cancelled && !a->question.id) {
         if (a->answer.items.count) answer(a, "\n", true);
         answer(a, TRANSCRIPT_CANCELLED, true);
     }
     finish_turn(a);
     if (!a->history_failed) {
         status(a, AGENT_STATUS_READY);
-        if (a->redirect[0]) {
+        if (!a->question.id && a->redirect[0]) {
             const char *error = submit_prompt(a, a->redirect, false, AGENT_TRANSCRIPT_USER);
             if (error && error != a->status) status(a, error);
         }
@@ -380,7 +392,7 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 }
 
 static void stop_agent(Agent *a) {
-    a->messages.count = 0;
+    if (!a->question.id) a->messages.count = 0;
     if (a->info.busy) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
@@ -397,6 +409,7 @@ static void stop_agent(Agent *a) {
         a->child = NULL;
     }
     a->redirect[0] = a->opening_prompt[0] = '\0';
+    a->question_reply = false;
     a->info.running = 0;
     context_usage(a, 0, 0);
     a->failed = false;
@@ -595,6 +608,12 @@ static bool child_exited(const Child *child) {
 
 static void poll_agent(Agent *a, int64_t now) {
     if (!a->child) return;
+    if (a->question.id && a->info.busy && now >= a->question_interrupt_at) {
+        aids_log(AIDS_ERROR, "Agents: CLI did not end its turn for question #%" PRIu32 "; stopped agent #%" PRIu32,
+                 a->question.id, a->info.id);
+        stop_agent(a);
+        return;
+    }
     a->protocol.io = protocol_io(a);
     if (!a->failed && a->pending_at < a->pending.items.count) {
         ssize_t n = write_pipe(a->input, a->pending.items.items + a->pending_at,
@@ -626,7 +645,7 @@ static void poll_agent(Agent *a, int64_t now) {
 }
 
 static void deliver_message(Agent *a) {
-    if (!a->info.running || a->starting || !a->messages.count ||
+    if (a->question.id || a->question_reply || !a->info.running || a->starting || !a->messages.count ||
         a->pending_at != a->pending.items.count) return;
     bool steer = a->info.busy == AGENT_ACTIVE && !a->peer_steered && agent_protocol_can_steer(&a->protocol);
     if (a->info.busy != AGENT_IDLE && !steer) return;
@@ -720,7 +739,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!name.len) return INVALID_AGENT_NAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     bool restart = config_changed(a, r);
-    if (restart && a->info.busy) return "Cannot change configuration while the agent is working.";
+    if (restart && (a->info.busy || a->question.id)) return "Cannot change configuration while the agent is working or waiting for an answer.";
     set_name(a, name);
     if (restart) {
         bool running = a->info.running;
@@ -773,7 +792,7 @@ const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t tar
     Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
     if (!from || !to) return UNKNOWN_AGENT;
     if (from == to) return "Send messages to another agent";
-    if (!to->info.running) return "Destination agent is not running";
+    if (!to->info.running && !to->question.id) return "Destination agent is not running";
     if (reply_to > manager->last_message) return "Unknown reply_to message ID";
     if (manager->last_message == UINT32_MAX) return "Message ID limit reached";
     if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) return "Destination message queue is full";
@@ -793,6 +812,8 @@ const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agen
     *id = ++manager->last_id;
     Agent *a = create_agent(manager, r, *id);
     if (!a) return AGENT_ALLOCATION_FAILED;
+    a->parent_known = true;
+    a->info.parent_id = sender;
     if (!start_agent(a)) {
         aids_log(AIDS_ERROR, "Agents: %s", a->status);
         remove_agent(manager, a);
@@ -810,6 +831,74 @@ bool agent_mcp_get(Agent_Manager *manager, uint32_t id, Agent_Summary *summary) 
 
 const char *agent_mcp_edit(Agent_Manager *manager, const Agent_Request *r) {
     return edit_agent(find_agent(&manager->agents, r->id), r);
+}
+
+const char *agent_mcp_ask(Agent_Manager *manager, uint32_t id, Agent_Question *question) {
+    Agent *a = find_agent(&manager->agents, id);
+    if (!a) return UNKNOWN_AGENT;
+    if (a->info.parent_id) {
+        if (!find_agent(&manager->agents, a->info.parent_id)) return "Your parent agent is no longer registered.";
+        return "Ask your parent agent with send_message. Find its ID with list_agents.";
+    }
+    if (!a->parent_known) return "This agent has no verified creator and cannot ask the user directly.";
+    if (a->question.id) return "An unanswered question already blocks this agent.";
+    if (a->info.busy != AGENT_ACTIVE) return "Ask a question during an active turn.";
+    if (manager->last_question == UINT32_MAX) return "Question ID limit reached";
+    a->protocol.io = protocol_io(a);
+    bool interrupted = agent_protocol_cancel(&a->protocol);
+    a->protocol.io = (Agent_Protocol_IO){0};
+    question->id = ++manager->last_question;
+    a->question = *question;
+    a->info.waiting = 1;
+    a->question_interrupt_at = now_ms() + (interrupted ? QUESTION_INTERRUPT_MS : 0);
+    if (interrupted) a->info.busy = AGENT_CANCELLING;
+    return NULL;
+}
+
+static bool append_question_reply(Aids_String_Builder *prompt, const Agent_Question *question,
+                                  const Agent_Request *r) {
+    if (!append_text(prompt, QUESTION_ANSWER_HEADER)) return false;
+    bool dismissed = r->command == AGENT_DISMISS_QUESTION;
+    if (dismissed && !append_text(prompt, QUESTION_DISMISSED)) return false;
+    for (uint32_t i = 0; i < question->count; ++i) {
+        const Agent_Question_Item *item = &question->items[i];
+        if (!append_text(prompt, "\nQuestion: ") || !append_text(prompt, item->text)) return false;
+        if (dismissed) continue;
+        const Agent_Question_Answer *reply = &r->answers[i];
+        uint32_t choices = reply->choices;
+        if (!memchr(reply->text, '\0', sizeof reply->text) || choices >> item->count ||
+            (!item->multiple && (choices & (choices - 1))) ||
+            (!item->freeform && reply->text[0])) return false;
+        Aids_String_Slice text = aids_string_slice_from_cstr(reply->text);
+        aids_string_slice_trim(&text);
+        if (!choices && !text.len) return false;
+        for (uint32_t j = 0; j < item->count; ++j) {
+            if ((choices & (1u << j)) && (!append_text(prompt, "\nSelected: ") ||
+                                        !append_text(prompt, item->options[j]))) return false;
+        }
+        if (text.len && (!append_text(prompt, "\nTyped answer: ") || !append_slice(prompt, text))) return false;
+    }
+    return aids_string_builder_appendc(prompt, '\0') == AIDS_OK;
+}
+
+static const char *answer_question(Agent *a, const Agent_Request *r) {
+    if (!a || !a->question.id || r->question_id != a->question.id) return "Question is no longer pending.";
+    if (a->info.busy || a->starting) return "Wait for the current turn to end.";
+    Aids_String_Builder prompt;
+    aids_string_builder_init(&prompt);
+    const char *error = NULL;
+    if (!append_question_reply(&prompt, &a->question, r) || prompt.items.count > AGENT_PROMPT_CAP) {
+        error = "Answer each question before submitting.";
+    } else if (!a->info.running && !start_agent(a)) error = a->status;
+    else if (a->starting) memcpy(a->opening_prompt, prompt.items.items, prompt.items.count);
+    else error = submit_prompt(a, (const char *)prompt.items.items, false, AGENT_TRANSCRIPT_USER);
+    aids_string_builder_free(&prompt);
+    if (!error) {
+        a->question = (Agent_Question){0};
+        a->info.waiting = 0;
+        a->question_reply = true;
+    }
+    return error;
 }
 
 const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
@@ -835,6 +924,7 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
             if (!created) error = AGENT_ALLOCATION_FAILED;
             else {
                 a = created;
+                a->parent_known = true;
                 *selected = id = a->info.id;
                 start_agent(a);
             }
@@ -850,8 +940,12 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else remove_agent(manager, a);
         id = *selected;
         a = find_agent(agents, id);
+    } else if (r->command == AGENT_ANSWER || r->command == AGENT_DISMISS_QUESTION) {
+        error = answer_question(a, r);
     } else if (a == NULL) {
         error = "Select an agent first";
+    } else if (a->question.id) {
+        error = AGENT_STATUS_QUESTION;
     } else if (r->command == AGENT_CANCEL) {
         if (a->info.busy == AGENT_REDIRECTING) {
             a->redirect[0] = '\0';
@@ -892,7 +986,9 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     }
     if (a != NULL) {
         reply->id = id;
-        memcpy(reply->status, a->status, sizeof reply->status);
+        if (a->question.id) snprintf(reply->status, sizeof reply->status, "%s", AGENT_STATUS_QUESTION);
+        else memcpy(reply->status, a->status, sizeof reply->status);
+        reply->question = a->question;
         reply->history_end = a->transcript.items.count;
         if (r->history_id == id && r->history_at <= reply->history_end) reply->history_at = r->history_at;
     }
@@ -959,6 +1055,14 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         if (!a || !append_slice(&a->transcript, aids_string_slice_from_parts(
                         (const unsigned char *)transcript, length))) return false;
         a->tool_serial = serial;
+        // Missing ownership never grants permission to contact the user.
+        uint64_t parent;
+        Json *owner;
+        if (json_object_object_get_ex(entry, STATE_PARENT, &owner)) {
+            if (!read_uint(entry, STATE_PARENT, id - 1, &parent)) return false;
+            a->parent_known = true;
+            a->info.parent_id = (uint32_t)parent;
+        }
         // Only explicit false represents a fresh session. A missing, null,
         // or malformed identity must not start a new conversation.
         a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
@@ -984,6 +1088,7 @@ static bool save_agent(Json *agents, const Agent *a) {
     const char *transcript = a->transcript.items.count ? (const char *)a->transcript.items.items : "";
     if (entry && a->transcript.items.count < INT_MAX &&
         put(entry, STATE_ID, json_object_new_uint64(a->info.id)) &&
+        (!a->parent_known || put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id))) &&
         put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
         put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&

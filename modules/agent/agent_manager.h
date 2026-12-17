@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 4u
+#define AGENT_MANAGER_STATE_VERSION 5u
 #define AGENT_LIMIT 32
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
@@ -18,6 +18,7 @@
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the manager and chat UI. */
+#define AGENT_STATUS_QUESTION "Waiting for your answer"
 #define AGENT_STATUS_STOPPED "Stopped"
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
@@ -75,6 +76,8 @@ enum Agent_Command {
     AGENT_EDIT,
     AGENT_CANCEL,
     AGENT_DELETE,
+    AGENT_ANSWER,
+    AGENT_DISMISS_QUESTION,
 };
 
 enum Agent_Turn_State {
@@ -83,6 +86,28 @@ enum Agent_Turn_State {
     AGENT_CANCELLING,
     AGENT_REDIRECTING,
 };
+
+#define AGENT_QUESTION_LIMIT 3
+#define AGENT_OPTION_LIMIT 4
+#define AGENT_QUESTION_CAP 257
+#define AGENT_OPTION_CAP 97
+#define AGENT_QUESTION_TEXT_CAP 257
+
+typedef struct {
+    uint32_t count, multiple, freeform;
+    char text[AGENT_QUESTION_CAP];
+    char options[AGENT_OPTION_LIMIT][AGENT_OPTION_CAP];
+} Agent_Question_Item;
+
+typedef struct {
+    uint32_t id, count;
+    Agent_Question_Item items[AGENT_QUESTION_LIMIT];
+} Agent_Question;
+
+typedef struct {
+    uint32_t choices; // Bit i selects option i.
+    char text[AGENT_QUESTION_TEXT_CAP];
+} Agent_Question_Answer;
 
 /* CREATE and EDIT both require name, provider, model, and thinking. */
 typedef struct {
@@ -94,6 +119,8 @@ typedef struct {
     char name[AGENT_NAME_CAP];
     uint32_t history_id;
     uint64_t history_at;
+    uint32_t question_id;
+    Agent_Question_Answer answers[AGENT_QUESTION_LIMIT];
 } Agent_Request;
 
 typedef struct {
@@ -103,6 +130,7 @@ typedef struct {
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
+    uint32_t waiting, parent_id;
 } Agent_Summary;
 
 typedef struct {
@@ -111,6 +139,7 @@ typedef struct {
     char status[AGENT_STATUS_CAP];
     // Bytes [history_at, history_end) are committed; live bytes follow.
     uint64_t history_at, history_end, live_size;
+    Agent_Question question;
 } Agent_Reply;
 
 typedef struct Agent_Manager Agent_Manager;

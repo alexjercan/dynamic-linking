@@ -10,7 +10,8 @@ import subprocess
 from urllib.parse import urlsplit
 
 from test_chat import (
-    CHAT_FIXTURE, CREATE, DELETE, GET, LIST, PROMPT, STATE_VERSION, chat_window,
+    ANSWER, CHAT_FIXTURE, CREATE, DELETE, DISMISS_QUESTION, GET, LIST, PROMPT, STATE_VERSION,
+    QuestionAnswer, chat_window,
     completed, launches, publish, register_chat, request, until,
 )
 from test_reload import send, wait_for
@@ -21,6 +22,7 @@ SEND = "send_message"
 CREATE_AGENT = "create_agent"
 DELETE_AGENT = "delete_agent"
 EDIT_AGENT = "edit_agent"
+ASK_USER = "ask_user"
 VERSION = "2025-03-26"
 UNSET = object()
 QUEUE_LIMIT = 16
@@ -136,6 +138,7 @@ def check_schema(client, pi_id, target):
         CREATE_AGENT: ({"name": "string", "harness": None, "model_id": "string", "thinking": "string",
                         "provider": "string"}, {"name", "harness", "model_id", "thinking"}),
         DELETE_AGENT: ({"agent_id": "integer"}, {"agent_id"}),
+        ASK_USER: ({"questions": "array"}, {"questions"}),
     }
     fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
@@ -169,6 +172,9 @@ def check_schema(client, pi_id, target):
         (EDIT_AGENT, {"agent_id": pi_id, "model_id": "test/other-gpt", "extra": True}),
         (EDIT_AGENT, {"agent_id": target, "provider": "anthropic"}),
         (EDIT_AGENT, {"agent_id": 2**32 - 1, "name": "Unknown agent"}),
+        (ASK_USER, {"questions": []}),
+        (ASK_USER, {"questions": [{"question": "No input", "allowFreeform": False}]}),
+        (ASK_USER, {"questions": [{"question": "Idle agent cannot ask"}]}),
     ):
         client.tool(name, args, error=True)
 
@@ -206,6 +212,7 @@ def create_claude(path, pi, pi_id, agy_id):
     claude.initialize()
     assert claude.agents(claude_id)[claude_id] == {
         "agent_id": claude_id, "name": "Claude", **CLAUDE, "provider": "anthropic", "state": "idle",
+        "parent_id": pi_id,
     }
     return claude, claude_id
 
@@ -290,6 +297,48 @@ def check_queue(path, pi, pi_id, claude, claude_id, reply_to):
     assert inputs() == expected + [["prompt", deferred]]
 
 
+def check_questions(app, log, path, pi, pi_id, child, child_id):
+    questions = {"questions": [
+        {"question": "Which items?", "options": ["Alpha", "Beta"], "allowMultiple": True},
+        {"question": "Any notes?"},
+    ]}
+    denied = child.post("tools/call", {"name": ASK_USER, "arguments": questions})["result"]
+    assert denied["isError"] and "parent agent" in denied["content"][0]["text"]
+    assert child.agents(child_id)[child_id]["parent_id"] == pi_id
+    assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok
+    pending = pi.tool(ASK_USER, questions)
+    qid = pending["question_id"]
+    assert pending == {"question_id": qid, "state": "waiting_for_user"}
+    until(lambda: not request(path, GET, pi_id).agent(pi_id).busy, "question ends the turn")
+    waiting = request(path, GET, pi_id)
+    assert waiting.agent(pi_id).waiting and waiting.question.id == qid and waiting.question.count == 2
+    assert waiting.question.items[0].text == b"Which items?"
+    assert pi.agents(pi_id)[pi_id]["state"] == "waiting_for_user"
+    assert not request(path, PROMPT, pi_id, prompt=b"Cannot interrupt question").ok
+    pi.tool(ASK_USER, questions, error=True)
+    serial = queue(child, pi_id, "Peer waits behind the question")
+    message = peer_prompt(serial, child_id, "Claude", "Peer waits behind the question").encode()
+    send(app, f"reload {CHAT_FIXTURE}\n")
+    wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 4")
+    reloaded = request(path, GET, pi_id)
+    assert reloaded.question.id == qid and message not in reloaded.transcript
+    assert not request(path, ANSWER, pi_id, question_id=qid).ok
+    answers = (QuestionAnswer * 3)(QuestionAnswer(3), QuestionAnswer(text=b"Keep both"))
+    assert not request(path, ANSWER, pi_id, question_id=qid + 1, answers=answers).ok
+    assert request(path, ANSWER, pi_id, question_id=qid, answers=answers).ok
+    until(lambda: completed(path, pi_id, message), "queued peer message after the answer")
+    result = request(path, GET, pi_id)
+    assert not result.question.id and not result.agent(pi_id).waiting
+    assert b"Selected: Alpha\nSelected: Beta" in result.transcript
+    assert result.transcript.index(b"Typed answer: Keep both") < result.transcript.index(message)
+
+    assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok
+    again = pi.tool(ASK_USER, {"questions": [{"question": "Dismiss me?"}]})["question_id"]
+    until(lambda: not request(path, GET, pi_id).agent(pi_id).busy, "second question ends turn")
+    assert request(path, DISMISS_QUESTION, pi_id, question_id=again).ok
+    until(lambda: completed(path, pi_id, b"The user dismissed the question"), "dismissal reaches agent")
+
+
 def test_mcp(work, display, state_home):
     env = os.environ | {
         "XDG_STATE_HOME": str(state_home),
@@ -330,6 +379,7 @@ def test_mcp(work, display, state_home):
             assert request(path, GET, agy_id).transcript == b""
             assert agy.agents(agy_id)[agy_id] == {
                 "agent_id": agy_id, "name": "AGY", **AGY, "provider": "google", "state": "idle",
+                "parent_id": pi_id,
             }
             claude, claude_id = create_claude(path, pi, pi_id, agy_id)
             assert pi.url == agy.url == claude.url
@@ -337,6 +387,7 @@ def test_mcp(work, display, state_home):
 
             first = check_reload(app, log, work, active, pi, pi_id, claude, claude_id)
             check_queue(path, pi, pi_id, claude, claude_id, first)
+            check_questions(app, log, path, pi, pi_id, claude, claude_id)
 
             assert request(path, PROMPT, agy_id, prompt=b"Wait for cancellation").agent(agy_id).busy
             queue(pi, agy_id, "Discard on deletion")
@@ -362,7 +413,7 @@ def test_mcp(work, display, state_home):
                 assert created.url == pi.url and created.authorization != pi.authorization
                 assert created.agents(created_id)[created_id] == {
                     "agent_id": created_id, "name": name, **config, "provider": "test", "model_id": model,
-                    "state": "idle",
+                    "state": "idle", "parent_id": claude_id,
                 }
 
             initial_launches = launches(path)
@@ -388,11 +439,14 @@ def test_mcp(work, display, state_home):
             assert restarted.url == claude.url and restarted.authorization != claude.authorization
             assert restarted.agents(claude_id)[claude_id] == {
                 "agent_id": claude_id, "name": "Claude", "harness": "pi", "provider": "test",
-                "model_id": "test/other-gpt", "thinking": "high", "state": "idle",
+                "model_id": "test/other-gpt", "thinking": "high", "state": "idle", "parent_id": pi_id,
             }
             assert request(path, GET, claude_id).transcript == transcript
             send(app, f"unregister {CHAT_FIXTURE}\n")
             wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
+            state_file, = state_home.glob("clanker/*/agents.json")
+            parents = {entry["id"]: entry["parentId"] for entry in json.loads(state_file.read_bytes())["agents"]}
+            assert parents[pi_id] == 0 and parents[claude_id] == pi_id and parents[created_id] == claude_id
         except AssertionError as error:
             error.add_note(log.read_text(errors="replace"))
             raise
@@ -407,7 +461,7 @@ def test_mcp(work, display, state_home):
 def main():
     with chat_window() as (work, display, state_home):
         test_mcp(work, display, state_home)
-    print("PASS: offline MCP launch, auth, schema, provenance, queue, edit, deletion, and reload")
+    print("PASS: offline MCP launch, auth, schema, questions, hierarchy, queue, edit, deletion, and reload")
 
 
 if __name__ == "__main__":

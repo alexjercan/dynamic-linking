@@ -28,6 +28,8 @@
 #define CLAUDE_ARG_EFFORT "--effort"
 #define CLAUDE_ARG_MCP_CONFIG "--mcp-config"
 #define CLAUDE_ARG_STRICT_MCP_CONFIG "--strict-mcp-config"
+#define CLAUDE_ARG_DISALLOWED_TOOLS "--disallowed-tools"
+#define CLAUDE_TOOL_ASK_USER "AskUserQuestion"
 #define CLI_ARG_SESSION_ID "--session-id"
 #define CLAUDE_ARG_RESUME "--resume"
 #define PI_ARG_SESSION "--session"
@@ -411,6 +413,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t,
+                 CLAUDE_ARG_DISALLOWED_TOOLS, CLAUDE_TOOL_ASK_USER,
                  CLAUDE_ARG_STRICT_MCP_CONFIG, CLAUDE_ARG_MCP_CONFIG, launch->config_or_extension);
         return true;
     case PI: {

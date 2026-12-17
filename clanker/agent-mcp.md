@@ -14,6 +14,7 @@ registration. The loader does not register Agents or start its listener.
 | `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider` | A new `agent_id` and `created`. |
 | `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider` | The same `agent_id` and `edited`. |
 | `delete_agent` | `agent_id` | `deleted`. This stops the session, removes it from the registry, and drops its incoming queue. |
+| `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
@@ -40,6 +41,37 @@ settings change, not that the provider is ready.
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
 
+## Questions and delegation
+
+Use `ask_user` during an active turn. Each entry has a `question` string and
+can have up to four `options` (strings). `allowMultiple` is false by default.
+`allowFreeform` defaults to true for text-only questions and false for questions
+with options. There can be one pending batch per agent. Example:
+
+```json
+{"questions":[{"question":"Which checks should I run?","options":["Unit tests","UI tests"],"allowMultiple":true},{"question":"Any other instructions?"}]}
+```
+
+Clanker ends the turn and marks the agent as waiting in the sidebar. Select
+that agent to answer or dismiss the question above the prompt field. Until
+then, new prompts are blocked and incoming agent messages stay in the queue.
+The answer or dismissal starts the next turn before queued messages resume.
+If the CLI does not end the interrupted turn, Clanker stops it and keeps the
+question and queue. Pending questions are live state, not saved across app
+restarts.
+
+Use Tab and Shift+Tab to change questions, Enter to go next or submit on the
+last question, and Esc to dismiss. Use Up and Down to move between choices
+and the text field, and Space to select the highlighted choice. Ctrl+R starts
+or stops dictation for the free-text answer on the current question.
+
+Only agents created by the user in the window can ask the user directly.
+`list_agents` shows `parent_id` for agents created through MCP. They must send
+questions to that parent with `send_message` and end their turn. Parents can
+answer or escalate through their own parent. Delegation does not wait for a
+child in the same turn. Deleted parents are not replaced, and agents with no
+recorded creator cannot ask the user directly.
+
 ## Messages
 
 Send up to 4096 bytes of UTF-8 per message. Each recipient has a FIFO queue of
@@ -52,7 +84,8 @@ not as a user message. No tool waits for or polls for a reply.
 For Pi, Clanker can steer once per active turn without cancelling it. More
 messages wait for a later delivery opportunity. For Claude and AGY, Clanker
 waits until the session is idle. Messages sent by tools never cancel a turn.
-Stopping, deleting, or restarting the recipient drops its waiting messages.
+Stopping, deleting, or restarting the recipient normally drops its waiting
+messages. A recipient blocked on a question keeps its queue if the CLI exits.
 An accepted send is not a guarantee that the recipient will process it.
 
 ## Scope and trust
@@ -69,7 +102,8 @@ sessions and discards any unconfirmed launch. An incompatible module leaves
 the old one active. Clanker never replays a tool call when a connection fails.
 A call whose result was lost may already have taken effect.
 
-Claude uses inline `--mcp-config` and `--strict-mcp-config`. Pi runs with
+Claude uses inline `--mcp-config` and `--strict-mcp-config`. New Claude CLI
+launches deny the native `AskUserQuestion` tool. Pi runs with
 `--no-extensions` plus explicit `-e builtin:mcp` and `-e` for the repository's
 `modules/agent/agent-mcp.ts`. The extension uses `pi.registerMcpServer` for
 that Pi session. AGY receives the HTTP server in ACP `session/new`. Clanker

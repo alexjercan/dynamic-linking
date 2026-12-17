@@ -14,7 +14,7 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE = range(1, 8)
+LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION = range(1, 10)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -26,22 +26,37 @@ REPLY_FILE = "chat-test.reply"
 CONFIG_FIELDS = [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16)]
 
 
+class QuestionItem(Structure):
+    _fields_ = [(name, c_uint32) for name in ("count", "multiple", "freeform")]
+    _fields_ += [("text", c_char * 257), ("options", (c_char * 97) * 4)]
+
+
+class Question(Structure):
+    _fields_ = [("id", c_uint32), ("count", c_uint32), ("items", QuestionItem * 3)]
+
+
+class QuestionAnswer(Structure):
+    _fields_ = [("choices", c_uint32), ("text", c_char * 257)]
+
+
 class Request(Structure):
     _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
                 ("prompt", c_char * 4097), ("name", c_char * NAME_CAP),
-                ("history_id", c_uint32), ("history_at", c_uint64)]
+                ("history_id", c_uint32), ("history_at", c_uint64),
+                ("question_id", c_uint32), ("answers", QuestionAnswer * 3)]
 
 
 class Summary(Structure):
     _fields_ = [("id", c_uint32), ("running", c_uint32), ("busy", c_uint32),
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
-                ("name", c_char * NAME_CAP), *CONFIG_FIELDS]
+                ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
+                ("waiting", c_uint32), ("parent_id", c_uint32)]
 
 
 class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
-                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")]]
+                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question)]
 
 
     def agent(self, id):
