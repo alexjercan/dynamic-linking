@@ -69,6 +69,57 @@ static void test_composer_actions(void) {
     assert(queued.command == AGENT_PROMPT && strcmp(queued.prompt, draft) == 0);
 }
 
+static void test_question_keys(void) {
+    queued.command = 0;
+    view = (Agent_Reply){.id = 1, .count = 1, .agents = {{.id = 1}},
+        .question = {.id = 7, .count = 2, .items = {{.count = 2, .multiple = 1, .freeform = 1}, {.freeform = 1}}}};
+    sync_question_draft();
+    const Agent_Question_Item *options = &view.question.items[0];
+    assert(!question_edit.focused && question_cursor == 0);
+    key = KEY_SPACE;
+    question_choice_keys(options, &question_answers[0]);
+    assert(question_answers[0].choices == 1);
+    key = KEY_DOWN;
+    question_choice_keys(options, &question_answers[0]);
+    assert(question_cursor == 1);
+    key = KEY_SPACE;
+    question_choice_keys(options, &question_answers[0]);
+    assert(question_answers[0].choices == 3);
+    key = KEY_DOWN;
+    question_choice_keys(options, &question_answers[0]);
+    assert(question_edit.focused);
+    key = KEY_SPACE;
+    question_choice_keys(options, &question_answers[0]);
+    assert(question_answers[0].choices == 3);
+    key = KEY_UP;
+    question_choice_keys(options, &question_answers[0]);
+    assert(!question_edit.focused && question_cursor == 1);
+
+    key = KEY_TAB;
+    question_action(true, false, false, false, false);
+    assert(question_page == 1 && question_edit.focused && !queued.command);
+    shift = true;
+    question_action(true, false, false, false, false);
+    assert(question_page == 0 && !question_edit.focused);
+    shift = false;
+    key = KEY_ENTER;
+    question_action(true, false, false, false, false);
+    assert(question_page == 1 && !queued.command);
+    question_action(true, false, false, false, false);
+    assert(!queued.command);
+    strcpy(question_answers[1].text, "typed answer");
+    question_action(false, false, false, false, false);
+    assert(!queued.command);
+    question_action(true, false, false, false, false);
+    assert(queued.command == AGENT_ANSWER && queued.question_id == 7);
+    assert(queued.answers[0].choices == 3 && !strcmp(queued.answers[1].text, "typed answer"));
+    queued.command = 0;
+    key = KEY_ESCAPE;
+    question_action(true, false, false, false, false);
+    assert(queued.command == AGENT_DISMISS_QUESTION && queued.question_id == 7);
+    queued.command = 0;
+}
+
 static void test_delete_reply(void) {
     view = (Agent_Reply){.id = 1, .count = 2, .agents = {{.id = 1}, {.id = 19}}};
     strcpy(draft, "Keep the selected agent's draft");
@@ -277,6 +328,7 @@ int main(int argc, char **argv) {
     assert(strlen(draft) == sizeof draft - 1);
     test_transcript_scroll();
     test_composer_actions();
+    test_question_keys();
     test_delete_reply();
-    puts("PASS: chat editor, message layout and copy, scrolling, status, dictation, composer actions, and deletion replies");
+    puts("PASS: chat editor, question shortcuts, dictation, message layout and copy, scrolling, status, and actions");
 }

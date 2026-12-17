@@ -32,7 +32,9 @@ def load_voice(library):
     module = CDLL(str(library))
     try:
         for name, result in (("start", c_int), ("stop", None), ("frame", c_char_p), ("draft", c_char_p),
-                             ("buffered", c_size_t), ("active", c_bool), ("change_agent", None)):
+                             ("buffered", c_size_t), ("active", c_bool), ("change_agent", None),
+                             ("question_start", c_int), ("question_stop", None), ("answer", c_char_p),
+                             ("other_answer", c_char_p)):
             func = getattr(module, f"test_voice_{name}")
             func.restype = result
             func.argtypes = []
@@ -71,7 +73,7 @@ def test_voice(work):
     uploaded = [Event(), Event()]
     disconnected = [Event(), Event()]
     responses = iter(((200, b'{"text":" hello world "}'), (200, b'{"text":"again"}'),
-                      (503, b'{}'), (200, b'{"wrong":true}'), (None, 0), (None, 1)))
+                      (200, b'{"text":"question dictation"}'), (503, b'{}'), (200, b'{"wrong":true}'), (None, 0), (None, 1)))
 
     class Whisper(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -146,6 +148,18 @@ signal.pause()
                     assert voice.draft() == b"hello world again"
                     assert_reaped(pid)
                     pcm_path.write_bytes(PCM)
+                    pid = voice.question_start()
+                    assert pid > 0
+
+                    def dictated_answer():
+                        assert frame(voice) is None
+                        return voice.answer() == b"question dictation"
+
+                    until(dictated_answer, "dictation in the first question")
+                    voice.question_stop()
+                    until(finished, "question dictation stopped by shortcut")
+                    assert voice.draft() == b"Keep the composer draft" and voice.other_answer() == b""
+                    assert_reaped(pid)
                     for error in (b"HTTP 503", b"Invalid transcription response"):
                         pid = voice.start()
                         assert pid > 0
@@ -185,8 +199,8 @@ signal.pause()
             server.shutdown()
             thread.join()
 
-    assert len(requests) == 6
-    for (path, mime), pcm in zip(requests, (PCM, TAIL, PCM, PCM, PCM, PCM), strict=True):
+    assert len(requests) == 7
+    for (path, mime), pcm in zip(requests, (PCM, TAIL, PCM, PCM, PCM, PCM, PCM), strict=True):
         assert path == "/inference"
         parts = {p.get_param("name", header="Content-Disposition"): p for p in mime.iter_parts()}
         assert parts["response_format"].get_payload(decode=True) == b"json"
@@ -200,4 +214,4 @@ signal.pause()
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="clanker-voice-") as temp:
         test_voice(Path(temp))
-    print("PASS: WAV uploads, response errors, and active-request cancellation on selection and unload")
+    print("PASS: WAV uploads, question dictation, response errors, and cancellation on selection and unload")
