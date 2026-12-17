@@ -1792,10 +1792,16 @@ static int prompt_metadata(int bottom, const Agent_Summary *agent, bool draw) {
     return bottom - size - (wrap ? CONTEXT_SIZE + 4 : 0);
 }
 
-static const char *chat_status(void) {
+static const char *dictation_status(void) {
     if (voice.recording) return "Recording voice... Ctrl+R to stop";
     if (voice_active(&voice)) return "Finishing dictation...";
-    const char *status = status_message();
+    return NULL;
+}
+
+static const char *chat_status(void) {
+    const char *status = dictation_status();
+    if (view.question.id) return status ? status : notice; // Do not repeat the activity label.
+    if (!status) status = status_message();
     if (status || !selected_agent()->busy) return status;
     int dots = (int)(GetTime() / ACTIVITY_DOT_SECONDS) % 3 + 1;
     return TextFormat("Thinking%.*s", dots, "...");
@@ -1819,6 +1825,7 @@ static void question_choice_keys(const Agent_Question_Item *item, Agent_Question
     if (!item->count) return;
     if (key_step(KEY_UP)) {
         if (question_edit.focused) {
+            if (shift_down() || question_edit.caret != 0) return;
             question_edit.focused = false;
             question_cursor = item->count - 1;
         } else if (question_cursor) --question_cursor;
@@ -1846,10 +1853,10 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool has_next = question_page + 1 < view.question.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
-    bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+    bool enter = !shift_down() && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER));
     bool tab = IsKeyPressed(KEY_TAB);
     dismiss = ready && (dismiss || IsKeyPressed(KEY_ESCAPE));
-    send = can_send && (send || (enter && !has_next));
+    send = !has_next && can_send && (send || enter);
     if (dismiss || send) {
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
             if (dismiss && voice_active(&voice)) voice_cancel(&voice);
@@ -1873,9 +1880,14 @@ static int draw_question(int bottom, bool enabled) {
     Text_Layout text = {0};
     layout_field(&text, item->text, 0, width, true);
     int rows = clamp(text.count, 1, QUESTION_TEXT_ROWS);
-    int height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count) + rows * line_height +
-                 (item->freeform ? FIELD_HEIGHT : 0);
-    int top = bottom - height - COMPOSER_GAP, y = top + QUESTION_PAD;
+    int nav_y = bottom - QUESTION_PAD - QUESTION_ROW_HEIGHT;
+    Text_Layout input = {.rect.x = left};
+    if (item->freeform) {
+        update_field(&question_edit, answer->text, sizeof answer->text, &input, nav_y, width, enabled, true);
+    }
+    int height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count) +
+                 rows * line_height + (int)input.rect.height;
+    int top = bottom - height, y = top + QUESTION_PAD;
     Rectangle panel = {chat_margin, top, chat_width, height};
     DrawRectangleRec(panel, clanker_gruber.panel);
     DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
@@ -1910,68 +1922,35 @@ static int draw_question(int bottom, bool enabled) {
         y += QUESTION_ROW_HEIGHT;
     }
     if (item->freeform) {
-        Text_Layout input = {.rect.x = left};
-        update_field(&question_edit, answer->text, sizeof answer->text, &input, y, width, enabled, false);
         DrawRectangleLinesEx(input.rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
         text_field(&question_edit, &input, answer->text, "Type an answer... (Ctrl+R to dictate)", enabled);
-        y += FIELD_HEIGHT;
     }
-    int button = clamp(width / 4 - 2, 1, QUESTION_BUTTON_WIDTH), right = left + width;
+    y = nav_y;
+    int button = clamp(width / 3 - 2, 1, QUESTION_BUTTON_WIDTH), right = left + width;
     bool ready = enabled && !selected_agent()->busy;
     bool dismiss = action_button((Rectangle){left, y, button, QUESTION_ROW_HEIGHT}, "Dismiss", ready, BUTTON_NORMAL);
-    bool back = q->count > 1 && action_button((Rectangle){left + button + 2, y, button, QUESTION_ROW_HEIGHT},
-                                             "Back", enabled && question_page > 0, BUTTON_NORMAL);
-    bool next = question_page + 1 < q->count &&
-                action_button((Rectangle){right - 2 * button - 2, y, button, QUESTION_ROW_HEIGHT},
-                              "Next", enabled, BUTTON_NORMAL);
-    bool send = action_button((Rectangle){right - button, y, button, QUESTION_ROW_HEIGHT},
-                              "Submit", ready && !voice_active(&voice) && question_complete(), BUTTON_NORMAL);
+    bool back = question_page > 0 && action_button((Rectangle){left + button + 2, y, button, QUESTION_ROW_HEIGHT},
+                                                  "Back", enabled, BUTTON_NORMAL);
+    Rectangle advance = {right - button, y, button, QUESTION_ROW_HEIGHT};
+    bool has_next = question_page + 1 < q->count;
+    bool next = has_next && action_button(advance, "Next", enabled, BUTTON_NORMAL);
+    bool send = !has_next && action_button(advance, "Submit", ready && !voice_active(&voice) && question_complete(),
+                                           BUTTON_NORMAL);
     question_action(enabled, dismiss, back, next, send);
     return top - COMPOSER_GAP;
 }
 
-static void draw_chat(int workspace_bottom) {
-    Rectangle toggle = sidebar_toggle();
-    bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
-    bool draft_was_focused = draft_edit.focused;
-    if (toggled) {
-        sidebar_open = !sidebar_open;
-        layout_chat();
-    }
-    Agent_Tooltip tip = draw_sidebar(workspace_bottom, !chat_modal_open());
-    bool modal = chat_modal_open();
-    int context_bottom = workspace_bottom - chat_margin;
-    int prompt_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
-    bool draft_enabled = view.id && !view.question.id && !action_pending();
-    const Agent_Summary *agent = selected_agent();
-    Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
-    int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
-    Editor preview = draft_edit;
-    Editor *editor = modal ? &preview : &draft_edit;
-    update_field(editor, draft, sizeof draft, &layout, prompt_bottom, field_width, draft_enabled && !modal, true);
-    if (toggled) draft_edit.focused = draft_was_focused;
-    int meta_bottom = (int)layout.rect.y - COMPOSER_GAP;
-    int meta_top = prompt_metadata(meta_bottom, agent, false);
-    const char *status = chat_status();
-    int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
-    bool copy_notice = GetTime() < copy_notice_until;
-    int transcript_top = chat_margin + (copy_notice ? line_height + ui(BUBBLE_GAP) : 0);
-    int transcript_bottom = draw_question(status_y, !modal && !action_pending());
-    draw_transcript(transcript_top, transcript_bottom);
-    if (copy_notice) draw_status(chat_margin, "Message copied");
-    if (status) draw_status(status_y, status);
-    prompt_metadata(meta_bottom, agent, true);
-    if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
-
-    Rectangle box = {chat_margin, layout.rect.y, chat_width, layout.rect.height};
+static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent_Summary *agent,
+                          bool draft_enabled, bool modal) {
+    Rectangle box = {chat_margin, layout->rect.y, chat_width, layout->rect.height};
     bool focused = draft_enabled && editor->focused;
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, focused ? clanker_gruber.accent : clanker_gruber.border);
     int cy = (int)box.y + FIELD_HEIGHT / 2, chevron_x = chat_margin + 13;
     DrawLineEx((Vector2){chevron_x, cy - 5}, (Vector2){chevron_x + 4, cy}, 2, clanker_gruber.accent);
     DrawLineEx((Vector2){chevron_x + 4, cy}, (Vector2){chevron_x, cy + 5}, 2, clanker_gruber.accent);
-    if (modal) preview.focused = false;
-    text_field(editor, &layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
+    if (modal) editor->focused = false;
+    text_field(editor, layout, draft, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
     Aids_String_Slice prompt = aids_string_slice_from_cstr(draft);
     aids_string_slice_trim(&prompt);
     bool controls = !modal && manager && draft_enabled;
@@ -1993,6 +1972,45 @@ static void draw_chat(int workspace_bottom) {
         cancel_clicked = stop_button(stop, can_cancel);
     }
     composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
+}
+
+static void draw_chat(int workspace_bottom) {
+    Rectangle toggle = sidebar_toggle();
+    bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
+    bool draft_was_focused = draft_edit.focused;
+    if (toggled) {
+        sidebar_open = !sidebar_open;
+        layout_chat();
+    }
+    Agent_Tooltip tip = draw_sidebar(workspace_bottom, !chat_modal_open());
+    bool modal = chat_modal_open(), showing_question = view.question.id != 0;
+    int context_bottom = workspace_bottom - chat_margin;
+    int panel_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
+    bool draft_enabled = view.id && !action_pending();
+    const Agent_Summary *agent = selected_agent();
+    Text_Layout layout = {.rect.x = chat_margin + COMPOSER_ICON_WIDTH};
+    Editor preview = draft_edit;
+    Editor *editor = modal ? &preview : &draft_edit;
+    int meta_bottom;
+    if (showing_question) {
+        meta_bottom = draw_question(panel_bottom, !modal && !action_pending());
+    } else {
+        int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
+        update_field(editor, draft, sizeof draft, &layout, panel_bottom, field_width, draft_enabled && !modal, true);
+        if (toggled) draft_edit.focused = draft_was_focused;
+        meta_bottom = (int)layout.rect.y - COMPOSER_GAP;
+    }
+    int meta_top = prompt_metadata(meta_bottom, agent, false);
+    const char *status = chat_status();
+    int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
+    bool copy_notice = GetTime() < copy_notice_until;
+    int transcript_top = chat_margin + (copy_notice ? line_height + ui(BUBBLE_GAP) : 0);
+    draw_transcript(transcript_top, status_y);
+    if (copy_notice) draw_status(chat_margin, "Message copied");
+    if (status) draw_status(status_y, status);
+    prompt_metadata(meta_bottom, agent, true);
+    if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
+    if (!showing_question) draw_composer(editor, &layout, agent, draft_enabled, modal);
     draw_burger(toggle, !modal);
     if (tip.id && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }

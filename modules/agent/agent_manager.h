@@ -18,7 +18,7 @@
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the manager and chat UI. */
-#define AGENT_STATUS_QUESTION "Waiting for your answer"
+#define AGENT_STATUS_QUESTION "Waiting"
 #define AGENT_STATUS_STOPPED "Stopped"
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"

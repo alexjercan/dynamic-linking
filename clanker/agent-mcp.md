@@ -52,9 +52,12 @@ with options. There can be one pending batch per agent. Example:
 {"questions":[{"question":"Which checks should I run?","options":["Unit tests","UI tests"],"allowMultiple":true},{"question":"Any other instructions?"}]}
 ```
 
-Clanker ends the turn and marks the agent as waiting in the sidebar. Select
-that agent to answer or dismiss the question above the prompt field. Until
-then, new prompts are blocked and incoming agent messages stay in the queue.
+Clanker ends the turn and marks the agent as Waiting. Select that agent to
+answer or dismiss the question. The question replaces the prompt field. The
+agent details stay above it and the context meter stays below it. Submit
+appears only on the last question and stays disabled until all questions
+have answers. Until then,
+new prompts are blocked and incoming agent messages stay in the queue.
 The answer or dismissal starts the next turn before queued messages resume.
 If the CLI does not end the interrupted turn, Clanker stops it and keeps the
 question and queue. Pending questions are live state, not saved across app
@@ -63,7 +66,9 @@ restarts.
 Use Tab and Shift+Tab to change questions, Enter to go next or submit on the
 last question, and Esc to dismiss. Use Up and Down to move between choices
 and the text field, and Space to select the highlighted choice. Ctrl+R starts
-or stops dictation for the free-text answer on the current question.
+or stops dictation for the free-text answer on the current question. Recording
+and transcription status appear above the agent details. Free-text answers wrap
+and scroll like the normal prompt field. Use Shift+Enter to add a line.
 
 Only agents created by the user in the window can ask the user directly.
 `list_agents` shows `parent_id` for agents created through MCP. They must send
