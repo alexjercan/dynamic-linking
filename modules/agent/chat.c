@@ -86,10 +86,10 @@
 #define COMPOSER_BUTTON_SIZE 26
 #define COMPOSER_STOP_ICON_SIZE 10
 enum {
-    BUTTON_TEXT_SIZE = 15,
     CHAT_TEXT_SIZE = 17,
     SMALL_TEXT_SIZE = CHAT_TEXT_SIZE,
     LABEL_SIZE = 19,
+    BUTTON_TEXT_SIZE = LABEL_SIZE,
     SIDEBAR_TITLE_SIZE = 23,
     CLOSE_ICON_SIZE = 26,
 };
@@ -302,7 +302,7 @@ static const Color tool_hover = {0x2b, 0x2b, 0x2b, 255};
 static const Color error_color = {0xf4, 0x38, 0x41, 255};
 static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
-    BUTTON_TEXT_SIZE, CHAT_TEXT_SIZE, LABEL_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
+    CHAT_TEXT_SIZE, LABEL_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
 };
 static bool tried_font, font_ready;
 static float ui_scale;
