@@ -1350,6 +1350,17 @@ static void draw_tool_icon(Tool_Icon icon, int x, int y) {
     }
 }
 
+static void draw_tool_wrench(int x, int y) {
+    static const Vector2 outline[] = {
+        {5, -8}, {1, -8}, {-2, -5}, {-2, -2}, {-8, 4}, {-8, 6}, {-6, 8}, {-4, 8},
+        {2, 2}, {5, 2}, {8, -1}, {8, -5}, {4, -1}, {1, -4}, {5, -8},
+    };
+    for (size_t i = 1; i < COUNT_OF(outline); ++i) {
+        DrawLineEx((Vector2){x + outline[i - 1].x, y + outline[i - 1].y},
+                   (Vector2){x + outline[i].x, y + outline[i].y}, 1.4f, clanker_gruber.muted);
+    }
+}
+
 static const char *draw_tool_state(Agent_Tool_State state, int x, int y) {
     switch (state) {
     case AGENT_TOOL_COMPLETE:
@@ -1517,7 +1528,7 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
         fitted_label(TextFormat("%.*s", (int)title.len, title.str), target_x, cy, target_right - target_x,
                      SMALL_TEXT_SIZE, clanker_gruber.text);
     } else {
-        draw_tool_icon(TOOL_GENERIC, x + TOOL_ICON_SLOT * 3 / 2, cy);
+        draw_tool_wrench(x + TOOL_ICON_SLOT * 3 / 2, cy);
         const char *title = TextFormat("%zu tool %s", group->count, group->count == 1 ? "call" : "calls");
         if (hover && group->state == AGENT_TOOL_UNFINISHED && mouse.x >= state_x - TOOL_ICON_SLOT / 2) title = "Interrupted";
         fitted_label(title, target_x, cy, target_right - target_x, SMALL_TEXT_SIZE, clanker_gruber.text);
