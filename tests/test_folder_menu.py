@@ -57,6 +57,7 @@ def test_folder_menu(work, display, state_home):
             xdo("windowfocus", window)
             root = request(build, CREATE, name=b"Parent", namespace_id=1, **CONFIGS["pi"]).id
             assert root
+            until(lambda: request(build, GET).status == b"Ready", "parent ready for clipboard test")
             assert request(build, ADD_FOLDER, prompt=os.fsencode(extra)).ok
             before = entries()
 
@@ -68,6 +69,7 @@ def test_folder_menu(work, display, state_home):
             assert entries() == before
             click(929, 76)
             click(777, 135)
+            click(180, 548)  # Focus the prompt before pasting, independent of the desktop launch.
             key("ctrl+v")
             key("Return")
             until(lambda: os.fsencode(f"pi turn 1: {work}") in request(build, GET).transcript,

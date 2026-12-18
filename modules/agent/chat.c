@@ -86,14 +86,15 @@
 #define COMPOSER_BUTTON_SIZE 26
 #define COMPOSER_STOP_ICON_SIZE 10
 enum {
-    SMALL_TEXT_SIZE = 17,
+    BUTTON_TEXT_SIZE = 15,
+    CHAT_TEXT_SIZE = 17,
+    SMALL_TEXT_SIZE = CHAT_TEXT_SIZE,
     LABEL_SIZE = 19,
-    BASE_TEXT_SIZE = 22,
     SIDEBAR_TITLE_SIZE = 23,
     CLOSE_ICON_SIZE = 26,
 };
-#define METADATA_SIZE SMALL_TEXT_SIZE
-#define CONTEXT_SIZE SMALL_TEXT_SIZE
+#define METADATA_SIZE CHAT_TEXT_SIZE
+#define CONTEXT_SIZE CHAT_TEXT_SIZE
 #define FIELD_HEIGHT 43
 #define DIALOG_WIDTH 450
 #define DIALOG_PADDING 18
@@ -108,7 +109,7 @@ enum {
 #define SETTINGS_CARD_PADDING 14
 #define SETTINGS_QUOTA_HEIGHT 48
 #define QUEUED_LABEL_HEIGHT (SMALL_TEXT_SIZE + 6)
-#define BASE_LINE_HEIGHT 29
+#define BASE_LINE_HEIGHT (CHAT_TEXT_SIZE + 7)
 #define BASE_WINDOW_WIDTH 960.0f
 #define MIN_UI_SCALE 0.8f
 #define MAX_UI_SCALE 1.4f
@@ -301,11 +302,11 @@ static const Color tool_hover = {0x2b, 0x2b, 0x2b, 255};
 static const Color error_color = {0xf4, 0x38, 0x41, 255};
 static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
-    SMALL_TEXT_SIZE, LABEL_SIZE, BASE_TEXT_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
+    BUTTON_TEXT_SIZE, CHAT_TEXT_SIZE, LABEL_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
 };
 static bool tried_font, font_ready;
 static float ui_scale;
-static int chat_width, chat_margin, text_size, line_height, cell_width;
+static int chat_width, chat_margin, line_height, cell_width;
 static int sidebar_width;
 static float animation_step;
 static bool over_field, over_message, over_control;
@@ -339,13 +340,12 @@ static void layout_chat(void) {
     sidebar_width = width <= NARROW_WIDTH ? NARROW_SIDEBAR_WIDTH :
                     width <= COMPACT_WIDTH ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
     chat_width = width - 2 * chat_margin - (sidebar_open ? sidebar_width : 0);
-    text_size = BASE_TEXT_SIZE;
     line_height = BASE_LINE_HEIGHT;
-    cell_width = (int)MeasureTextEx(chat_fonts[text_size], "M", text_size, 0).x + 1;
+    cell_width = (int)MeasureTextEx(chat_fonts[CHAT_TEXT_SIZE], "M", CHAT_TEXT_SIZE, 0).x + 1;
 }
 
 static void draw_text(const char *text, int x, int y, Color color) {
-    DrawTextEx(chat_fonts[text_size], text, (Vector2){x, y}, text_size, 0, color);
+    DrawTextEx(chat_fonts[CHAT_TEXT_SIZE], text, (Vector2){x, y}, CHAT_TEXT_SIZE, 0, color);
 }
 
 #define COUNT_OF(array) (sizeof (array) / sizeof (array)[0])
@@ -1013,7 +1013,7 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
                        const char *placeholder, bool enabled) {
     Rectangle r = l->rect;
     int first_height = (int)r.height - (l->visible - 1) * line_height;
-    int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - text_size) / 2;
+    int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - CHAT_TEXT_SIZE) / 2;
     BeginScissorMode(x, (int)r.y, (int)r.width - 2 * FIELD_PADDING, (int)r.height);
     if (!*text) draw_text(placeholder, x, y, enabled ? clanker_gruber.muted : clanker_gruber.disabled);
     size_t start = selection_start(e), end = selection_end(e);
@@ -1029,7 +1029,7 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
             int bytes;
             int cp = GetCodepointNext(text + pos, &bytes);
             if (pos >= start && pos < end) DrawRectangle(px, y - 1, cell_width, line_height, selection);
-            DrawTextCodepoint(chat_fonts[text_size], cp, (Vector2){px, y}, text_size,
+            DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], cp, (Vector2){px, y}, CHAT_TEXT_SIZE,
                               enabled ? clanker_gruber.text : clanker_gruber.muted);
             pos += (size_t)bytes;
         }
@@ -1038,7 +1038,7 @@ static void text_field(const Editor *e, const Text_Layout *l, const char *text,
         }
         if (show_caret && row == cursor_row) {
             int col = column_at(text, line.start, e->caret) - e->left;
-            DrawRectangle(x + col * cell_width, y - 1, ui(2), text_size + 2, clanker_gruber.accent);
+            DrawRectangle(x + col * cell_width, y - 1, ui(2), CHAT_TEXT_SIZE + 2, clanker_gruber.accent);
         }
     }
     EndScissorMode();
@@ -1229,7 +1229,7 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
     int left = chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT;
     int padding = TOOL_DETAILS_PAD;
     int width = chat_margin + chat_width - TOOL_ROW_PAD - left;
-    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
+    int cell = cell_width;
     int gutter = diff ? (2 * TOOL_DIFF_NUMBER_CELLS + TOOL_DIFF_SIGN_CELLS) * cell : 0;
     if (width - 2 * padding - gutter < 8 * cell) gutter = 0;
     int columns = clamp((width - 2 * padding - gutter) / cell, 1, INT_MAX);
@@ -1347,13 +1347,13 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
             DrawRectangle(px, py, cell_width, line_height, clanker_gruber.bg);
         }
         Vector2 pos = {px, py};
-        DrawTextCodepoint(chat_fonts[text_size], g.codepoint, pos, text_size, color);
+        DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         if (g.style & MARKDOWN_STRONG) {
             pos.x += 1;
-            DrawTextCodepoint(chat_fonts[text_size], g.codepoint, pos, text_size, color);
+            DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         }
-        if (g.style & MARKDOWN_LINK) DrawRectangle(px, py + text_size, cell_width, 1, color);
-        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, py + text_size / 2, cell_width, 1, color);
+        if (g.style & MARKDOWN_LINK) DrawRectangle(px, py + CHAT_TEXT_SIZE, cell_width, 1, color);
+        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, py + CHAT_TEXT_SIZE / 2, cell_width, 1, color);
     }
     draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
 }
@@ -1464,7 +1464,7 @@ static void set_file_tip(const char *text, Rectangle r) {
 static void draw_file_tip(int left, int width, int top, int bottom) {
     if (!file_tip.text[0]) return;
     int pad = ui(FILE_CHIP_PAD), size = SMALL_TEXT_SIZE, line = size + 4;
-    int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+    int cell = cell_width;
     int cols = clamp((width - 2 * pad) / cell, 1, INT_MAX);
     size_t len = strlen(file_tip.text);
     int rows = 0, longest = 1;
@@ -1559,8 +1559,7 @@ static int plain_file_layout(Chat_File *file, int columns) {
 }
 
 static int file_text_layout(Chat_File *file, int width) {
-    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
-    int columns = clamp((width - 3 * ui(FILE_CHIP_PAD)) / cell, 1, INT_MAX);
+    int columns = clamp((width - 3 * ui(FILE_CHIP_PAD)) / cell_width, 1, INT_MAX);
     if (file->columns != columns) {
         file->glyphs.count = 0;
         file->glyphs.item_size = sizeof(Markdown_Glyph);
@@ -1572,8 +1571,8 @@ static int file_text_layout(Chat_File *file, int width) {
 }
 
 static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, int *scroll) {
-    int size = SMALL_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
-    int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+    int size = CHAT_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
+    int cell = cell_width;
     int visible = clamp(((int)box.height - 2 * pad) / line, 1, INT_MAX);
     int count = file_text_layout(file, (int)box.width);
     if (count < 0) {
@@ -1991,12 +1990,12 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
         draw_tool_icon(icon, x + TOOL_ICON_SLOT * 3 / 2, cy);
         Aids_String_Slice title = call.preview.len ? call.preview : call.tool_name;
         fitted_label(TextFormat("%.*s", (int)title.len, title.str), target_x, cy, target_right - target_x,
-                     SMALL_TEXT_SIZE, clanker_gruber.text);
+                     CHAT_TEXT_SIZE, clanker_gruber.text);
     } else {
         draw_tool_wrench(x + TOOL_ICON_SLOT * 3 / 2, cy);
         const char *title = TextFormat("%zu tool %s", group->count, group->count == 1 ? "call" : "calls");
         if (hover && group->state == AGENT_TOOL_UNFINISHED && mouse.x >= state_x - TOOL_ICON_SLOT / 2) title = "Interrupted";
-        fitted_label(title, target_x, cy, target_right - target_x, SMALL_TEXT_SIZE, clanker_gruber.text);
+        fitted_label(title, target_x, cy, target_right - target_x, CHAT_TEXT_SIZE, clanker_gruber.text);
     }
 }
 
@@ -2333,8 +2332,8 @@ static bool action_button(Rectangle box, const char *text, bool enabled, Button_
     Color fill = emphasized ? accent : hover ? clanker_gruber.hover : clanker_gruber.surface;
     if (emphasized && hover) fill = ColorLerp(fill, clanker_gruber.text, 0.15f);
     DrawRectangleRec(box, fill);
-    label(text, (int)(box.x + (box.width - text_width(text, LABEL_SIZE)) / 2),
-          (int)(box.y + box.height / 2), LABEL_SIZE, !enabled ? clanker_gruber.disabled :
+    label(text, (int)(box.x + (box.width - text_width(text, BUTTON_TEXT_SIZE)) / 2),
+          (int)(box.y + box.height / 2), BUTTON_TEXT_SIZE, !enabled ? clanker_gruber.disabled :
           emphasized ? clanker_gruber.bg : clanker_gruber.text);
     return click(hover);
 }
@@ -2659,7 +2658,7 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
     int button_height = compact ? 30 : 38, button_y = actions_y + (footer - button_height) / 2;
     const char *submit_text = confirming ? "Delete Agent" : agent_editor.id ? "Save Changes" : "Create Agent";
-    int submit_width = text_width(submit_text, LABEL_SIZE) + 30;
+    int submit_width = text_width(submit_text, BUTTON_TEXT_SIZE) + 30;
     int button_width = 80, button_gap = 8;
     bool cancel = action_button((Rectangle){left, button_y, button_width, button_height},
                                 "Cancel", actions, BUTTON_NORMAL);
@@ -3055,8 +3054,7 @@ static void draw_folder_menu(int bottom, bool accept) {
 }
 
 static int folder_dialog_paragraph(const char *text, int x, int y, int width, bool draw) {
-    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
-    int columns = clamp(width / cell, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
+    int columns = clamp(width / cell_width, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
     size_t len = strlen(text);
     int height = 0;
     for (size_t at = 0; at < len; height += line) {
@@ -3103,9 +3101,9 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     folder_dialog_paragraph(introduction, x + pad, y + heading, inner, true);
     folder_dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true);
     const char *stop_text = "Stop & Close Folder";
-    int stop_width = text_width(stop_text, LABEL_SIZE) + 2 * pad;
+    int stop_width = text_width(stop_text, BUTTON_TEXT_SIZE) + 2 * pad;
     int button_y = y + height - button - gap;
-    bool cancel = action_button((Rectangle){x + pad, button_y, text_width("Cancel", LABEL_SIZE) + 2 * pad, button},
+    bool cancel = action_button((Rectangle){x + pad, button_y, text_width("Cancel", BUTTON_TEXT_SIZE) + 2 * pad, button},
                                 "Cancel", accept, BUTTON_NORMAL);
     bool stop = action_button((Rectangle){x + width - pad - stop_width, button_y, stop_width, button},
                               stop_text, accept, BUTTON_DANGER);
@@ -3308,7 +3306,7 @@ static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
     if (!agent) {
         int size = SMALL_TEXT_SIZE, padding = 8, step = size + 4;
         int right = GetScreenWidth() - sidebar_width;
-        int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+        int cell = cell_width;
         int width = clamp(text_width(tip.text, size) + 2 * padding, 1, right);
         int columns = clamp((width - 2 * padding) / cell, 1, INT_MAX);
         size_t length = strlen(tip.text), pos = 0;
@@ -3586,7 +3584,7 @@ static int draw_question(int bottom, bool enabled) {
     for (int i = 0; i < rows; ++i) {
         const Text_Row *row = &text.rows[question_text_top + i];
         fitted_label(TextFormat("%.*s", (int)(row->end - row->start), item->text + row->start),
-                     left, y + line_height / 2, width, LABEL_SIZE, clanker_gruber.text);
+                     left, y + line_height / 2, width, CHAT_TEXT_SIZE, clanker_gruber.text);
         y += line_height;
     }
     free_field_layout(&text);
@@ -3603,7 +3601,7 @@ static int draw_question(int bottom, bool enabled) {
         if (chosen || hover || focused) DrawRectangleRec(row, chosen ? clanker_gruber.selected : clanker_gruber.hover);
         if (focused || hover) DrawRectangleLinesEx(row, 1, focused ? clanker_gruber.accent : clanker_gruber.border);
         fitted_label(TextFormat("[%s] %s", chosen ? "x" : " ", item->options[i]), left + QUESTION_PAD,
-                     y + QUESTION_ROW_HEIGHT / 2, width - 2 * QUESTION_PAD, LABEL_SIZE, clanker_gruber.text);
+                     y + QUESTION_ROW_HEIGHT / 2, width - 2 * QUESTION_PAD, CHAT_TEXT_SIZE, clanker_gruber.text);
         y += QUESTION_ROW_HEIGHT;
     }
     if (item->freeform) {
