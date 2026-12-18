@@ -603,6 +603,28 @@ static bool replace_selection(Editor *e, Text_Buffer field, Aids_String_Slice in
     return true;
 }
 
+static bool insert_file_paths(Editor *editor, Text_Buffer field, const FilePathList *files) {
+    if (!files || !files->count) return false;
+    Aids_String_Builder paths = {.items.item_size = 1};
+    const char *text = buffer_text(field);
+    size_t start = selection_start(editor), end = selection_end(editor);
+    char separator = files->count == 1 ? ' ' : '\n';
+    bool ok = true;
+    if (start && !strchr(" \t\r\n", text[start - 1]))
+        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+    for (unsigned int i = 0; ok && i < files->count; ++i) {
+        if (i) ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+        if (ok) ok = aids_string_builder_append_slice(&paths, aids_string_slice_from_cstr(files->paths[i])) == AIDS_OK;
+    }
+    if (ok && text[end] && !strchr(" \t\r\n", text[end]))
+        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+    bool inserted = false;
+    if (ok) inserted = replace_selection(editor, field, aids_string_slice_from_parts(paths.items.items, paths.items.count));
+    else notice = text_memory_notice;
+    aids_string_builder_free(&paths);
+    return inserted;
+}
+
 static void focus_question_page(uint32_t page) {
     question_page = page;
     question_cursor = 0;
@@ -882,7 +904,7 @@ static bool edit_keys(Editor *e, Text_Buffer field, const Text_Layout *l, bool m
 }
 
 static void update_field(Editor *e, Text_Buffer field, Text_Layout *l,
-                         int y, int width, bool enabled, bool multiline) {
+                         int y, int width, bool enabled, bool multiline, const FilePathList *dropped) {
     const char *text = buffer_text(field);
     if (!layout_field(l, text, y, width, multiline, field.grow)) {
         e->top = e->left = 0;
@@ -920,15 +942,19 @@ static void update_field(Editor *e, Text_Buffer field, Text_Layout *l,
         if (pressed && !shift_down()) e->anchor = e->caret;
         reveal |= pressed || before != e->caret;
     }
-    if (enabled && e->focused) {
-        if (edit_keys(e, field, l, multiline)) {
-            text = buffer_text(field);
-            if (!layout_field(l, text, y, width, multiline, field.grow)) {
-                e->top = e->left = 0;
-                return;
-            }
-            reveal = true;
+    bool changed = enabled && e->focused && edit_keys(e, field, l, multiline);
+    if (hover && insert_file_paths(e, field, dropped)) {
+        changed = true;
+        e->focused = true;
+        e->dragging = false;
+    }
+    if (changed) {
+        text = buffer_text(field);
+        if (!layout_field(l, text, y, width, multiline, field.grow)) {
+            e->top = e->left = 0;
+            return;
         }
+        reveal = true;
     }
     int row = caret_row(l, e), col = column_at(text, l->rows[row].start, e->caret);
     if (reveal || row != old_caret_row) {
@@ -2070,7 +2096,7 @@ static void editor_field(Editor *editor, char *text, size_t capacity, const char
                          bool accept_input, bool controls, bool editable) {
     Text_Layout layout = {.rect = {.x = box.x + 6, .height = box.height}};
     if (accept_input) update_field(editor, (Text_Buffer){text, capacity, NULL}, &layout,
-                                   (int)box.y, (int)box.width - 12, controls, false);
+                                   (int)box.y, (int)box.width - 12, controls, false, NULL);
     else layout_field(&layout, text, (int)box.y, (int)box.width - 12, false, NULL);
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, controls && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
@@ -2848,7 +2874,7 @@ static int draw_question(int bottom, bool enabled) {
     if (item->freeform) {
         input->rect.x = left;
         input->max_visible = clamp(1 + available_rows - rows, 1, PROMPT_MAX_ROWS);
-        update_field(&question_edit, (Text_Buffer){.grow = &answer->text}, input, nav_y, width, enabled, true);
+        update_field(&question_edit, (Text_Buffer){.grow = &answer->text}, input, nav_y, width, enabled, true, NULL);
     }
     int height = fixed_height + rows * line_height + (item->freeform ? (int)input->rect.height : 0);
     int top = bottom - height, y = top + QUESTION_PAD;
@@ -2940,7 +2966,7 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
 }
 
-static void draw_chat(int workspace_bottom) {
+static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     Rectangle toggle = sidebar_toggle();
     bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
     bool draft_was_focused = draft_edit.focused;
@@ -2964,7 +2990,7 @@ static void draw_chat(int workspace_bottom) {
     } else {
         int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
         update_field(editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
-                     draft_enabled && !modal, true);
+                     draft_enabled && !modal, true, dropped);
         if (toggled) draft_edit.focused = draft_was_focused;
         meta_bottom = (int)layout->rect.y - COMPOSER_GAP;
     }
@@ -2997,7 +3023,11 @@ static void update(float delta_seconds) {
     layout_chat();
     double now = GetTime();
     bool editor_was_open = agent_editor.open, settings_was_open = settings_open, picker_was_open = folder_picker.path != NULL;
-    draw_chat(bottom);
+    // Consume this frame's drop even if it missed the composer.
+    bool has_drop = IsFileDropped();
+    FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
+    draw_chat(bottom, has_drop ? &dropped : NULL);
+    if (has_drop) UnloadDroppedFiles(dropped);
     if (settings_open) {
         over_control = false;
         draw_settings(bottom, settings_was_open);

@@ -64,7 +64,9 @@ are unchanged.
   until it is delivered. Click the stop button or press Esc while Claude Code
   or AGY stops the current turn to discard the redirect.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
-  to scroll longer drafts.
+  to scroll longer drafts. Drop files onto the prompt to insert their paths at
+  the caret. Multiple paths go on separate lines. Dropping files does not
+  upload them or send the prompt.
 - To scroll the chat, use the mouse wheel, Page Up and Page Down, or the thin
   scrollbar on the right. Scroll up to hold your place while new replies arrive.
   Click the floating **Resume autoscroll** button or scroll back to the bottom

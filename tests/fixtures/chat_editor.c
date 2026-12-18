@@ -42,13 +42,43 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
     key = pressed;
     ctrl = control;
     shift = extend;
-    update_field(&editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline);
+    update_field(&editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline, NULL);
 }
 
 static void set_editor_text(Aids_String_Builder *builder, const char *value) {
     clear_editor_text(builder);
     Editor insert = {0};
     assert(replace_selection(&insert, (Text_Buffer){.grow = builder}, aids_string_slice_from_cstr(value)));
+}
+
+static void test_dropped_file_paths(void) {
+    Aids_String_Builder buf = {.items.item_size = 1};
+    Text_Buffer field = {.grow = &buf};
+    Text_Layout input = {0};
+    Editor edit = {.caret = 4, .anchor = 4};
+    char first[] = "/tmp/a file.txt", second[] = "/tmp/caf\xc3\xa9.md";
+    char *files[] = {first, second};
+    FilePathList dropped = {.count = 1, .paths = files};
+    set_editor_text(&buf, "Readthis");
+    key = 0;
+    mouse_pressed = false;
+    mouse = (Vector2){10, 0};
+    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(buffer_text(field), "Readthis") == 0);
+    mouse.y = input.rect.y + 2;
+    update_field(&edit, field, &input, bottom, 260, false, true, &dropped);
+    assert(strcmp(buffer_text(field), "Readthis") == 0);
+    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(buffer_text(field), "Read /tmp/a file.txt this") == 0 && edit.focused);
+    assert(edit.caret == strlen("Read /tmp/a file.txt "));
+    edit.anchor = 0;
+    edit.caret = strlen(buffer_text(field));
+    dropped.count = 2;
+    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(buffer_text(field), "/tmp/a file.txt\n/tmp/caf\xc3\xa9.md") == 0);
+    assert(input.count == 2 && edit.caret == strlen(buffer_text(field)) && !queued.command);
+    free_field_layout(&input);
+    aids_string_builder_free(&buf);
 }
 
 static void test_composer_actions(void) {
@@ -140,7 +170,7 @@ static void test_question_keys(void) {
     shift = true;
     Text_Layout input = {0};
     Text_Buffer question_buffer = {.grow = &question_answers[1].text};
-    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true);
+    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
     assert(input.count == 2 && !strcmp(buffer_text(question_buffer), "\n"));
     set_editor_text(&question_answers[1].text, "typed answer");
     question_action(true, false, false, false, false);
@@ -158,7 +188,7 @@ static void test_question_keys(void) {
     clipboard[sizeof clipboard - 1] = '\0';
     ctrl = true;
     key = KEY_V;
-    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true);
+    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
     assert(strlen(buffer_text(question_buffer)) == sizeof clipboard - 1);
     assert(input.count > 4096 && input.visible == PROMPT_MAX_ROWS && question_edit.top > 0);
     free_field_layout(&input);
@@ -663,6 +693,7 @@ int main(int argc, char **argv) {
     assert(strlen(builder_text(&draft)) == sizeof clipboard + 4);
     free_field_layout(&layout);
     test_transcript_scroll();
+    test_dropped_file_paths();
     test_composer_actions();
     test_question_keys();
     test_delete_reply();
