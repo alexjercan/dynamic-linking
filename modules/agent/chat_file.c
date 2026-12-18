@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <webp/decode.h>
 
@@ -22,6 +23,9 @@
 
 #define FILE_RECHECK_SECONDS 3.0
 #define FILE_TEXTURE_BUDGET (96u * 1024u * 1024u)
+#define DESKTOP_TMPDIR_ENV "TMPDIR"
+#define DESKTOP_SHORT_TMPDIR "/tmp"
+#define DESKTOP_SOCKET_SUFFIX "/org.chromium.Chromium.XXXXXX/SingletonSocket"
 
 static Chat_File cache[CHAT_FILE_CACHE_LIMIT];
 static uint64_t clock_used;
@@ -267,7 +271,13 @@ void chat_file_clear(void) {
 static bool open_external_path(const char *path) {
     GFile *file = g_file_new_for_path(path);
     char *uri = g_file_get_uri(file);
-    bool ok = g_app_info_launch_default_for_uri(uri, NULL, NULL);
+    GAppLaunchContext *launch = g_app_launch_context_new();
+    const char *tmp = g_getenv(DESKTOP_TMPDIR_ENV);
+    // Leave room for the default app's Unix socket without changing Clanker's environment.
+    if (tmp && strlen(tmp) > sizeof(((struct sockaddr_un *)0)->sun_path) - sizeof DESKTOP_SOCKET_SUFFIX)
+        g_app_launch_context_setenv(launch, DESKTOP_TMPDIR_ENV, DESKTOP_SHORT_TMPDIR);
+    bool ok = g_app_info_launch_default_for_uri(uri, launch, NULL);
+    g_object_unref(launch);
     g_free(uri);
     g_object_unref(file);
     return ok;

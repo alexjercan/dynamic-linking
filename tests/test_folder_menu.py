@@ -24,7 +24,12 @@ def test_folder_menu(work, display, state_home):
     (data / "applications").mkdir(parents=True)
     app_id = "test-clanker-file-manager.desktop"
     handler = work.parent / "desktop-handler.py"
-    handler.write_text(f"from pathlib import Path\nimport sys\nPath({str(marker)!r}).write_text(sys.argv[1])\n")
+    handler.write_text(
+        f"from pathlib import Path\nimport json, os, sys\n"
+        f"Path({str(marker)!r}).write_text(json.dumps([sys.argv[1], os.environ.get('TMPDIR')]))\n"
+    )
+    long_tmp = work.parent.joinpath(*["nested-dev-shell"] * 8)
+    long_tmp.mkdir(parents=True)
     (data / "applications" / app_id).write_text(
         f"[Desktop Entry]\nType=Application\nName=Clanker Test File Manager\n"
         f"Exec={sys.executable} {handler} %f\nMimeType=inode/directory;\nTerminal=false\n"
@@ -38,7 +43,7 @@ def test_folder_menu(work, display, state_home):
     def list_agents():
         return request(build, LIST)
 
-    with patch.dict(os.environ, XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data)):
+    with patch.dict(os.environ, XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data), TMPDIR=str(long_tmp)):
         with start(work, display, "folder-menu", state_home):
             env = os.environ | {"DISPLAY": f":{display}"}
             window = subprocess.check_output(
@@ -49,10 +54,11 @@ def test_folder_menu(work, display, state_home):
                 subprocess.run(["xdotool", *args], env=env, check=True, timeout=5)
 
             def click(x, y):
-                xdo("mousemove", "--window", window, str(x), str(y), "mousedown", "1", "sleep", "0.1", "mouseup", "1")
+                xdo("mousemove", "--window", window, str(x), str(y),
+                    "mousedown", "1", "sleep", "0.1", "mouseup", "1", "sleep", "0.1")
 
             def key(name):
-                xdo("keydown", name, "sleep", "0.1", "keyup", name)
+                xdo("keydown", name, "sleep", "0.1", "keyup", name, "sleep", "0.1")
 
             xdo("windowfocus", window)
             root = request(build, CREATE, name=b"Parent", namespace_id=1, **CONFIGS["pi"]).id
@@ -65,7 +71,7 @@ def test_folder_menu(work, display, state_home):
             click(929, 76)
             click(777, 105)
             until(marker.exists, "default file manager invoked")
-            assert marker.read_text() == str(work)
+            assert json.loads(marker.read_text()) == [str(work), "/tmp"]
             assert entries() == before
             click(929, 76)
             click(777, 135)
