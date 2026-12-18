@@ -296,6 +296,13 @@ for line in sys.stdin:
             send(type="tool_execution_start", toolCallId="pi-prepare", toolName="bash", args={"command": "Prepare artifact"})
             send(type="tool_execution_end", toolCallId="pi-prepare", toolName="bash", result={"content": []}, isError=False)
             assert clanker_call("attach_files", {"paths": ["notes.txt"]})["structuredContent"] == {"state": "presented"}
+        if request["message"] == "Create a project to-do":
+            args = {"title": "Recorded in chat"}
+            send(type="tool_execution_start", toolCallId="pi-todo", toolName="mcp__clanker__todo_create", args=args)
+            result_frame = clanker_call("todo_create", args)
+            assert not result_frame.get("isError", False)
+            send(type="tool_execution_end", toolCallId="pi-todo", toolName="mcp__clanker__todo_create",
+                 result=result_frame, isError=False)
         if request["message"] == "Exercise peer tools":
             for i, (tool, target, content, early) in enumerate((
                 ("mcp__clanker__send_message", 2, "**First handoff**\nA second line", True),

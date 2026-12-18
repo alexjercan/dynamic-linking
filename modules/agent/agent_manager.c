@@ -6,6 +6,7 @@
 #include "agent_protocol.h"
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
+#include "agent_todo.h"
 #include "agent_workspace.h"
 #include "chat_tool.h"
 #include "platform.h"
@@ -95,6 +96,7 @@ typedef struct {
 } Agent_Message;
 
 #define WORKSPACE_VERSION 1
+#define STATE_TODOS "todos"
 #define STATE_VERSION "version"
 #define STATE_SELECTED "selected"
 #define STATE_LAST_ID "lastId"
@@ -114,6 +116,7 @@ typedef struct {
 
 struct Agent_Manager {
     Aids_Array agents;
+    Todo_Tree todos;
     uint32_t selected, last_id, last_message, last_question;
     char cwd[PATH_MAX];
     const char *resources;
@@ -327,6 +330,34 @@ static bool send_tool_name(const char *name) {
 }
 
 static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state);
+static Agent *find_agent(const Aids_Array *agents, uint32_t id);
+
+static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
+    const char *name = chat_todo_tool(aids_string_slice_from_cstr(call->name));
+    if (!name) return false;
+    if (!input) return true;
+    char text[512];
+    int64_t id = json_object_get_int64(json_object_object_get(input, TODO_ID));
+    if (!strcmp(name, TODO_CREATE_TOOL)) {
+        const char *title = json_object_get_string(json_object_object_get(input, TODO_TITLE));
+        snprintf(text, sizeof text, "Create to-do%s%.*s", title ? ": " : "", TODO_TITLE_MAX, title ? title : "");
+    } else if (!strcmp(name, TODO_LIST_TOOL)) snprintf(text, sizeof text, "List project to-dos");
+    else if (!strcmp(name, TODO_UPDATE_TOOL)) {
+        Json *assignment;
+        Todo_Status state;
+        if (json_object_object_get_ex(input, TODO_ASSIGNED, &assignment)) {
+            int64_t assigned = json_object_get_int64(assignment);
+            Agent *target = assigned > 0 && assigned <= UINT32_MAX ? find_agent(&a->manager->agents, (uint32_t)assigned) : NULL;
+            if (target || !assignment) snprintf(text, sizeof text, "Assign to-do #%" PRId64 " to %s", id,
+                                                target ? target->info.name : "Unassigned");
+            else snprintf(text, sizeof text, "Assign to-do #%" PRId64 " to agent #%" PRId64, id, assigned);
+        } else if (todo_parse_status(json_object_get_string(json_object_object_get(input, TODO_STATUS)), &state))
+            snprintf(text, sizeof text, "Update to-do #%" PRId64 ": %s", id, todo_status_label(state));
+        else snprintf(text, sizeof text, "Update to-do #%" PRId64, id);
+    } else snprintf(text, sizeof text, "%s to-do #%" PRId64, !strcmp(name, TODO_DELETE_TOOL) ? "Delete" : "Read", id);
+    copy_preview(call->preview, text);
+    return true;
+}
 
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
                         const char *preview, Json *input, Json *output, Json *extra, int64_t duration_ms) {
@@ -368,7 +399,7 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
         call->state = state;
     }
     if (duration_ms >= 0) call->duration_ms = duration_ms;
-    if (preview) copy_preview(call->preview, preview);
+    if (!todo_preview(a, call, input) && preview) copy_preview(call->preview, preview);
     replace_detail(&call->input, input);
     replace_detail(&call->output, output);
     replace_detail(&call->extra, extra);
@@ -427,8 +458,6 @@ static void redact_history(const Agent *a, Aids_String_Builder *history, size_t 
         text = hit + length;
     }
 }
-
-static Agent *find_agent(const Aids_Array *agents, uint32_t id);
 
 static bool make_peer_row(Agent *owner, History_Row *row, History_Kind kind, Agent_Tool_State state,
                           const char *from, const char *to, const char *body) {
@@ -1360,11 +1389,62 @@ static const char *answer_question(Agent *a, const Agent_Request *r) {
     return error;
 }
 
+static bool save_project(Agent_Manager *, const Todo_Tree *, uint32_t deleted_root, uint32_t selected);
+
+static bool agent_in_subtree(const Agent_Manager *manager, const Agent *agent, uint32_t root) {
+    if (!root) return false;
+    for (; agent; agent = find_agent(&manager->agents, agent->info.parent_id))
+        if (agent->info.id == root) return true;
+    return false;
+}
+
+static const char *delete_agent_with_tasks(Agent_Manager *manager, Agent *agent) {
+    Todo_Tree next;
+    if (!todo_clone(&next, &manager->todos)) return "Could not prepare to-do unassignment.";
+    Todo *tasks = (Todo *)next.tasks.items;
+    uint32_t id = agent->info.id, selected = manager->selected;
+    for (size_t i = 0; i < next.tasks.count; ++i)
+        if (agent_in_subtree(manager, find_agent(&manager->agents, tasks[i].assigned_to), id)) tasks[i].assigned_to = 0;
+    if (agent_in_subtree(manager, find_agent(&manager->agents, selected), id)) {
+        selected = AGENT_SELECTED_ID;
+        Agent *const *items = (Agent *const *)manager->agents.items;
+        for (size_t i = 0; i < manager->agents.count; ++i) if (!agent_in_subtree(manager, items[i], id)) {
+            selected = items[i]->info.id;
+            break;
+        }
+    }
+    if (!save_project(manager, &next, id, selected)) {
+        todo_clear(&next);
+        return "Could not save agent deletion and to-do unassignment.";
+    }
+    todo_clear(&manager->todos);
+    manager->todos = next;
+    remove_agent_tree(manager, agent);
+    manager->selected = selected;
+    return NULL;
+}
+
+const Todo_Tree *agent_mcp_todos(const Agent_Manager *manager) { return &manager->todos; }
+
+const char *agent_mcp_todo_change(Agent_Manager *manager, const Todo_Change *change, uint32_t *id) {
+    if (change->set_assignment && change->assigned_to && !find_agent(&manager->agents, change->assigned_to))
+        return "Assigned agent not found in this project.";
+    Todo_Tree next;
+    if (!todo_clone(&next, &manager->todos)) return "Could not allocate project to-dos.";
+    const char *error = todo_apply(&next, change, id);
+    if (!error && !save_project(manager, &next, 0, manager->selected)) error = "Could not save project to-dos.";
+    if (error) todo_clear(&next);
+    else {
+        todo_clear(&manager->todos);
+        manager->todos = next;
+    }
+    return error;
+}
+
 const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
     Agent *a = find_agent(&manager->agents, id);
     if (!a) return UNKNOWN_AGENT;
-    remove_agent_tree(manager, a);
-    return NULL;
+    return delete_agent_with_tasks(manager, a);
 }
 
 static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply *reply) {
@@ -1407,7 +1487,7 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     } else if (r->command == AGENT_DELETE) {
         if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
         else if (a->info.busy) error = "Wait for the agent to stop before deleting it.";
-        else remove_agent_tree(manager, a);
+        else error = delete_agent_with_tasks(manager, a);
         id = *selected;
         a = find_agent(agents, id);
     } else if (r->command == AGENT_ANSWER || r->command == AGENT_DISMISS_QUESTION) {
@@ -1582,7 +1662,7 @@ static bool import_transcript(Aids_String_Builder *dst, const char *text, size_t
 }
 
 static bool load_state(Agent_Manager *manager, Json *state) {
-    if (!state) return true;
+    if (!state) return todo_load(&manager->todos, NULL);
     uint64_t version, selected, last_id, last_message;
     Json *agents = json_object_object_get(state, STATE_AGENTS);
     if (!read_uint(state, STATE_VERSION, WORKSPACE_VERSION, &version) || version != WORKSPACE_VERSION ||
@@ -1639,6 +1719,12 @@ static bool load_state(Agent_Manager *manager, Json *state) {
     manager->last_id = (uint32_t)last_id;
     manager->selected = (uint32_t)selected;
     manager->last_message = (uint32_t)last_message;
+    Json *todos = NULL;
+    bool has_todos = json_object_object_get_ex(state, STATE_TODOS, &todos);
+    if ((has_todos && !todos) || !todo_load(&manager->todos, todos)) return false;
+    Todo *tasks = (Todo *)manager->todos.tasks.items;
+    for (size_t i = 0; i < manager->todos.tasks.count; ++i)
+        if (tasks[i].assigned_to && !find_agent(&manager->agents, tasks[i].assigned_to)) return false;
     return true;
 }
 
@@ -1669,17 +1755,18 @@ static bool save_agent(Json *agents, const Agent *a) {
     return false;
 }
 
-static bool save_state(Agent_Manager *manager) {
+static bool save_project(Agent_Manager *manager, const Todo_Tree *todos, uint32_t deleted_root, uint32_t selected) {
     Json *state = json_object_new_object();
     if (!state || !put(state, STATE_AGENTS, json_object_new_array()) ||
         !put(state, STATE_VERSION, json_object_new_int(WORKSPACE_VERSION)) ||
-        !put(state, STATE_SELECTED, json_object_new_uint64(manager->selected)) ||
+        !put(state, STATE_SELECTED, json_object_new_uint64(selected)) ||
+        !put(state, STATE_TODOS, todo_save(todos)) ||
         !put(state, STATE_LAST_ID, json_object_new_uint64(manager->last_id)) ||
         !put(state, STATE_LAST_MESSAGE, json_object_new_uint64(manager->last_message))) goto failed;
     Json *agents = json_object_object_get(state, STATE_AGENTS);
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
-        if (!save_agent(agents, items[i])) goto failed;
+        if (!agent_in_subtree(manager, items[i], deleted_root) && !save_agent(agents, items[i])) goto failed;
     }
     bool saved = agent_workspace_write(manager->workspace, state);
     if (!saved) aids_log(AIDS_ERROR, "Agents: Could not write workspace state: %s", strerror(errno));
@@ -1692,10 +1779,15 @@ failed:
     return false;
 }
 
+static bool save_state(Agent_Manager *manager) {
+    return save_project(manager, &manager->todos, 0, manager->selected);
+}
+
 static void free_manager(Agent_Manager *manager) {
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) free_agent(items[i]);
     aids_array_free(&manager->agents);
+    todo_clear(&manager->todos);
     agent_workspace_close(manager->workspace);
     free(manager);
 }
@@ -1862,6 +1954,17 @@ struct Agent_Namespaces {
 
 static Namespace *namespace_at(const Agent_Namespaces *spaces, uint32_t id) {
     return spaces && id && id <= spaces->folders.count ? (Namespace *)spaces->folders.items + id - 1 : NULL;
+}
+
+const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *spaces, uint32_t ns) {
+    Namespace *folder = namespace_at(spaces, ns);
+    return folder && folder->manager ? &folder->manager->todos : NULL;
+}
+
+const char *agent_namespaces_todo_change(Agent_Namespaces *spaces, uint32_t ns, const Todo_Change *change) {
+    Namespace *folder = namespace_at(spaces, ns);
+    uint32_t id;
+    return folder && folder->manager ? agent_mcp_todo_change(folder->manager, change, &id) : "Project is not open.";
 }
 
 static Agent *namespace_agent(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {

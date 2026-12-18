@@ -5,6 +5,7 @@
 #include "agent_background.h"
 #include "agent_manager.h"
 #include "agent_protocol.h"
+#include "agent_todo.h"
 #include "chat.h"
 #include "chat_file.h"
 #include "chat_markdown.h"
@@ -283,9 +284,27 @@ static Aids_Array job_panels = {.item_size = sizeof(Job_Panel)};
 static struct { uint32_t ns, agent, job; } job_confirm;
 static struct { uint32_t ns, agent, job; bool stop; } job_action;
 
+typedef enum { TODO_DIALOG_NONE, TODO_DIALOG_EDIT, TODO_DIALOG_ASSIGN, TODO_DIALOG_STATUS, TODO_DIALOG_DELETE } Todo_Dialog;
+static struct {
+    uint32_t ns, id;
+    Rectangle anchor;
+} todo_menu;
+static struct {
+    Todo_Dialog mode;
+    uint32_t ns, id, parent, assigned;
+    Todo_Status status;
+    Todo original;
+    bool assign_open, status_open;
+    int scroll;
+    Editor title_edit, description_edit;
+    char title[TODO_TITLE_MAX + 1], description[TODO_DESCRIPTION_MAX + 1];
+    char error[AGENT_STATUS_CAP];
+} todo_editor;
+static struct { uint32_t ns; Todo_Change change; bool from_dialog; } todo_action;
+
 static bool chat_modal_open(void) {
     return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0] ||
-           folder_context.menu || folder_context.confirm || job_confirm.job;
+           folder_context.menu || folder_context.confirm || job_confirm.job || todo_menu.ns || todo_editor.mode;
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -1909,6 +1928,12 @@ static void draw_tool_icon(Tool_Icon icon, int x, int y) {
         DrawCircle(x, y - 6, 2, c);
         DrawCircleLines(x, y, 3, c);
         break;
+    case TOOL_TODO:
+        for (int dy = -5; dy <= 5; dy += 5) {
+            DrawRectangle(x - 7, y + dy, 2, 2, c);
+            DrawLine(x - 2, y + dy + 1, x + 7, y + dy + 1, c);
+        }
+        break;
     case TOOL_GENERIC:
         DrawRectangleLines(x - 5, y - 5, 11, 11, c);
         break;
@@ -3104,7 +3129,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     DrawRectangle(x, y, width, height, clanker_gruber.bg);
     DrawRectangle(x, y, width, header, clanker_gruber.panel);
     DrawRectangleLinesEx((Rectangle){x, y, width, height}, 1, clanker_gruber.border);
-    label("Add Folder", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    label("Add Project", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     bool parent = strcmp(folder_picker.path, "/") != 0;
     bool up = action_button((Rectangle){left, y + header + 7, 48, 34}, "Up", enabled && parent, BUTTON_NORMAL);
     if (parent && (up || (enabled && IsKeyPressed(KEY_BACKSPACE)))) {
@@ -3140,7 +3165,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     int buttons_y = y + height - 46;
     if (notice) fitted_label(notice, left, buttons_y - 15, inner, SMALL_TEXT_SIZE, clanker_gruber.accent);
     bool cancel = action_button((Rectangle){left, buttons_y, 84, 34}, "Cancel", enabled, BUTTON_NORMAL);
-    bool add = action_button((Rectangle){right - 132, buttons_y, 132, 34}, "Add Folder", enabled, BUTTON_PRIMARY);
+    bool add = action_button((Rectangle){right - 132, buttons_y, 132, 34}, "Add Project", enabled, BUTTON_PRIMARY);
     if (cancel || (enabled && IsKeyPressed(KEY_ESCAPE))) { close_folder_picker(); notice = NULL; }
     else if ((add || (enabled && IsKeyPressed(KEY_ENTER))) && queue_action(AGENT_ADD_FOLDER, 0)) {
         queued.prompt = folder_picker.path;
@@ -3227,7 +3252,7 @@ static void draw_folder_menu_icon(Folder_Menu_Item item, int x, int cy, Color in
 }
 
 static void draw_folder_menu(int bottom, bool accept) {
-    static const char *const labels[] = {"Open in File Manager", "Copy Folder Path", "Close Folder"};
+    static const char *const labels[] = {"Open in File Manager", "Copy Folder Path", "Close Project"};
     uint32_t ns = folder_context.menu;
     Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
     if (!folder.path || folder.closed) { folder_context.menu = 0; return; }
@@ -3293,10 +3318,10 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, clanker_gruber.border);
-    fitted_label("Close folder", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
+    fitted_label("Close Project", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
     folder_dialog_paragraph(introduction, x + pad, y + heading, inner, true);
     folder_dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true);
-    const char *stop_text = "Stop & Close Folder";
+    const char *stop_text = "Stop & Close Project";
     int stop_width = text_width(stop_text, BUTTON_TEXT_SIZE) + 2 * pad;
     int button_y = y + height - button - gap;
     bool cancel = action_button((Rectangle){x + pad, button_y, text_width("Cancel", BUTTON_TEXT_SIZE) + 2 * pad, button},
@@ -3437,6 +3462,138 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
     return hover && !dot_hover && !arrow_hover ? (Agent_Tooltip){.agent = agent, .y = y} : (Agent_Tooltip){0};
 }
 
+static bool queue_todo(uint32_t ns, Todo_Change change, bool dialog) {
+    if (todo_action.ns) return false;
+    todo_action.ns = ns;
+    todo_action.change = change;
+    todo_action.from_dialog = dialog;
+    return true;
+}
+
+static void open_todo_editor(uint32_t ns, uint32_t id, uint32_t parent, Todo_Dialog mode) {
+    const Todo *task = todo_find(agent_namespaces_todos(manager, ns), id);
+    if (id && !task) return;
+    memset(&todo_editor, 0, sizeof todo_editor);
+    todo_editor.ns = ns;
+    todo_editor.id = id;
+    todo_editor.parent = parent;
+    todo_editor.mode = mode;
+    if (task) {
+        todo_editor.original = *task;
+        strcpy(todo_editor.title, task->title);
+        strcpy(todo_editor.description, task->description);
+        todo_editor.assigned = task->assigned_to;
+        todo_editor.status = task->status;
+    }
+    size_t end = strlen(todo_editor.title);
+    todo_editor.title_edit = (Editor){.focused = mode == TODO_DIALOG_EDIT, .caret = end, .anchor = end, .blink_start = GetTime()};
+}
+
+static int todo_sidebar_count(const Todo_Tree *tree) {
+    if (!tree) return 0;
+    int count = 1;
+    if (!tree->collapsed) for (const Todo *t = todo_next(tree, NULL, false); t; t = todo_next(tree, t, t->collapsed)) ++count;
+    return count;
+}
+
+static const Agent_Summary *project_agent(uint32_t ns, uint32_t id) {
+    Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
+    for (size_t i = 0; id && i < folder.count; ++i) {
+        const Agent_Summary *agent = agent_namespaces_agent(manager, ns, i);
+        if (agent && agent->id == id) return agent;
+    }
+    return NULL;
+}
+
+static void draw_todo_status(Todo_Status status, int x, int cy) {
+    Color color = status == TODO_COMPLETED ? green_color : status == TODO_BLOCKED ? error_color : clanker_gruber.muted;
+    if (status == TODO_IN_PROGRESS) { draw_tool_state(AGENT_TOOL_RUNNING, x, cy); return; }
+    if (status == TODO_BLOCKED) {
+        DrawTriangleLines((Vector2){x, cy - 6}, (Vector2){x - 6, cy + 5}, (Vector2){x + 6, cy + 5}, color);
+        DrawLine(x, cy - 2, x, cy + 1, color);
+        DrawPixel(x, cy + 3, color);
+        return;
+    }
+    DrawRectangleLines(x - 5, cy - 5, 11, 11, color);
+    if (status == TODO_COMPLETED) {
+        DrawLine(x - 3, cy, x - 1, cy + 2, color);
+        DrawLine(x - 1, cy + 2, x + 3, cy - 3, color);
+    } else if (status == TODO_CANCELLED) DrawLine(x - 3, cy + 3, x + 3, cy - 3, color);
+}
+
+static void draw_todo_header(const Todo_Tree *tree, uint32_t ns, int left, int width, int y, bool enabled) {
+    int indent = SIDEBAR_FOLDER_INDENT, cy = y + SIDEBAR_ROW_HEIGHT / 2;
+    Rectangle row = {left + indent, y, width - indent, SIDEBAR_ROW_HEIGHT};
+    Rectangle plus = {left + width - 35, y, 35, SIDEBAR_ROW_HEIGHT};
+    bool hover = control_hover(row, enabled), add = control_hover(plus, enabled);
+    if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+    if (add) DrawRectangleRec(plus, clanker_gruber.surface);
+    draw_tool_chevron(left + indent + 10, cy, !tree->collapsed);
+    draw_tool_icon(TOOL_TODO, left + indent + 29, cy);
+    const char *count = TextFormat("%u/%u", tree->completed, tree->leaves);
+    int count_x = (int)plus.x - text_width(count, SMALL_TEXT_SIZE) - 6;
+    fitted_label("To-dos", left + indent + 42, cy, count_x - left - indent - 48, SMALL_TEXT_SIZE, clanker_gruber.text);
+    label(count, count_x, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    label("+", (int)plus.x + ((int)plus.width - text_width("+", LABEL_SIZE)) / 2, cy, LABEL_SIZE,
+          add ? clanker_gruber.accent : clanker_gruber.muted);
+    int bar_width = width - indent - 7;
+    DrawRectangle(left + indent + 3, y + SIDEBAR_ROW_HEIGHT - 2, bar_width, 2, tool_rule);
+    if (tree->leaves) DrawRectangle(left + indent + 3, y + SIDEBAR_ROW_HEIGHT - 2,
+                                   bar_width * (int)tree->completed / (int)tree->leaves, 2, green_color);
+    if (click(add)) open_todo_editor(ns, 0, 0, TODO_DIALOG_EDIT);
+    else if (click(hover)) queue_todo(ns, (Todo_Change){.op = TODO_TOGGLE_SECTION}, false);
+}
+
+static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int width, int y, int step, bool enabled) {
+    int cy = y + SIDEBAR_ROW_HEIGHT / 2;
+    int inset = SIDEBAR_FOLDER_INDENT + clamp((int)task->depth * step, 0, clamp(width - SIDEBAR_TREE_MIN_CONTENT, 0, width) / 2);
+    Rectangle row = {left + inset, y, width - inset, SIDEBAR_ROW_HEIGHT};
+    Rectangle arrow = {row.x, y, SIDEBAR_CHEVRON_WIDTH, SIDEBAR_ROW_HEIGHT};
+    Rectangle dots = sidebar_dots(left + width, cy);
+    bool hover = control_hover(row, enabled), arrow_hover = task->child && control_hover(arrow, enabled);
+    bool dots_hover = control_hover(dots, enabled);
+    if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+    for (int guide = SIDEBAR_FOLDER_INDENT + 4; guide < inset; guide += step)
+        DrawLine(left + guide, y - SIDEBAR_ROW_GAP / 2, left + guide, y + SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP / 2, tool_rule);
+    if (task->child) draw_tool_chevron((int)arrow.x + 10, cy, !task->collapsed);
+    int icon_x = (int)arrow.x + SIDEBAR_CHEVRON_WIDTH + 7, title_x = icon_x + 13;
+    draw_todo_status(task->status, icon_x, cy);
+    int right = (int)dots.x - 6, name_x = right, name_w = 0;
+    const Agent_Summary *assigned = project_agent(ns, task->assigned_to);
+    if (assigned) {
+        name_w = clamp(text_width(assigned->name, SMALL_TEXT_SIZE), 0, (right - title_x) / 3);
+        name_x = right - name_w;
+        fitted_label(assigned->name, name_x, cy, name_w, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        right = name_x - 8;
+    }
+    if (task->child) {
+        const char *progress = TextFormat("%u/%u", task->completed, task->leaves);
+        int w = text_width(progress, SMALL_TEXT_SIZE);
+        if (right - title_x > w + 3 * cell_width) {
+            right -= w;
+            label(progress, right, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            right -= 8;
+        }
+    }
+    int title_w = right - title_x;
+    bool completed = task->status == TODO_COMPLETED;
+    Color color = completed ? clanker_gruber.muted : clanker_gruber.text;
+    fitted_label(task->title, title_x, cy, title_w, SMALL_TEXT_SIZE, color);
+    if (completed && title_w > 0) DrawLine(title_x, cy, title_x + clamp(text_width(task->title, SMALL_TEXT_SIZE), 0, title_w), cy, color);
+    draw_sidebar_dots(dots, dots_hover || (todo_menu.ns == ns && todo_menu.id == task->id));
+    if (click(dots_hover)) {
+        todo_menu.ns = ns;
+        todo_menu.id = task->id;
+        todo_menu.anchor = dots;
+    } else if (click(arrow_hover)) queue_todo(ns, (Todo_Change){.op = TODO_TOGGLE_TASK, .id = task->id}, false);
+    if (hover && !dots_hover && !arrow_hover) {
+        int mx = (int)GetMouseX();
+        if (assigned && mx >= name_x && mx < name_x + name_w) return (Agent_Tooltip){.text = assigned->name, .y = y};
+        if (mx >= title_x && mx < right) return (Agent_Tooltip){.text = task->title, .y = y};
+    }
+    return (Agent_Tooltip){0};
+}
+
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     Agent_Tooltip tip = {0};
     if (!sidebar_open) return tip;
@@ -3450,17 +3607,18 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         if (folder.closed) continue;
         Sidebar_Agent_Tree tree = sidebar_agent_tree(id, folder);
         total += 1 + tree.count;
+        if (folder.expanded) total += todo_sidebar_count(agent_namespaces_todos(manager, id));
         if (tree.max_depth > max_depth) max_depth = tree.max_depth;
     }
     int reserved = SIDEBAR_PADDING + 2 * (SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT);
     int rows = clamp((bottom - reserved - list_y) / stride, 0, total);
     Rectangle panel = {x, 0, sidebar_width, bottom};
     DrawRectangleRec(panel, clanker_gruber.panel);
-    label("Agents", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
+    label("Projects", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
     bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
     int add_y = list_y + rows * stride + SETTINGS_GAP;
     if (action_button((Rectangle){left, add_y, width, SETTINGS_BUTTON_HEIGHT},
-                      "+ Add Folder", enabled, BUTTON_NORMAL)) open_folder_picker(GetWorkingDirectory());
+                      "+ Add Project", enabled, BUTTON_NORMAL)) open_folder_picker(GetWorkingDirectory());
     if (action_button((Rectangle){left, add_y + SETTINGS_BUTTON_HEIGHT + SETTINGS_GAP, width, SETTINGS_BUTTON_HEIGHT},
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;
@@ -3495,6 +3653,17 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
             Agent_Tooltip agent_tip = draw_sidebar_agent(tree.rows[i], ns, left, list_y + (item - first) * stride,
                                                         width, step, narrow, enabled, interactive);
             if (agent_tip.agent) tip = agent_tip;
+        }
+        const Todo_Tree *todos = agent_namespaces_todos(manager, ns);
+        if (!todos || item >= end) continue;
+        if (item >= first) draw_todo_header(todos, ns, left, width, list_y + (item - first) * stride, enabled);
+        ++item;
+        if (todos->collapsed) continue;
+        int todo_step = narrow ? SIDEBAR_TREE_STEP_NARROW : SIDEBAR_TREE_STEP;
+        for (const Todo *t = todo_next(todos, NULL, false); t && item < end; t = todo_next(todos, t, t->collapsed), ++item) {
+            if (item < first) continue;
+            Agent_Tooltip task_tip = draw_todo_row(t, ns, left, width, list_y + (item - first) * stride, todo_step, enabled);
+            if (task_tip.text) tip = task_tip;
         }
     }
     return tip;
@@ -4172,6 +4341,169 @@ static void draw_job_confirmation(int bottom, bool accept) {
     }
 }
 
+static void draw_todo_menu(int bottom, bool accept) {
+    enum { MENU_SUB, MENU_EDIT, MENU_ASSIGN, MENU_STATUS, MENU_DELETE, MENU_COUNT };
+    static const char *const labels[] = {"Add sub-to-do", "Edit to-do", "Assign agent", "Change status", "Delete to-do"};
+    const Todo *task = todo_find(agent_namespaces_todos(manager, todo_menu.ns), todo_menu.id);
+    if (!task) { todo_menu.ns = 0; return; }
+    int line = ui(30), gap = ui(6), width = ui(202), height = MENU_COUNT * line + gap + 2;
+    int x = clamp((int)(todo_menu.anchor.x + todo_menu.anchor.width) - width, 0, GetScreenWidth() - width);
+    int y = clamp((int)(todo_menu.anchor.y + todo_menu.anchor.height), 0, clamp(bottom - height, 0, bottom));
+    Rectangle box = {x, y, width, height};
+    DrawRectangleRec(box, clanker_gruber.surface);
+    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    int item = -1;
+    for (int i = 0; i < MENU_COUNT; ++i) {
+        Rectangle row = {x + 1, y + 1 + i * line + (i == MENU_DELETE ? gap : 0), width - 2, line};
+        if (i == MENU_DELETE) DrawLine(x + 5, (int)row.y - gap / 2, x + width - 5, (int)row.y - gap / 2, tool_rule);
+        bool hover = control_hover(row, accept);
+        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+        fitted_label(labels[i], x + 10, (int)row.y + line / 2, width - 20, SMALL_TEXT_SIZE,
+                     i == MENU_DELETE ? error_color : clanker_gruber.text);
+        if (click(hover)) item = i;
+    }
+    if (!accept) return;
+    if (item >= 0) {
+        uint32_t ns = todo_menu.ns, id = task->id;
+        todo_menu.ns = 0;
+        switch (item) {
+        case MENU_SUB: open_todo_editor(ns, 0, id, TODO_DIALOG_EDIT); break;
+        case MENU_EDIT: open_todo_editor(ns, id, 0, TODO_DIALOG_EDIT); break;
+        case MENU_ASSIGN: open_todo_editor(ns, id, 0, TODO_DIALOG_ASSIGN); break;
+        case MENU_STATUS: open_todo_editor(ns, id, 0, TODO_DIALOG_STATUS); break;
+        case MENU_DELETE:
+            if (task->child) open_todo_editor(ns, id, 0, TODO_DIALOG_DELETE);
+            else queue_todo(ns, (Todo_Change){.op = TODO_DELETE, .id = id}, false);
+            break;
+        }
+    } else if (IsKeyPressed(KEY_ESCAPE) || (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(GetMousePosition(), box)))
+        todo_menu.ns = 0;
+}
+
+static void todo_dropdown(Rectangle select, int bottom, bool accept, bool assignment) {
+    Agent_Namespace_View folder = agent_namespaces_view(manager, todo_editor.ns);
+    int count = assignment ? (int)folder.count + 1 : TODO_STATUS_COUNT;
+    int row_h = ui(27), visible = clamp(count, 1, 7);
+    int height = visible * row_h + 2;
+    int y = clamp((int)(select.y + select.height), 0, clamp(bottom - height, 0, bottom));
+    if (y < select.y + select.height) y = clamp((int)select.y - height, 0, bottom);
+    Rectangle box = {select.x, y, select.width, height};
+    bool inside = CheckCollisionPointRec(GetMousePosition(), box);
+    if (accept && inside) todo_editor.scroll -= (int)GetMouseWheelMove();
+    todo_editor.scroll = clamp(todo_editor.scroll, 0, count - visible);
+    DrawRectangleRec(box, clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    for (int j = 0; j < visible; ++j) {
+        int i = j + todo_editor.scroll;
+        const Agent_Summary *agent = assignment && i ? agent_namespaces_agent(manager, todo_editor.ns, (size_t)i - 1) : NULL;
+        if (assignment && i && !agent) continue;
+        uint32_t id = agent ? agent->id : 0;
+        const char *text = assignment ? agent ? agent->name : "Unassigned" : todo_status_label((Todo_Status)i);
+        Rectangle row = {box.x + 1, y + 1 + j * row_h, box.width - 2, row_h};
+        bool selected = assignment ? todo_editor.assigned == id : todo_editor.status == (Todo_Status)i;
+        bool hover = control_hover(row, accept);
+        if (hover || selected) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
+        fitted_label(text, (int)row.x + 8, (int)row.y + row_h / 2, (int)row.width - 16,
+                     SMALL_TEXT_SIZE, selected ? clanker_gruber.accent : clanker_gruber.text);
+        if (click(hover)) {
+            if (assignment) todo_editor.assigned = id;
+            else todo_editor.status = (Todo_Status)i;
+        }
+    }
+    if (accept && (IsKeyPressed(KEY_ESCAPE) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT)))
+        todo_editor.assign_open = todo_editor.status_open = false;
+}
+
+static void submit_todo_editor(void) {
+    bool create = !todo_editor.id;
+    Todo_Change change = {.id = todo_editor.id, .parent_id = todo_editor.parent,
+        .op = create ? TODO_CREATE : TODO_UPDATE};
+    if (todo_editor.mode == TODO_DIALOG_DELETE) {
+        change.op = TODO_DELETE;
+        change.recursive = true;
+    } else if (todo_editor.mode == TODO_DIALOG_EDIT) {
+        if (create || strcmp(todo_editor.title, todo_editor.original.title)) change.title = todo_editor.title;
+        if (create || strcmp(todo_editor.description, todo_editor.original.description)) change.description = todo_editor.description;
+    }
+    if (todo_editor.mode == TODO_DIALOG_EDIT || todo_editor.mode == TODO_DIALOG_ASSIGN) {
+        change.assigned_to = todo_editor.assigned;
+        change.set_assignment = create || todo_editor.assigned != todo_editor.original.assigned_to;
+    }
+    if (todo_editor.mode == TODO_DIALOG_EDIT || todo_editor.mode == TODO_DIALOG_STATUS) {
+        change.status = todo_editor.status;
+        change.set_status = create || todo_editor.status != todo_editor.original.status;
+    }
+    if (change.op == TODO_UPDATE && !change.title && !change.description && !change.set_assignment && !change.set_status)
+        todo_editor.mode = TODO_DIALOG_NONE;
+    else queue_todo(todo_editor.ns, change, true);
+}
+
+static int todo_pixels(int pixels, float scale) { return (int)(pixels * scale + 0.5f); }
+
+static void draw_todo_editor(int bottom, bool accept) {
+    bool full = todo_editor.mode == TODO_DIALOG_EDIT, deleting = todo_editor.mode == TODO_DIALOG_DELETE;
+    bool open = todo_editor.assign_open || todo_editor.status_open, controls = accept && !open;
+    if (controls && IsKeyPressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
+    float scale = (float)bottom / 384.0f;
+    if (scale > ui_scale) scale = ui_scale;
+    int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
+    int height = todo_pixels(full ? 365 : 166, scale), x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
+    Rectangle dialog = {x, y, width, height};
+    int pad = todo_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 145});
+    DrawRectangleRec(dialog, clanker_gruber.panel);
+    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
+    const char *heading = full ? (todo_editor.id ? "Edit to-do" : todo_editor.parent ? "Add sub-to-do" : "New to-do") :
+        deleting ? "Delete to-do and subtasks?" : todo_editor.mode == TODO_DIALOG_ASSIGN ? "Assign agent" : "Change status";
+    fitted_label(heading, left, y + todo_pixels(24, scale), inner, LABEL_SIZE, clanker_gruber.accent);
+    Rectangle assignment = {left, y + todo_pixels(full ? 242 : 56, scale), inner, todo_pixels(30, scale)};
+    Rectangle state = {left, y + todo_pixels(full ? 280 : 56, scale), inner, todo_pixels(30, scale)};
+    if (full) {
+        label("Title", left, y + todo_pixels(56, scale), SMALL_TEXT_SIZE, clanker_gruber.muted);
+        Rectangle title = {left, y + todo_pixels(69, scale), inner, todo_pixels(34, scale)};
+        editor_field(&todo_editor.title_edit, todo_editor.title, sizeof todo_editor.title, "Task title", title, controls, controls, true);
+        label("Description (optional; Shift+Enter for a new line)", left, y + todo_pixels(124, scale), SMALL_TEXT_SIZE, clanker_gruber.muted);
+        Rectangle area = {left, y + todo_pixels(136, scale), inner, todo_pixels(94, scale)};
+        Text_Layout layout = {.rect.x = area.x + 6,
+            .max_visible = clamp(1 + ((int)area.height - FIELD_HEIGHT) / line_height, 1, 3)};
+        bool desc_clicked = controls && click(CheckCollisionPointRec(GetMousePosition(), area));
+        if (controls) update_field(&todo_editor.description_edit, (Text_Buffer){todo_editor.description, sizeof todo_editor.description, NULL},
+                                   &layout, (int)(area.y + area.height), (int)area.width - 12, true, true, NULL);
+        else layout_field(&layout, todo_editor.description, (int)(area.y + area.height), (int)area.width - 12, true, NULL);
+        if (desc_clicked) todo_editor.description_edit.focused = true;
+        DrawRectangleRec(area, clanker_gruber.bg);
+        DrawRectangleLinesEx(area, 1, controls && todo_editor.description_edit.focused ? clanker_gruber.accent : clanker_gruber.border);
+        text_field(&todo_editor.description_edit, &layout, todo_editor.description, "Task details", true);
+        free_field_layout(&layout);
+    }
+    if (deleting) {
+        fitted_label(todo_editor.original.title, left, y + todo_pixels(60, scale), inner, SMALL_TEXT_SIZE, clanker_gruber.text);
+        fitted_label("This also deletes every descendant.", left, y + todo_pixels(86, scale), inner, SMALL_TEXT_SIZE, error_color);
+    }
+    bool open_assignment = false, open_status = false;
+    if (full || todo_editor.mode == TODO_DIALOG_ASSIGN) {
+        const Agent_Summary *a = project_agent(todo_editor.ns, todo_editor.assigned);
+        open_assignment = select_box(assignment, TextFormat("Assigned: %s", a ? a->name : "Unassigned"), controls, todo_editor.assign_open);
+    }
+    if (full || todo_editor.mode == TODO_DIALOG_STATUS)
+        open_status = select_box(state, TextFormat("Status: %s", todo_status_label(todo_editor.status)), controls, todo_editor.status_open);
+    int button_y = y + height - todo_pixels(42, scale), button_w = todo_pixels(104, scale);
+    bool cancel = action_button((Rectangle){left, button_y, button_w, todo_pixels(30, scale)}, "Cancel", controls, BUTTON_NORMAL);
+    bool save = action_button((Rectangle){left + inner - button_w, button_y, button_w, todo_pixels(30, scale)},
+                              deleting ? "Delete" : "Save", controls, deleting ? BUTTON_DANGER : BUTTON_PRIMARY);
+    if (todo_editor.error[0]) fitted_label(todo_editor.error, left + button_w + 6, button_y + todo_pixels(15, scale),
+                                          inner - 2 * button_w - 12, SMALL_TEXT_SIZE, error_color);
+    if (cancel) todo_editor.mode = TODO_DIALOG_NONE;
+    else if (save || (controls && full && todo_editor.title_edit.focused && IsKeyPressed(KEY_ENTER))) submit_todo_editor();
+    if (todo_editor.assign_open) todo_dropdown(assignment, bottom, accept, true);
+    if (todo_editor.status_open) todo_dropdown(state, bottom, accept, false);
+    if (open_assignment || open_status) {
+        todo_editor.assign_open = open_assignment;
+        todo_editor.status_open = open_status;
+        todo_editor.scroll = 0;
+    }
+}
+
 static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     Rectangle toggle = sidebar_toggle();
     bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
@@ -4249,11 +4581,18 @@ static void update(float delta_seconds) {
     bool file_was_enlarged = enlarged_file[0] != 0;
     bool folder_menu_was_open = folder_context.menu != 0, folder_confirm_was_open = folder_context.confirm != 0;
     bool job_confirm_was_open = job_confirm.job != 0;
+    bool todo_menu_was_open = todo_menu.ns != 0, todo_editor_was_open = todo_editor.mode != TODO_DIALOG_NONE;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
     if (file_was_enlarged) {
         over_control = over_message = over_field = false;
         draw_enlarged_file(bottom);
+    } else if (todo_editor.mode) {
+        over_control = over_message = over_field = false;
+        draw_todo_editor(bottom, todo_editor_was_open);
+    } else if (todo_menu.ns) {
+        over_control = over_message = over_field = false;
+        draw_todo_menu(bottom, todo_menu_was_open);
     } else if (job_confirm.job) {
         over_control = over_message = over_field = false;
         draw_job_confirmation(bottom, job_confirm_was_open);
@@ -4277,6 +4616,17 @@ static void update(float delta_seconds) {
     SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
     if (!manager) return;
+    if (todo_action.ns) {
+        const char *error = agent_namespaces_todo_change(manager, todo_action.ns, &todo_action.change);
+        if (todo_action.from_dialog) {
+            if (error) snprintf(todo_editor.error, sizeof todo_editor.error, "%s", error);
+            else todo_editor.mode = TODO_DIALOG_NONE;
+        } else if (error) {
+            snprintf(action_status, sizeof action_status, "%s", error);
+            notice = action_status;
+        }
+        todo_action.ns = 0;
+    }
     if (job_action.job) {
         const char *error = agent_namespaces_background_action(manager, job_action.ns, job_action.agent,
                                                                job_action.job, job_action.stop);

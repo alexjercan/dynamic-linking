@@ -21,6 +21,11 @@ registration. The loader does not register Agents or start its listener.
 | `background_list` | None | Your agent's jobs and their status. |
 | `background_output` | `job_id` | Your job's status and retained combined output, with a truncation flag. |
 | `background_stop` | `job_id` | Requests cancellation of your job and returns its current status. |
+| `todo_create` | `title`, optional `description`, `parent_id`, `assigned_to`, `status` | The created project to-do with its ID. |
+| `todo_list` | Optional `assigned_to`, `status`, `parent_id`, `root_id` | A compact, ordered list with parent IDs and project leaf progress. |
+| `todo_get` | `id` | The task, description, ancestors (nearest first), direct subtasks, and descendant leaf progress. |
+| `todo_update` | `id` and one or more of `title`, `description`, `assigned_to`, `status` | The updated task. Omitted fields are unchanged. |
+| `todo_delete` | `id`, optional `recursive` | `deleted`; `recursive: true` is required when the task has subtasks. |
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
@@ -47,6 +52,25 @@ settings change, not that the provider is ready.
 
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
+
+## Share a project plan
+
+To-dos belong to the calling agent's project. Agents and nested subagents in
+that project use the same tree and project-local IDs. For delegation, send
+another agent the task ID (for example, `Implement task #12`) so it can call
+`todo_get` for the description, parent context, and subtasks.
+
+Create independent root tasks or set `parent_id` when creating a subtask.
+Reparenting is not supported. Status can be `pending`, `in_progress`,
+`completed`, `blocked`, or `cancelled`; a new task defaults to `pending`.
+Leaf progress does not change a parent's explicit status. In `todo_list`,
+`parent_id: null` returns root tasks only, and `assigned_to: null` filters for
+unassigned tasks. In `todo_update`, `assigned_to: null` unassigns a task and
+an empty `description` clears it.
+
+Clanker saves tasks with the existing private, locked project state. Closing
+or reopening a project preserves its tasks. Deleting an agent or its subtree
+unassigns its tasks without deleting them.
 
 ## Run a background command
 

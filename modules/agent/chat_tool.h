@@ -14,7 +14,7 @@
 
 #define TOOL_METADATA_CAP 96
 
-typedef enum { TOOL_GENERIC, TOOL_READ, TOOL_EDIT, TOOL_SHELL, TOOL_SEARCH, TOOL_WRITE, TOOL_MAIL, TOOL_MCP } Tool_Icon;
+typedef enum { TOOL_GENERIC, TOOL_READ, TOOL_EDIT, TOOL_SHELL, TOOL_SEARCH, TOOL_WRITE, TOOL_MAIL, TOOL_MCP, TOOL_TODO } Tool_Icon;
 typedef enum { DIFF_CONTEXT, DIFF_HEADER, DIFF_ADDED, DIFF_REMOVED } Tool_Diff_Line;
 
 typedef struct {
@@ -24,6 +24,7 @@ typedef struct {
     bool diff, counts_incomplete, timed, observed;
 } Tool_Display;
 
+const char *chat_todo_tool(Aids_String_Slice name);
 Tool_Icon chat_tool_icon(Aids_String_Slice name);
 // Read a transcript tool record. If out is NULL, only read its timing.
 bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,

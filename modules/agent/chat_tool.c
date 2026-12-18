@@ -73,7 +73,23 @@ static Aids_String_Slice line_at(Aids_String_Slice text, size_t *at) {
     return aids_string_slice_from_parts(start, len);
 }
 
+const char *chat_todo_tool(Aids_String_Slice name) {
+    static const char *const prefixes[] = {"mcp__" AGENT_MCP_NAME "__", "mcp_" AGENT_MCP_NAME "_",
+        AGENT_MCP_NAME "__", AGENT_MCP_NAME "_", AGENT_MCP_NAME ".", AGENT_MCP_NAME "/"};
+    static const char *const tools[] = {TODO_CREATE_TOOL, TODO_LIST_TOOL, TODO_GET_TOOL, TODO_UPDATE_TOOL, TODO_DELETE_TOOL};
+    for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; ++i) if (starts(name, prefixes[i])) {
+        size_t length = strlen(prefixes[i]);
+        name.str += length;
+        name.len -= length;
+        break;
+    }
+    for (size_t i = 0; i < sizeof tools / sizeof *tools; ++i)
+        if (name.len == strlen(tools[i]) && starts(name, tools[i])) return tools[i];
+    return NULL;
+}
+
 Tool_Icon chat_tool_icon(Aids_String_Slice name) {
+    if (chat_todo_tool(name)) return TOOL_TODO;
     static const char *const clanker_tools[] = {
         AGENT_MCP_LIST_TOOL, AGENT_MCP_SEND_TOOL, AGENT_MCP_CREATE_TOOL, AGENT_MCP_EDIT_TOOL,
         AGENT_MCP_DELETE_TOOL, AGENT_MCP_ASK_TOOL, AGENT_MCP_ATTACH_TOOL, AGENT_MCP_PREVIEW_TOOL,

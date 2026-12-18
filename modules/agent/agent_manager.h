@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 20u
+#define AGENT_MANAGER_STATE_VERSION 21u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -187,6 +187,10 @@ Agent_Namespaces *agent_namespaces_open(const char *resources);
 void agent_namespaces_destroy(Agent_Namespaces *spaces);
 void agent_namespaces_tick(Agent_Namespaces *spaces);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
+typedef struct Todo_Tree Todo_Tree;
+typedef struct Todo_Change Todo_Change;
+const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *, uint32_t ns);
+const char *agent_namespaces_todo_change(Agent_Namespaces *, uint32_t ns, const Todo_Change *);
 typedef struct Background_Pool Background_Pool;
 const Background_Pool *agent_namespaces_background(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 const char *agent_namespaces_background_action(Agent_Namespaces *, uint32_t ns, uint32_t agent,

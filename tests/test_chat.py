@@ -144,12 +144,12 @@ def package_flags(work, *packages):
 
 def register_chat(app, work, source, compiler_prefix=()):
     runtime = [AGENT_MODULE / name for name in (
-        "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c", "agent_background.c",
+        "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c", "agent_background.c", "agent_todo.c",
         "agent_workspace.c", "platform_process_linux.c", "platform_file_linux.c", "platform_socket_linux.c",
         "voice_transcribe.c", "connection_probe.c", "chat_markdown.c", "chat_tool.c", "chat_file.c",
     )]
     watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
-        "agent_protocol.h", "agent_mcp.h", "agent_mcp_http.h", "agent_background.h", "agent-mcp.ts", "voice_capture.h",
+        "agent_protocol.h", "agent_mcp.h", "agent_mcp_http.h", "agent_background.h", "agent_todo.h", "agent-mcp.ts", "voice_capture.h",
         "agent_workspace.h", "platform.h", "voice_transcribe.h", "connections.h", "chat.h", "chat_markdown.h", "chat_tool.h", "chat_file.h",
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
     if source == CHAT_FIXTURE:

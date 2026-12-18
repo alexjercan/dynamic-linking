@@ -77,6 +77,10 @@
 #define OUT_DELETED "deleted"
 #define SCHEMA_ID "{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295}"
 #define SCHEMA_TEXT "{\"type\":\"string\",\"minLength\":1}"
+#define SCHEMA_TODO_STATUS "{\"enum\":[\"pending\",\"in_progress\",\"completed\",\"blocked\",\"cancelled\"]}"
+#define SCHEMA_NULLABLE_ID "{\"anyOf\":[" SCHEMA_ID ",{\"type\":\"null\"}]}"
+#define SCHEMA_TODO_FIELDS "\"" TODO_TITLE "\":" SCHEMA_TEXT ",\"" TODO_DESCRIPTION "\":{\"type\":\"string\"}," \
+    "\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS
 #define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
 #define SCHEMA_AGENT_SETTINGS "\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\"" \
     AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\"]}," \
@@ -122,6 +126,18 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "\"annotations\":{\"readOnlyHint\":true}},"
     "{\"name\":\"" MCP_BG_STOP "\",\"description\":\"Cancel one of your background jobs.\","
         SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
+        "\"annotations\":{\"destructiveHint\":true}},"
+    "{\"name\":\"" TODO_CREATE_TOOL "\",\"description\":\"Create a shared to-do in your project. Delegate by sending its ID to an agent in this project.\","
+        SCHEMA_START "{" SCHEMA_TODO_FIELDS ",\"" TODO_PARENT "\":" SCHEMA_ID "},\"required\":[\"" TODO_TITLE "\"]}},"
+    "{\"name\":\"" TODO_LIST_TOOL "\",\"description\":\"List the shared project tree in display order. Filter by agent, status, direct parent or root. Null means unassigned or no parent.\","
+        SCHEMA_START "{\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS ","
+        "\"" TODO_PARENT "\":" SCHEMA_NULLABLE_ID ",\"" TODO_ROOT "\":" SCHEMA_ID "}},\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" TODO_GET_TOOL "\",\"description\":\"Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.\","
+        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]},\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" TODO_UPDATE_TOOL "\",\"description\":\"Update supplied fields on a shared project to-do. Set assigned_to to null to unassign it.\","
+        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "," SCHEMA_TODO_FIELDS "},\"required\":[\"" TODO_ID "\"]}},"
+    "{\"name\":\"" TODO_DELETE_TOOL "\",\"description\":\"Delete a shared to-do. If it has subtasks, explicitly set recursive to true.\","
+        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID ",\"" TODO_RECURSIVE "\":{\"type\":\"boolean\"}},\"required\":[\"" TODO_ID "\"]},"
         "\"annotations\":{\"destructiveHint\":true}},"
     "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_GUIDANCE "\","
         SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
@@ -346,6 +362,60 @@ static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
     json_object_object_add(data, OUT_AGENTS, list);
 }
 
+static bool read_todo_fields(Json *args, Todo_Change *change, size_t *known) {
+    Json *value;
+    if (json_object_object_get_ex(args, TODO_TITLE, &value)) {
+        if (!(change->title = string(value, TODO_TITLE_MAX))) return false;
+        ++*known;
+    }
+    if (json_object_object_get_ex(args, TODO_DESCRIPTION, &value)) {
+        if (!json_object_is_type(value, json_type_string)) return false;
+        change->description = json_object_get_string(value);
+        size_t bytes = (size_t)json_object_get_string_len(value);
+        if (bytes > TODO_DESCRIPTION_MAX || strlen(change->description) != bytes) return false;
+        ++*known;
+    }
+    if (json_object_object_get_ex(args, TODO_STATUS, &value)) {
+        if (!todo_parse_status(string(value, 16), &change->status)) return false;
+        change->set_status = true;
+        ++*known;
+    }
+    if (json_object_object_get_ex(args, TODO_ASSIGNED, &value)) {
+        change->assigned_to = arg_id(args, TODO_ASSIGNED);
+        if (value && !change->assigned_to) return false;
+        change->set_assignment = true;
+        ++*known;
+    }
+    return true;
+}
+
+static bool read_todo_filter(Json *args, size_t count, Todo_Filter *filter) {
+    Json *value;
+    size_t known = 0;
+    if (json_object_object_get_ex(args, TODO_ASSIGNED, &value)) {
+        filter->assigned = true;
+        filter->assigned_to = arg_id(args, TODO_ASSIGNED);
+        if (value && !filter->assigned_to) return false;
+        ++known;
+    }
+    if (json_object_object_get_ex(args, TODO_PARENT, &value)) {
+        filter->parent = true;
+        filter->parent_id = arg_id(args, TODO_PARENT);
+        if (value && !filter->parent_id) return false;
+        ++known;
+    }
+    if (json_object_object_get_ex(args, TODO_ROOT, &value)) {
+        if (!(filter->root_id = arg_id(args, TODO_ROOT))) return false;
+        ++known;
+    }
+    if (json_object_object_get_ex(args, TODO_STATUS, &value)) {
+        if (!todo_parse_status(string(value, 16), &filter->status)) return false;
+        filter->has_status = true;
+        ++known;
+    }
+    return known == count;
+}
+
 /* Bad tool arguments return Invalid params, not a result from a partial action. */
 static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *params) {
     const char *name = string(get(params, MCP_NAME), 32);
@@ -356,7 +426,8 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     const char *error = NULL;
     Json *data;
     Agent_Summary self;
-    bool read_only = !strcmp(name, MCP_LIST) || !strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL);
+    bool read_only = !strcmp(name, MCP_LIST) || !strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL) ||
+                     !strcmp(name, TODO_GET_TOOL) || !strcmp(name, TODO_LIST_TOOL);
     if (!read_only && agent_mcp_get(manager, caller, &self) && self.waiting) {
         return envelope(id, RPC_RESULT, tool_result(NULL, AGENT_STATUS_QUESTION));
     }
@@ -437,6 +508,62 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         if (!pool) error = "Unknown agent";
         else if (list) background_list(pool, data);
         else error = background_get(pool, job_id, !strcmp(name, MCP_BG_STOP), data);
+    } else if (!strcmp(name, TODO_LIST_TOOL)) {
+        Todo_Filter filter = {0};
+        if (!read_todo_filter(args, count, &filter)) goto invalid;
+        const Todo_Tree *tree = agent_mcp_todos(manager);
+        const Todo *root = todo_find(tree, filter.root_id);
+        if ((filter.root_id && (!root || root->parent_id)) || (filter.parent_id && !todo_find(tree, filter.parent_id))) {
+            data = NULL;
+            error = "To-do not found in this project.";
+        } else data = todo_list(tree, filter);
+    } else if (!strcmp(name, TODO_GET_TOOL)) {
+        uint32_t task_id = arg_id(args, TODO_ID);
+        if (count != 1 || !task_id) goto invalid;
+        const Todo_Tree *tree = agent_mcp_todos(manager);
+        const Todo *task = todo_find(tree, task_id);
+        data = task ? todo_json(tree, task, true) : NULL;
+        if (!task) error = "To-do not found in this project.";
+    } else if (!strcmp(name, TODO_CREATE_TOOL) || !strcmp(name, TODO_UPDATE_TOOL) || !strcmp(name, TODO_DELETE_TOOL)) {
+        Todo_Change change = {.created_by = caller};
+        size_t known;
+        if (!strcmp(name, TODO_CREATE_TOOL)) {
+            change.op = TODO_CREATE;
+            known = 0;
+            if (json_object_object_get_ex(args, TODO_PARENT, &value)) {
+                if (!(change.parent_id = arg_id(args, TODO_PARENT))) goto invalid;
+                ++known;
+            }
+            if (!read_todo_fields(args, &change, &known) || !change.title || count != known) goto invalid;
+        } else {
+            if (!(change.id = arg_id(args, TODO_ID))) goto invalid;
+            known = 1;
+            if (!strcmp(name, TODO_UPDATE_TOOL)) {
+                change.op = TODO_UPDATE;
+                if (!read_todo_fields(args, &change, &known) || count != known || count < 2) goto invalid;
+            } else {
+                change.op = TODO_DELETE;
+                if (json_object_object_get_ex(args, TODO_RECURSIVE, &value)) {
+                    if (!json_object_is_type(value, json_type_boolean)) goto invalid;
+                    change.recursive = json_object_get_boolean(value);
+                    ++known;
+                }
+                if (count != known) goto invalid;
+            }
+        }
+        uint32_t task_id;
+        error = agent_mcp_todo_change(manager, &change, &task_id);
+        if (error) data = NULL;
+        else if (change.op == TODO_DELETE) {
+            data = json_object_new_object();
+            put_id(data, TODO_ID, task_id);
+            put_string(data, OUT_STATE, OUT_DELETED);
+        } else {
+            const Todo_Tree *tree = agent_mcp_todos(manager);
+            const Todo *task = todo_find(tree, task_id);
+            data = todo_json(tree, task, false);
+            put_string(data, TODO_DESCRIPTION, task->description);
+        }
     } else if (strcmp(name, MCP_ASK) == 0) {
         Agent_Question question = {0};
         if (!args || !read_questions(args, &question)) goto invalid;

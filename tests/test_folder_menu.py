@@ -92,8 +92,8 @@ def test_folder_menu(work, display, state_home):
             assert list_agents().selected == root
 
             # The second folder has no agents and closes in one click.
-            click(929, 154)
-            click(777, 250)
+            click(929, 193)
+            click(777, 289)
             until(lambda: entries()[1].get("closed"), "empty namespace closed without confirmation")
             assert entries()[1]["expanded"] and list_agents().selected == root
             assert not request(build, GET, namespace_id=2).ok

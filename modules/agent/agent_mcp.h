@@ -5,6 +5,7 @@
 #include <json-c/json.h>
 #include "agent_manager.h"
 #include "agent_background.h"
+#include "agent_todo.h"
 
 #define AGENT_MCP_NAME "clanker"
 #define AGENT_MCP_LIST_TOOL "list_agents"
@@ -36,6 +37,8 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
 uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
 Background_Pool *agent_mcp_background(Agent_Manager *, uint32_t caller, const char **cwd);
 void agent_mcp_list(Agent_Manager *, Agent_Reply *);
+const Todo_Tree *agent_mcp_todos(const Agent_Manager *);
+const char *agent_mcp_todo_change(Agent_Manager *, const Todo_Change *, uint32_t *id);
 const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id);
 const char *agent_mcp_present_files(Agent_Manager *, uint32_t caller, bool inline_preview,

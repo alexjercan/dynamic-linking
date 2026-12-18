@@ -20,8 +20,8 @@ MARKDOWN_LIBS = $(shell pkg-config --libs md4c)
 FILE_CFLAGS = $(shell pkg-config --cflags stb libwebp gio-2.0)
 FILE_LIBS = $(shell pkg-config --libs libwebp gio-2.0)
 AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c $(AGENT_PLATFORM_SRC)
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/platform.h
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_todo.h modules/agent/platform.h
 PI_EXTENSION = modules/agent/agent-mcp.ts
 LOADER_HDR = src/module.h src/command.h src/ui.h
 
@@ -47,7 +47,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_folder_menu test_background_panel
+              test_connections test_voice test_agent_tree test_folder_menu test_background_panel test_todos
 
 .PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker

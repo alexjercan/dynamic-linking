@@ -148,6 +148,19 @@ are unchanged.
   unavailable values. A `~` marks Pi's estimated count.
 - Resize the window to change the visible transcript area.
 
+### Manage project to-dos
+
+The **Projects** sidebar places a **To-dos** section below each project's
+agents. Use its **+** button to create a root to-do. A task's three-dot menu
+lets you add a subtask, edit the task, assign an agent in the same project,
+change its status, or delete it. Clanker asks for confirmation before deleting
+a task and all its descendants.
+
+The counter and progress bar count leaf tasks only. A parent has its own
+status, even when every descendant is completed. Tasks, their order, and
+expansion states are saved in the project. Humans and agents see the same
+tree. See [the MCP to-do tools](agent-mcp.md#share-a-project-plan).
+
 ### Manage background jobs
 
 When the selected agent has jobs, **Background jobs** appears above the agent

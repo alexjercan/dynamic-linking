@@ -1,0 +1,180 @@
+"""Exercise the shared project to-do tree through the sidebar and MCP."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+import subprocess
+
+from test_chat import ADD_FOLDER, CREATE, GET, STOP_CLOSE_FOLDER, chat_window, launches, prompt, request, until
+from test_mcp import CREATE_AGENT, DELETE_AGENT, Mcp, PI, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE
+from test_workspace import CONFIGS, start, state_file
+
+
+def test_todos(work, display, state_home):
+    build = work / "build"
+    env = os.environ | {"DISPLAY": f":{display}"}
+    other = work.parent / "other project"
+    (other / "build").mkdir(parents=True)
+    store = state_file(state_home, work)
+
+    def disk():
+        return json.loads(store.read_bytes())["todos"]
+
+    def todo(client, id):
+        return client.tool(TODO_GET, {"id": id})
+
+    def create(client, title, **fields):
+        return client.tool(TODO_CREATE, {"title": title, **fields})["id"]
+
+    def listed(client, **filters):
+        return client.tool(TODO_LIST, filters)["tasks"]
+
+    with start(work, display, "todos", state_home):
+        window = subprocess.check_output(
+            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+        ).strip()
+
+        def xdo(*args):
+            subprocess.run(["xdotool", *args], env=env, check=True, timeout=5)
+
+        def click(x, y):
+            xdo("mousemove", "--window", window, str(x), str(y),
+                "mousedown", "1", "sleep", "0.12", "mouseup", "1", "sleep", "0.10")
+
+        def key(name):
+            xdo("keydown", name, "sleep", "0.10", "keyup", name)
+
+        xdo("windowfocus", window)
+        owner = request(build, CREATE, name=b"Owner", **CONFIGS["pi"]).id
+        root = Mcp(build, 0, "pi")
+        assert listed(root) == []
+        click(930, 154)  # The empty To-dos header follows the project and its first agent.
+        xdo("type", "--delay", "45", "Prototype review")
+        key("Return")
+        plan = until(lambda: listed(root), "create a root to-do from the sidebar")[0]["id"]
+        assert todo(root, plan)["title"] == "Prototype review"
+
+        worker_id = root.tool(CREATE_AGENT, PI | {"name": "Worker"})["agent_id"]
+        worker = Mcp(build, 1, "pi")
+        branch = create(worker, "Branch", parent_id=plan, assigned_to=worker_id, description="Worker brief")
+        leaf = create(root, "Leaf", parent_id=branch, status="completed")
+        assert [x["id"] for x in listed(worker)] == [plan, branch, leaf]
+        detail = todo(worker, leaf)
+        assert [p["id"] for p in detail["ancestors"]] == [branch, plan]
+        assert todo(worker, plan)["progress"] == {"completed": 1, "total": 1}
+        assert todo(worker, plan)["status"] == "pending"
+        assert [p["id"] for p in listed(root, assigned_to=worker_id, parent_id=plan, root_id=plan)] == [branch]
+        assert [p["id"] for p in listed(worker, status="completed")] == [leaf]
+        assert [p["id"] for p in listed(worker, parent_id=None)] == [plan]
+        root.tool(TODO_CREATE, {"title": "No parent", "parent_id": 100000}, error=True)
+        root.tool(TODO_UPDATE, {"id": plan, "parent_id": leaf}, error=True)
+        root.tool(TODO_DELETE, {"id": plan}, error=True)
+
+        click(715, 193)
+        until(lambda: disk()["collapsed"], "collapse the selected project's task section")
+        click(715, 193)
+        until(lambda: not disk()["collapsed"], "expand the task section")
+        click(639, 232)
+        until(lambda: disk()["tasks"][0]["collapsed"], "collapse a task subtree")
+        click(639, 232)
+        until(lambda: not disk()["tasks"][0]["collapsed"], "expand a task subtree")
+
+        click(929, 232)
+        click(815, 290)  # Edit to-do.
+        key("ctrl+a")
+        xdo("type", "--delay", "45", "Revised prototype")
+        key("Return")
+        until(lambda: todo(root, plan)["title"] == "Revised prototype", "edit to-do in the sidebar dialog")
+        click(929, 232)
+        click(815, 320)  # Assign agent.
+        click(350, 290)
+        click(350, 376)  # Nested Worker in the project selector.
+        click(681, 361)
+        until(lambda: todo(root, plan).get("assigned_to") == worker_id, "assign a nested agent using the selector")
+        click(929, 232)
+        click(815, 350)  # Change status.
+        click(350, 290)
+        click(350, 405)
+        click(681, 361)
+        until(lambda: todo(root, plan)["status"] == "blocked", "change explicit status using the selector")
+
+        # Task dots, then Delete to-do. A whole subtree requires a separate confirmation.
+        click(929, 232)
+        click(815, 386)
+        key("Escape")
+        assert todo(worker, leaf)["parent_id"] == branch
+        click(929, 232)
+        click(815, 386)
+        click(681, 361)
+        until(lambda: not listed(root), "confirmed subtree deletion through the sidebar")
+
+        parent = create(root, "Project plan", description="Private project state")
+        peer = create(worker, "Another root")
+        chain = [parent]
+        for depth in range(24):
+            chain.append(create(worker, f"Depth {depth + 1}", parent_id=chain[-1], assigned_to=worker_id))
+        deepest = chain[-1]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(root.tool, TODO_UPDATE, {"id": deepest, "status": "blocked"})
+            b = pool.submit(worker.tool, TODO_UPDATE, {"id": deepest, "description": "Independent edit"})
+            a.result()
+            b.result()
+        deep = todo(root, deepest)
+        assert deep["status"] == "blocked" and deep["description"] == "Independent edit"
+        assert [p["id"] for p in deep["ancestors"]] == chain[-2::-1]
+        assert [t["id"] for t in listed(root, root_id=parent)] == chain
+        root.tool(TODO_UPDATE, {"id": deepest, "assigned_to": None})
+        assert "assigned_to" not in todo(worker, deepest)
+        root.tool(TODO_UPDATE, {"id": deepest, "assigned_to": worker_id, "status": "completed"})
+        assert root.tool(TODO_LIST, {})["progress"] == {"completed": 1, "total": 2}
+        prompt(build, owner, b"Create a project to-do", b"Create to-do: Recorded in chat")
+        assert any(t["title"] == "Recorded in chat" for t in listed(worker))
+
+        assert request(build, ADD_FOLDER, prompt=os.fsencode(other)).ok
+        namespace = request(build, CREATE, name=b"Other owner", namespace_id=2, **CONFIGS["pi"])
+        outsider = Mcp(other / "build", 0, "pi")
+        assert namespace.id == owner and listed(outsider) == []
+        outsider.tool(TODO_GET, {"id": parent}, error=True)
+        outsider.tool(TODO_CREATE, {"title": "Foreign parent", "parent_id": parent}, error=True)
+        outsider.tool(TODO_CREATE, {"title": "Foreign assignment", "assigned_to": worker_id}, error=True)
+        create(outsider, "Isolated")
+        assert all(t["title"] != "Isolated" for t in listed(worker))
+        assert request(build, GET, owner, namespace_id=1).ok
+
+        root.tool(DELETE_AGENT, {"agent_id": worker_id})
+        assert "assigned_to" not in todo(root, deepest) and todo(root, deepest)["status"] == "completed"
+        click(639, 193)  # The root task follows the To-dos header once Worker is gone.
+        until(lambda: disk()["tasks"][0]["collapsed"], "save a collapsed task before closing")
+        click(715, 154)
+        until(lambda: disk()["collapsed"], "save a collapsed section before closing")
+        saved = disk()
+        assert all(not t["assigned_to"] for t in saved["tasks"])
+        assert request(build, STOP_CLOSE_FOLDER, namespace_id=1).ok
+        assert disk() == saved
+        launch_index = len(launches(build))
+        assert request(build, ADD_FOLDER, prompt=os.fsencode(work)).ok
+        assert request(build, GET, owner, namespace_id=1).ok
+        reopened = Mcp(build, launch_index, "pi")
+        assert [t["id"] for t in listed(reopened, root_id=parent)] == chain
+        assert todo(reopened, peer)["title"] == "Another root"
+
+    launch_index = len(launches(build))
+    with start(work, display, "todos-restored", state_home):
+        assert request(build, GET, owner, namespace_id=1).ok
+        resumed = Mcp(build, launch_index, "pi")
+        assert [t["id"] for t in listed(resumed, root_id=parent)] == chain
+        assert todo(resumed, deepest)["description"] == "Independent edit"
+        assert disk() == saved
+        resumed.tool(TODO_DELETE, {"id": parent, "recursive": True})
+        assert not any(t["id"] in chain for t in listed(resumed))
+        assert create(resumed, "Stable ID after deletion") > deepest
+
+
+def main():
+    with chat_window() as (work, display, state_home):
+        test_todos(work, display, state_home)
+    print("PASS: shared project to-dos, sidebar actions, nested progress, isolation, concurrent edits, and persistence")
+
+
+if __name__ == "__main__":
+    main()
