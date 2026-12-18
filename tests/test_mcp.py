@@ -23,6 +23,8 @@ CREATE_AGENT = "create_agent"
 DELETE_AGENT = "delete_agent"
 EDIT_AGENT = "edit_agent"
 ASK_USER = "ask_user"
+ATTACH_FILES = "attach_files"
+PREVIEW_FILE = "preview_file"
 VERSION = "2025-03-26"
 UNSET = object()
 QUEUE_LIMIT = 16
@@ -139,6 +141,8 @@ def check_schema(client, pi_id, target):
                         "provider": "string"}, {"name", "harness", "model_id", "thinking"}),
         DELETE_AGENT: ({"agent_id": "integer"}, {"agent_id"}),
         ASK_USER: ({"questions": "array"}, {"questions"}),
+        ATTACH_FILES: ({"paths": "array"}, {"paths"}),
+        PREVIEW_FILE: ({"path": "string"}, {"path"}),
     }
     fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
@@ -172,6 +176,16 @@ def check_schema(client, pi_id, target):
         (EDIT_AGENT, {"agent_id": pi_id, "model_id": "test/other-gpt", "extra": True}),
         (EDIT_AGENT, {"agent_id": target, "provider": "anthropic"}),
         (EDIT_AGENT, {"agent_id": 2**32 - 1, "name": "Unknown agent"}),
+        (ATTACH_FILES, {"paths": []}),
+        (ATTACH_FILES, {"paths": "notes.txt"}),
+        (ATTACH_FILES, {"paths": ["notes.txt"] * 17}),
+        (ATTACH_FILES, {"paths": [1]}),
+        (ATTACH_FILES, {"paths": ["a\0b"]}),
+        (PREVIEW_FILE, {"path": []}),
+        (PREVIEW_FILE, {"path": ""}),
+        (PREVIEW_FILE, {"path": "."}),
+        (PREVIEW_FILE, {"path": "does-not-exist.txt"}),
+        (PREVIEW_FILE, {"path": "notes.txt", "agent_id": target}),
         (ASK_USER, {"questions": []}),
         (ASK_USER, {"questions": [{"question": "No input", "allowFreeform": False}]}),
         (ASK_USER, {"questions": [{"question": "Idle agent cannot ask"}]}),

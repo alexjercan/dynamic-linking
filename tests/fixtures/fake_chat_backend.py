@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
 
@@ -280,6 +281,15 @@ for line in sys.stdin:
             send(type="message_end", message={"role": "assistant", "content": [
                 {"type": "text", "text": "Before the tool."},
             ]})
+        if request["message"] == "Present deliverable":
+            send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": "Before file"}]})
+            send(type="tool_execution_start", toolCallId="pi-prepare", toolName="bash", args={"command": "Prepare artifact"})
+            send(type="tool_execution_end", toolCallId="pi-prepare", toolName="bash", result={"content": []}, isError=False)
+            payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "attach_files", "arguments": {"paths": ["notes.txt"]}}}
+            headers = {AUTHORIZATION: credential, "Content-Type": "application/json"}
+            with urlopen(Request(os.environ[MCP_URL], json.dumps(payload).encode(), headers), timeout=5) as reply_file:
+                assert json.load(reply_file)["result"]["structuredContent"] == {"state": "presented"}
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
              args={"command": "head notes.txt\nprintf 'done\\n'"})
         send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",

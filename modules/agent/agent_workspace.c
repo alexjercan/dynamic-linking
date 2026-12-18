@@ -24,6 +24,20 @@
 #define CATALOG_LOCK "namespaces.lock"
 #define CATALOG_STATE "namespaces.json"
 #define CATALOG_TEMP "namespaces.tmp"
+#define OPEN_FD_PATH "/proc/self/fd/%d"
+
+int agent_open_regular_file(const char *path, struct stat *info) {
+    int handle = open(path, O_PATH | O_CLOEXEC);
+    if (handle < 0) return -1;
+    int fd = -1;
+    if (fstat(handle, info) == 0 && S_ISREG(info->st_mode)) {
+        char descriptor[sizeof OPEN_FD_PATH + 16];
+        snprintf(descriptor, sizeof descriptor, OPEN_FD_PATH, handle);
+        fd = open(descriptor, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    }
+    close(handle);
+    return fd;
+}
 
 static bool private_type(const struct stat *info, mode_t type) {
     return (info->st_mode & S_IFMT) == type && info->st_uid == geteuid() &&

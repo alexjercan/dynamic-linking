@@ -22,6 +22,8 @@ uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
 void agent_mcp_list(Agent_Manager *, Agent_Reply *);
 const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id);
+const char *agent_mcp_present_files(Agent_Manager *, uint32_t caller, bool inline_preview,
+                                    const char *const *paths, size_t count);
 const char *agent_mcp_create(Agent_Manager *, uint32_t sender, const Agent_Request *,
                              uint32_t *id);
 bool agent_mcp_get(Agent_Manager *, uint32_t id, Agent_Summary *);

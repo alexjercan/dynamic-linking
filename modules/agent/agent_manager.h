@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 13u
+#define AGENT_MANAGER_STATE_VERSION 14u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -39,6 +39,9 @@
 #define AGENT_TRANSCRIPT_QUEUED AGENT_RECORD_PREFIX "Queued: "
 /* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
+#define AGENT_TRANSCRIPT_ATTACH AGENT_RECORD_PREFIX "Attach: "
+#define AGENT_TRANSCRIPT_PREVIEW AGENT_RECORD_PREFIX "Preview: "
+#define AGENT_ATTACHMENT_LIMIT 16
 #define AGENT_TOOL_NAME_CAP 96
 #define AGENT_TOOL_HEADING_CAP (AGENT_TOOL_NAME_CAP + 32)
 #define AGENT_TOOL_PREVIEW_CAP 81

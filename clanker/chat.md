@@ -9,17 +9,33 @@ nix develop --command make run
 `make run` sends both registration commands and closes the loader's command
 input. For an interactive command terminal, use `nix develop --command
 fish`, run `make` and `./build/clanker`, then type the registration commands.
-The loader itself starts empty. To register only Agents, type:
-
-```text
-register modules/agent/chat.c modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_markdown.h modules/agent/chat_tool.c modules/agent/chat_tool.h modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent-mcp.ts modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h src/module.h src/command.h src/ui.h vendor/aids.h -- clang -std=c17 -Wall -Wextra -Werror -O2 -fPIC -shared -Wl,-z,defs {source} modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_tool.c -o {output} -lraylib -ljson-c -lcurl -lcrypto -lllhttp -lmd4c -pthread
-```
+The loader itself starts empty. Run `make chat-register` in the development
+shell to print the Agents registration command, then paste it into the loader.
 
 The Agents module owns the registry inside Clanker and launches each provider
 CLI as a child process. The development shell provides the CLIs from
 `llm-agents.nix`. Sign in to the CLIs you want to use. See the
 [agent settings and tools notes](agent-settings.md) for details. Clanker agents
 can also use [Clanker MCP](agent-mcp.md) to work with each other.
+
+## File attachments and previews
+
+Agents can use `attach_files` to show compact file chips or `preview_file` to
+show one file inline. Hover over a chip to see its full path. Click it to open
+or close the preview. Only one chip in each set can be open at a time.
+
+Use the preview header to copy the absolute path, open the file in its default
+app, or enlarge the preview. You can also click an image to enlarge it. Press
+Escape to close the enlarged preview. Use the mouse wheel over long text to
+scroll within the preview.
+
+Clanker keeps file references in chat history, not copies of the files. A
+preview shows the current file at that path. If the file is gone or no longer
+readable, the path remains available to copy. Supported previews include PNG,
+JPEG, WebP, GIF (first frame), UTF-8 text and logs, common source files with
+basic highlighting, and Markdown. Other file types show metadata and file
+actions. Text previews show at most 64 KiB. Images up to 16 MiB and 12 Mi pixels
+can be previewed, subject to a maximum dimension of 8192 pixels.
 
 ## Folders and agents
 

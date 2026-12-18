@@ -4,12 +4,14 @@
 #include "../../src/ui.h"
 #include "agent_manager.h"
 #include "agent_protocol.h"
+#include "chat_file.h"
 #include "chat_markdown.h"
 #include "chat_tool.h"
 #include "connections.h"
 #include "voice_capture.h"
 
 #include <inttypes.h>
+#include <json-c/json.h>
 #include <limits.h>
 #include <raylib.h>
 #include <stdbool.h>
@@ -28,6 +30,15 @@
 #define MESSAGE_COPY_INSET 6
 #define MESSAGE_COPY_FEEDBACK_SECONDS 1.5
 #define BUBBLE_GAP 8
+#define FILE_CHIP_HEIGHT 30
+#define FILE_CHIP_GAP 6
+#define FILE_CHIP_PAD 8
+#define FILE_HEADER_HEIGHT 30
+#define FILE_IMAGE_HEIGHT 420
+#define FILE_TEXT_HEIGHT 220
+#define FILE_ACTION_WIDTH 26
+#define FILE_ICON_SIZE 16
+#define FILE_PREVIEW_PENDING "Loading preview..."
 #define TOOL_ROW_HEIGHT 30
 #define TOOL_ICON_SLOT 24
 #define TOOL_ROW_PAD 8
@@ -124,12 +135,18 @@ typedef struct {
 typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
     int y, height, markdown_rows;
-    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL } kind;
+    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_FILES } kind;
     union {
         Tool_Group group;
         struct { size_t header; Tool_Display display; } call;
     };
 } Transcript_Row;
+typedef struct { size_t byte; int selected, scroll; } File_Row_State;
+static Aids_Array file_states = {.item_size = sizeof(File_Row_State)};
+static Aids_Array file_scroll_areas = {.item_size = sizeof(Rectangle)};
+static char enlarged_file[PATH_MAX];
+static int enlarged_file_scroll;
+static struct { char text[PATH_MAX]; int x, y; } file_tip;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
 static Aids_Array transcript_glyphs = {.item_size = sizeof(Markdown_Glyph)};
 static Aids_String_Builder transcript_tool_text = {.items.item_size = 1};
@@ -229,7 +246,7 @@ static void close_folder_picker(void) {
 }
 
 static bool chat_modal_open(void) {
-    return agent_editor.open || settings_open || folder_picker.path;
+    return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0];
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -373,6 +390,9 @@ static Model_Info model_info(const Agent_Summary *agent) {
 
 __attribute__((destructor)) static void unload(void) {
     connections_destroy(&connections);
+    chat_file_clear();
+    aids_array_free(&file_states);
+    aids_array_free(&file_scroll_areas);
     voice_cancel(&voice);
     close_folder_picker();
     agent_namespaces_destroy(manager);
@@ -428,6 +448,9 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         tool_override = 0;
         group_overrides.count = 0;
         copied_message.until = 0;
+        file_states.count = file_scroll_areas.count = 0;
+        enlarged_file[0] = 0;
+        chat_file_invalidate();
         follow_transcript();
         clear_editor_text(&draft);
     }
@@ -1015,7 +1038,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
-    bool user, queued;
+    bool user, queued, files, inline_preview;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -1024,7 +1047,10 @@ static Chat_Message next_message(const char **cursor) {
     bool is_tool = strncmp(start, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1) == 0;
     result.user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
     result.queued = strncmp(start, AGENT_TRANSCRIPT_QUEUED, sizeof AGENT_TRANSCRIPT_QUEUED - 1) == 0;
+    result.inline_preview = strncmp(start, AGENT_TRANSCRIPT_PREVIEW, sizeof AGENT_TRANSCRIPT_PREVIEW - 1) == 0;
+    result.files = result.inline_preview || strncmp(start, AGENT_TRANSCRIPT_ATTACH, sizeof AGENT_TRANSCRIPT_ATTACH - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
+    else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
     else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
     else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
@@ -1314,6 +1340,401 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
     draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
 }
 
+static bool click(bool hover);
+
+static File_Row_State *file_row_state(size_t byte, bool create) {
+    File_Row_State *states = (File_Row_State *)file_states.items;
+    for (size_t i = 0; i < file_states.count; ++i)
+        if (states[i].byte == byte) return &states[i];
+    if (!create) return NULL;
+    File_Row_State state = {.byte = byte, .selected = -1};
+    if (aids_array_append(&file_states, &state) == AIDS_OK)
+        return (File_Row_State *)file_states.items + file_states.count - 1;
+    notice = "Could not save file preview state.";
+    return NULL;
+}
+
+static File_Row_State *toggle_file_chip(size_t byte, int index) {
+    File_Row_State *state = file_row_state(byte, true);
+    if (state) {
+        state->selected = state->selected == index ? -1 : index;
+        state->scroll = 0;
+        if (byte < transcript_dirty_at) transcript_dirty_at = byte;
+    }
+    return state;
+}
+
+static struct json_object *file_references(Chat_Message message) {
+    char *text;
+    if (aids_string_slice_to_cstr(&message.text, &text) != AIDS_OK) return NULL;
+    struct json_object *paths = json_tokener_parse(text);
+    free(text);
+    if (json_object_is_type(paths, json_type_array) &&
+        json_object_array_length(paths) > 0 && json_object_array_length(paths) <= AGENT_ATTACHMENT_LIMIT) return paths;
+    json_object_put(paths);
+    return NULL;
+}
+
+static const char *file_reference(struct json_object *paths, size_t i) {
+    struct json_object *entry = json_object_array_get_idx(paths, i);
+    if (!json_object_is_type(entry, json_type_string)) return NULL;
+    const char *path = json_object_get_string(entry);
+    size_t len = (size_t)json_object_get_string_len(entry);
+    return path[0] == '/' && len < PATH_MAX && strlen(path) == len ? path : NULL;
+}
+
+static bool file_hover(Rectangle r, int top, int bottom, bool enabled) {
+    Vector2 mouse = GetMousePosition();
+    return enabled && mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, r);
+}
+
+static void file_type_icon(Chat_File_Type type, int x, int cy, Color ink) {
+    if (type == FILE_SOURCE) {
+        DrawLine(x + 5, cy - 4, x + 1, cy, ink);
+        DrawLine(x + 1, cy, x + 5, cy + 4, ink);
+        DrawLine(x + 10, cy - 4, x + 14, cy, ink);
+        DrawLine(x + 14, cy, x + 10, cy + 4, ink);
+    } else {
+        DrawRectangleLines(x + 1, cy - 6, 13, 12, ink);
+        if (type == FILE_IMAGE) {
+            DrawCircle(x + 5, cy - 2, 1, ink);
+            DrawLine(x + 2, cy + 4, x + 8, cy, ink);
+            DrawLine(x + 8, cy, x + 13, cy + 4, ink);
+        } else {
+            DrawLine(x + 4, cy - 2, x + 10, cy - 2, ink);
+            DrawLine(x + 4, cy + 2, x + 10, cy + 2, ink);
+        }
+    }
+}
+
+static void file_chevron(int x, int cy, bool down, Color ink) {
+    if (down) {
+        DrawLine(x - 4, cy - 2, x, cy + 2, ink);
+        DrawLine(x, cy + 2, x + 4, cy - 2, ink);
+    } else {
+        DrawLine(x - 2, cy - 4, x + 2, cy, ink);
+        DrawLine(x + 2, cy, x - 2, cy + 4, ink);
+    }
+}
+
+static int file_text_layout(Chat_File *file, int width);
+
+static int file_body_height(Chat_File *file, int width, int max_height, bool enlarged) {
+    if (file && file->texture.id) {
+        float scale = (float)width / file->width;
+        if (scale > (float)max_height / file->height) scale = (float)max_height / file->height;
+        if (scale > 1) scale = 1;
+        return clamp((int)(file->height * scale), 1, max_height);
+    }
+    if (file && file->text) {
+        int rows = file_text_layout(file, width);
+        int cap = enlarged ? max_height : clamp(ui(FILE_TEXT_HEIGHT), 1, max_height);
+        int line = SMALL_TEXT_SIZE + 4;
+        int pad = ui(FILE_CHIP_PAD);
+        int wanted = clamp(rows, 1, cap / line + 1) * line + 2 * pad + 1;
+        return clamp(wanted, 1, cap);
+    }
+    return ui(FILE_HEADER_HEIGHT);
+}
+
+static void set_file_tip(const char *text, Rectangle r) {
+    snprintf(file_tip.text, sizeof file_tip.text, "%s", text);
+    file_tip.x = (int)r.x;
+    file_tip.y = (int)(r.y + r.height);
+}
+
+static void draw_file_tip(int left, int width, int top, int bottom) {
+    if (!file_tip.text[0]) return;
+    int pad = ui(FILE_CHIP_PAD), size = SMALL_TEXT_SIZE, line = size + 4;
+    int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+    int cols = clamp((width - 2 * pad) / cell, 1, INT_MAX);
+    size_t len = strlen(file_tip.text);
+    int rows = 0, longest = 1;
+    for (size_t i = 0; i < len; ++rows) {
+        size_t end = bubble_row(file_tip.text, i, len, cols);
+        int count = column_at(file_tip.text, i, end);
+        if (count > longest) longest = count;
+        i = end + (end < len && file_tip.text[end] == '\n');
+    }
+    int h = rows * line + 2 * pad, w = clamp(longest * cell + 2 * pad, 1, width);
+    int x = clamp(file_tip.x, left, left + width - w);
+    int y = clamp(file_tip.y, top, bottom - h > top ? bottom - h : top);
+    Rectangle r = {x, y, w, h};
+    DrawRectangleRec(r, clanker_gruber.panel);
+    DrawRectangleLinesEx(r, 1, clanker_gruber.border);
+    for (size_t i = 0; i < len && y < bottom; y += line) {
+        size_t end = bubble_row(file_tip.text, i, len, cols);
+        int px = x + pad;
+        while (i < end) {
+            int bytes, cp = GetCodepointNext(file_tip.text + i, &bytes);
+            DrawTextCodepoint(chat_fonts[size], cp < 32 ? '?' : cp, (Vector2){px, y + pad}, size, clanker_gruber.text);
+            px += cell;
+            i += bytes;
+        }
+        if (i < len && file_tip.text[i] == '\n') ++i;
+    }
+}
+
+typedef enum { FILE_COPY, FILE_OPEN, FILE_EXPAND, FILE_CLOSE } File_Action;
+
+static bool file_action(Rectangle r, File_Action action, int top, int bottom, bool enabled) {
+    static const char *const tips[] = {
+        [FILE_COPY] = "Copy file path", [FILE_OPEN] = "Open in default app",
+        [FILE_EXPAND] = "Enlarge preview", [FILE_CLOSE] = "Close preview",
+    };
+    bool hover = file_hover(r, top, bottom, enabled);
+    over_control |= hover;
+    if (hover) { DrawRectangleRec(r, clanker_gruber.hover); set_file_tip(tips[action], r); }
+    Color ink = !enabled ? clanker_gruber.disabled : hover ? clanker_gruber.accent : clanker_gruber.muted;
+    int x = (int)(r.x + r.width / 2), y = (int)(r.y + r.height / 2);
+    if (action == FILE_COPY) {
+        DrawRectangleLines(x - 2, y - 2, 8, 9, ink);
+        DrawLine(x - 5, y + 3, x - 5, y - 5, ink);
+        DrawLine(x - 5, y - 5, x + 3, y - 5, ink);
+    } else if (action == FILE_CLOSE) {
+        DrawLine(x - 4, y - 4, x + 4, y + 4, ink);
+        DrawLine(x + 4, y - 4, x - 4, y + 4, ink);
+    } else {
+        DrawLine(x + 1, y - 5, x + 5, y - 5, ink);
+        DrawLine(x + 5, y - 5, x + 5, y - 1, ink);
+        DrawLine(x + 5, y - 5, x, y, ink);
+        if (action == FILE_OPEN) {
+            DrawLine(x - 5, y - 3, x - 5, y + 5, ink);
+            DrawLine(x - 5, y + 5, x + 3, y + 5, ink);
+            DrawLine(x + 3, y + 5, x + 3, y + 1, ink);
+        } else {
+            DrawLine(x - 5, y + 5, x - 5, y + 1, ink);
+            DrawLine(x - 5, y + 5, x - 1, y + 5, ink);
+            DrawLine(x - 5, y + 5, x, y, ink);
+        }
+    }
+    return click(hover);
+}
+
+static int plain_file_layout(Chat_File *file, int columns) {
+    int row = 0, col = 0;
+    unsigned quote = 0;
+    bool comment = false, escaped = false;
+    for (const char *p = file->text; *p;) {
+        int bytes, cp = GetCodepointNext(p, &bytes);
+        bool comment_start = cp == '/' && p[1] == '/';
+        p += bytes;
+        if (cp == '\r' && *p == '\n') continue;
+        if (cp == '\n' || cp == '\r') { ++row; col = 0; comment = escaped = false; quote = 0; continue; }
+        if (col >= columns) { ++row; col = 0; }
+        if (cp == '\t') { col = clamp(col + 4 - col % 4, 0, columns); continue; }
+        unsigned style = 0;
+        if (file->type == FILE_SOURCE) {
+            if (!quote && (comment_start || (cp == '#' && !col))) comment = true;
+            if (comment) style = MARKDOWN_DIM;
+            else if (quote || cp == '\'' || cp == '"') {
+                style = MARKDOWN_CODE;
+                if (!quote) quote = (unsigned)cp;
+                else if (quote == (unsigned)cp && !escaped) quote = 0;
+                escaped = cp == '\\' && !escaped;
+            } else if (cp >= '0' && cp <= '9') style = MARKDOWN_HEADING;
+        }
+        Markdown_Glyph glyph = {cp, row, col++, style};
+        if (aids_array_append(&file->glyphs, &glyph) != AIDS_OK) return -1;
+    }
+    return row + 1;
+}
+
+static int file_text_layout(Chat_File *file, int width) {
+    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
+    int columns = clamp((width - 3 * ui(FILE_CHIP_PAD)) / cell, 1, INT_MAX);
+    if (file->columns != columns) {
+        file->glyphs.count = 0;
+        file->glyphs.item_size = sizeof(Markdown_Glyph);
+        file->text_rows = file->type == FILE_MARKDOWN ?
+            chat_markdown_layout(aids_string_slice_from_cstr(file->text), columns, &file->glyphs) : plain_file_layout(file, columns);
+        file->columns = columns;
+    }
+    return file->text_rows;
+}
+
+static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, int *scroll) {
+    int size = SMALL_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
+    int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+    int visible = clamp(((int)box.height - 2 * pad) / line, 1, INT_MAX);
+    int count = file_text_layout(file, (int)box.width);
+    if (count < 0) {
+        fitted_label("Could not lay out file text.", (int)box.x + pad, (int)box.y + line, (int)box.width - 2 * pad, size,
+                     clanker_gruber.muted);
+        return;
+    }
+    int max_scroll = clamp(count - visible, 0, INT_MAX);
+    if (scroll && max_scroll) {
+        Rectangle visible_box = box;
+        if (visible_box.y < top) { visible_box.height -= top - visible_box.y; visible_box.y = top; }
+        if (visible_box.y + visible_box.height > bottom) visible_box.height = bottom - visible_box.y;
+        if (!enlarged_file[0] && visible_box.height > 0) (void)aids_array_append(&file_scroll_areas, &visible_box);
+        if (file_hover(box, top, bottom, enabled)) *scroll -= (int)(GetMouseWheelMove() * 3);
+    }
+    int offset = scroll ? (*scroll = clamp(*scroll, 0, max_scroll)) : 0;
+    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)file->glyphs.items;
+    size_t lo = 0, hi = file->glyphs.count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (glyphs[mid].row < offset) lo = mid + 1;
+        else hi = mid;
+    }
+    for (size_t i = lo; i < file->glyphs.count; ++i) {
+        Markdown_Glyph g = glyphs[i];
+        if (g.row < offset) continue;
+        if (g.row >= offset + visible) break;
+        int x = (int)box.x + pad + g.column * cell, y = (int)box.y + pad + (g.row - offset) * line;
+        if (y + line <= top || y >= bottom || x + cell > box.x + box.width - pad) continue;
+        if (g.style & MARKDOWN_CODE_ROW) continue;
+        if (g.style & MARKDOWN_RULE) {
+            DrawRectangle(x, y + line / 2, (int)(box.x + box.width) - pad - x, 1, clanker_gruber.border);
+            continue;
+        }
+        Color ink = g.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? clanker_gruber.accent :
+                    g.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? tool_accent :
+                    g.style & MARKDOWN_DIM ? clanker_gruber.muted : clanker_gruber.text;
+        DrawTextCodepoint(chat_fonts[size], g.codepoint, (Vector2){x, y}, size, ink);
+        if (g.style & MARKDOWN_STRONG) DrawTextCodepoint(chat_fonts[size], g.codepoint, (Vector2){x + 1, y}, size, ink);
+        if (g.style & MARKDOWN_LINK) DrawRectangle(x, y + size, cell, 1, ink);
+        if (g.style & MARKDOWN_STRIKE) DrawRectangle(x, y + size / 2, cell, 1, ink);
+    }
+    if (max_scroll) {
+        int h = clamp((int)box.height * visible / count, 4, (int)box.height);
+        int y = (int)box.y + ((int)box.height - h) * offset / max_scroll;
+        DrawRectangle((int)(box.x + box.width) - 4, y, 2, h, clanker_gruber.muted);
+    }
+}
+
+static void enlarge_file(const char *path) {
+    strcpy(enlarged_file, path);
+    enlarged_file_scroll = 0;
+}
+
+static int layout_file_preview(const char *path, int x, int y, int width, int max_height, int top, int bottom,
+                               bool draw, bool enabled, bool enlarged, int *scroll) {
+    Chat_File *file = chat_file_find(path);
+    int header = ui(FILE_HEADER_HEIGHT), body = file_body_height(file, width - 2, max_height, enlarged);
+    if (!draw || y >= bottom || y + header + body <= top) return header + body;
+    chat_file_request(path);
+    Rectangle panel = {x, y, width, header + body};
+    DrawRectangleRec(panel, clanker_gruber.panel);
+    DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
+    int pad = ui(FILE_CHIP_PAD), cy = y + header / 2;
+    file_type_icon(chat_file_type(path), x + pad, cy, clanker_gruber.muted);
+    int left = x + 2 * pad + FILE_ICON_SIZE, action = ui(FILE_ACTION_WIDTH);
+    int right = x + width - pad - action;
+    if (file_action((Rectangle){right, y + 1, action, header - 2}, enlarged ? FILE_CLOSE : FILE_EXPAND, top, bottom,
+                    enabled && (enlarged || (file && (file->texture.id || file->text))))) {
+        if (enlarged) { enlarged_file[0] = 0; return header + body; }
+        enlarge_file(path);
+    }
+    right -= action;
+    if (file_action((Rectangle){right, y + 1, action, header - 2}, FILE_OPEN, top, bottom, enabled && file && file->available) &&
+        !chat_file_open_external(path)) notice = "Could not open file in its default application.";
+    right -= action;
+    if (file_action((Rectangle){right, y + 1, action, header - 2}, FILE_COPY, top, bottom, enabled) &&
+        copy_transcript_text(aids_string_slice_from_cstr(path))) notice = "File path copied.";
+    if (file && file->available) {
+        char meta[96];
+        if (file->width) snprintf(meta, sizeof meta, "%d x %d | %" PRId64 " B", file->width, file->height, file->size);
+        else snprintf(meta, sizeof meta, "%" PRId64 " B%s", file->size, file->truncated ? " | Truncated" : "");
+        int mw = text_width(meta, SMALL_TEXT_SIZE);
+        if (right - left > mw + ui(112)) {
+            right -= mw + pad;
+            fitted_label(meta, right, cy, mw, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        }
+    }
+    fitted_label(enlarged ? path : chat_file_name(path), left, cy, right - left - pad, SMALL_TEXT_SIZE, clanker_gruber.text);
+    Rectangle box = {x + 1, y + header, width - 2, body - 1};
+    DrawRectangleRec(box, clanker_gruber.bg);
+    if (file && file->texture.id) {
+        float scale = (float)body / file->height;
+        if (scale > box.width / file->width) scale = box.width / file->width;
+        float w = file->width * scale;
+        Rectangle dest = {box.x + (box.width - w) / 2, box.y, w, file->height * scale};
+        DrawTexturePro(file->texture, (Rectangle){0, 0, file->width, file->height}, dest, (Vector2){0}, 0, WHITE);
+        if (!enlarged) {
+            bool hover = file_hover(dest, top, bottom, enabled);
+            over_control |= hover;
+            if (click(hover)) enlarge_file(path);
+        }
+    } else if (file && file->text) draw_file_text(file, box, top, bottom, enabled, scroll);
+    else fitted_label(file && file->status ? file->status : FILE_PREVIEW_PENDING, x + pad, (int)box.y + body / 2,
+                      width - 2 * pad, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    return header + body;
+}
+
+static int layout_file_row(Chat_Message message, size_t byte, int y, int top, int bottom, bool draw) {
+    struct json_object *paths = file_references(message);
+    int height = ui(FILE_CHIP_HEIGHT), gap = ui(FILE_CHIP_GAP), pad = ui(FILE_CHIP_PAD);
+    if (!paths) {
+        if (draw) fitted_label("Invalid file reference.", chat_margin + pad, y + height / 2,
+                               chat_width - 2 * pad, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        return height + gap;
+    }
+    File_Row_State *state = file_row_state(byte, false);
+    size_t count = json_object_array_length(paths);
+    int selected = message.inline_preview ? 0 : state ? state->selected : -1;
+    int x = chat_margin, right = x + chat_width, dy = 0;
+    bool enabled = draw && !chat_modal_open() && !transcript_scroll.over_resume &&
+                   (sidebar_open || !CheckCollisionPointRec(GetMousePosition(), sidebar_toggle()));
+    if (!message.inline_preview) {
+        for (size_t i = 0; i < count; ++i) {
+            const char *path = file_reference(paths, i);
+            if (!path) continue;
+            const char *name = chat_file_name(path);
+            int adorn = 3 * pad + 2 * FILE_ICON_SIZE;
+            int w = clamp(text_width(name, SMALL_TEXT_SIZE) + adorn, 1, chat_width);
+            if (x != chat_margin && x + w > right) { x = chat_margin; dy += height + gap; }
+            Rectangle chip = {x, y + dy, w, height};
+            if (draw && chip.y + chip.height > top && chip.y < bottom) {
+                bool hover = file_hover(chip, top, bottom, enabled);
+                bool open = selected == (int)i;
+                if (hover) set_file_tip(path, chip);
+                if (click(hover)) state = toggle_file_chip(byte, (int)i);
+                over_control |= hover;
+                DrawRectangleRec(chip, hover ? clanker_gruber.hover : clanker_gruber.panel);
+                DrawRectangleLinesEx(chip, 1, open ? clanker_gruber.accent : clanker_gruber.border);
+                int cy = (int)chip.y + height / 2;
+                Color ink = open ? clanker_gruber.accent : clanker_gruber.muted;
+                file_type_icon(chat_file_type(path), x + pad, cy, ink);
+                fitted_label(name, x + 2 * pad + FILE_ICON_SIZE, cy, w - adorn, SMALL_TEXT_SIZE, clanker_gruber.text);
+                file_chevron(x + w - pad - FILE_ICON_SIZE / 2, cy, open, ink);
+            }
+            x += w + gap;
+        }
+        dy += height + gap;
+    }
+    if (selected >= 0 && (size_t)selected < count) {
+        const char *path = file_reference(paths, (size_t)selected);
+        if (path) {
+            if (draw && !state && y + dy < bottom && y + dy + ui(FILE_HEADER_HEIGHT + FILE_IMAGE_HEIGHT) > top)
+                state = file_row_state(byte, true);
+            dy += layout_file_preview(path, chat_margin, y + dy, chat_width, ui(FILE_IMAGE_HEIGHT), top, bottom,
+                                      draw, enabled, false, state ? &state->scroll : NULL) + gap;
+        }
+    }
+    json_object_put(paths);
+    return dy > 0 ? dy : height + gap;
+}
+
+static void draw_enlarged_file(int bottom) {
+    if (!enlarged_file[0]) return;
+    if (IsKeyPressed(KEY_ESCAPE)) { enlarged_file[0] = 0; return; }
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, Fade(clanker_gruber.bg, 0.9f));
+    int margin = ui(CHAT_MARGIN), width = GetScreenWidth() - 2 * margin;
+    int height = bottom - 2 * margin - ui(FILE_HEADER_HEIGHT);
+    if (width <= 0 || height <= 0) return;
+    int total = layout_file_preview(enlarged_file, margin, 0, width, height, margin, bottom - margin,
+                                    false, true, true, NULL);
+    BeginScissorMode(margin, margin, width, bottom - 2 * margin);
+    file_tip.text[0] = 0;
+    layout_file_preview(enlarged_file, margin, (bottom - total) / 2, width, height, margin, bottom - margin,
+                        true, true, true, &enlarged_file_scroll);
+    if (enlarged_file[0]) draw_file_tip(margin, width, margin, bottom - margin);
+    EndScissorMode();
+}
+
 static bool tool_is_open(uint64_t serial) {
     return all_tools_open != (tool_override == serial);
 }
@@ -1588,6 +2009,9 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     Vector2 mouse = GetMousePosition();
     bool hover = CheckCollisionPointRec(mouse, gutter);
     float wheel = hover || CheckCollisionPointRec(mouse, area) ? GetMouseWheelMove() : 0;
+    const Rectangle *file_areas = (const Rectangle *)file_scroll_areas.items;
+    for (size_t i = 0; wheel && i < file_scroll_areas.count; ++i)
+        if (CheckCollisionPointRec(mouse, file_areas[i])) wheel = 0;
     if (wheel) set_transcript_offset(transcript_scroll.offset - (int)(wheel * ui(TRANSCRIPT_SCROLL_STEP)), max_offset);
     if (key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
     if (key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
@@ -1724,6 +2148,14 @@ static bool measure_transcript(const char *text, int top, int bottom) {
             previous_tool = true;
             continue;
         }
+        if (message.files) {
+            row.kind = TRANSCRIPT_FILES;
+            if (previous_tool) row.y += ui(BUBBLE_GAP);
+            row.height = layout_file_row(message, row.byte, 0, top, bottom, false);
+            if (!append_transcript_row(&row)) goto failed;
+            previous_tool = true;
+            continue;
+        }
         row.markdown_rows = chat_markdown_layout(message.text, bubble_columns(), &transcript_glyphs);
         int chrome = 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP) + (message.queued ? QUEUED_LABEL_HEIGHT : 0);
         if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / line_height) goto failed;
@@ -1781,6 +2213,8 @@ static void draw_transcript(int top, int bottom) {
     Rectangle resume = transcript_resume_button(area);
     transcript_scroll.over_resume = resume_transcript_on_click(resume, transcript_height - (bottom - top), !modal);
     over_control |= active || transcript_scroll.over_resume;
+    file_scroll_areas.count = 0;
+    file_tip.text[0] = 0;
     BeginScissorMode(chat_margin, top, chat_width, bottom - top);
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
     size_t first = first_visible_row(rows, transcript_rows.count, transcript_scroll.offset);
@@ -1800,8 +2234,11 @@ static void draw_transcript(int top, int bottom) {
             Aids_String_Slice details = row->tool_len ? aids_string_slice_from_parts(
                 transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
             layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
+        } else if (row->kind == TRANSCRIPT_FILES) {
+            if (!enlarged_file[0] && y + row->height > top) layout_file_row(message, row->byte, y, top, bottom, true);
         } else draw_markdown_bubble(message, row, y, top, bottom);
     }
+    draw_file_tip(chat_margin, chat_width, top, bottom);
     if (resume.width && transcript_scroll.detached) draw_transcript_resume(resume, transcript_scroll.over_resume);
     EndScissorMode();
     if (transcript_height > bottom - top) {
@@ -2233,15 +2670,15 @@ static void draw_editor(int bottom, bool accept_input) {
 }
 
 // State colors from the reference that are not in the shared palette.
-static const Color working_color = {0x73, 0xc9, 0x36, 255};
+static const Color green_color = {0x73, 0xc9, 0x36, 255};
 typedef struct { const char *label; Color color; } Activity;
 
 static Activity agent_activity(const Agent_Summary *agent) {
     if (agent->waiting) return (Activity){AGENT_STATUS_QUESTION, RED};
     if (!agent->running) return (Activity){AGENT_STATUS_STOPPED, clanker_gruber.muted};
-    if (agent->busy == AGENT_COMPACTING) return (Activity){AGENT_STATUS_COMPACTING, working_color};
-    if (agent->busy) return (Activity){AGENT_STATUS_WORKING, working_color};
-    return (Activity){"Idle", clanker_gruber.accent};
+    if (agent->busy == AGENT_COMPACTING) return (Activity){AGENT_STATUS_COMPACTING, clanker_gruber.accent};
+    if (agent->busy) return (Activity){AGENT_STATUS_WORKING, clanker_gruber.accent};
+    return (Activity){"Idle", green_color};
 }
 
 static void open_settings(void) {
@@ -2254,7 +2691,7 @@ static Activity connection_activity(const ConnectionAccount *account) {
     switch (account->status) {
         case CONNECTION_CHECKING: return (Activity){"Checking...", clanker_gruber.muted};
         case CONNECTION_SIGNED_OUT: return (Activity){"Sign-in required", clanker_gruber.accent};
-        case CONNECTION_CONNECTED: return (Activity){"Connected", working_color};
+        case CONNECTION_CONNECTED: return (Activity){"Connected", green_color};
         case CONNECTION_UNAVAILABLE: break;
     }
     return (Activity){"Unavailable", clanker_gruber.muted};
@@ -3016,6 +3453,14 @@ static void update(float delta_seconds) {
     connections_pump(&connections);
     poll_voice();
     if (!load_chat_fonts()) return;
+    if (chat_file_poll()) {
+        const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+        for (size_t i = 0; i < transcript_rows.count; ++i) {
+            if (rows[i].kind != TRANSCRIPT_FILES) continue;
+            if (rows[i].byte < transcript_dirty_at) transcript_dirty_at = rows[i].byte;
+            break;
+        }
+    }
     int bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
     animation_step = delta_seconds * CONTROL_FADE_RATE;
@@ -3026,9 +3471,13 @@ static void update(float delta_seconds) {
     // Consume this frame's drop even if it missed the composer.
     bool has_drop = IsFileDropped();
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
+    bool file_was_enlarged = enlarged_file[0] != 0;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
-    if (settings_open) {
+    if (file_was_enlarged) {
+        over_control = over_message = over_field = false;
+        draw_enlarged_file(bottom);
+    } else if (settings_open) {
         over_control = false;
         draw_settings(bottom, settings_was_open);
     } else if (folder_picker.path) {

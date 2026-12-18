@@ -1,5 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include "agent_mcp.h"
 
+#include <limits.h>
 #include <string.h>
 
 #define RPC_VERSION "2.0"
@@ -34,6 +36,11 @@
 #define MCP_CREATE "create_agent"
 #define MCP_EDIT "edit_agent"
 #define MCP_ASK "ask_user"
+#define MCP_ATTACH "attach_files"
+#define MCP_PREVIEW "preview_file"
+#define ARG_PATHS "paths"
+#define ARG_PATH "path"
+#define OUT_PRESENTED "presented"
 #define ARG_QUESTIONS "questions"
 #define ARG_QUESTION "question"
 #define ARG_OPTIONS "options"
@@ -91,6 +98,11 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "Configuration changes restart running idle agents and discard their queued messages.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "," SCHEMA_AGENT_SETTINGS "},"
         "\"required\":[\"" ARG_AGENT_ID "\"]}},"
+    "{\"name\":\"" MCP_ATTACH "\",\"description\":\"Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.\","
+        SCHEMA_START "{\"" ARG_PATHS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_ATTACHMENT_LIMIT) ","
+        "\"items\":" SCHEMA_TEXT "}},\"required\":[\"" ARG_PATHS "\"]}},"
+    "{\"name\":\"" MCP_PREVIEW "\",\"description\":\"Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.\","
+        SCHEMA_START "{\"" ARG_PATH "\":" SCHEMA_TEXT "},\"required\":[\"" ARG_PATH "\"]}},"
     "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_GUIDANCE "\","
         SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
         "\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
@@ -359,6 +371,20 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         data = json_object_new_object();
         put_id(data, ARG_AGENT_ID, r.id);
         put_string(data, OUT_STATE, OUT_EDITED);
+    } else if (strcmp(name, MCP_ATTACH) == 0 || strcmp(name, MCP_PREVIEW) == 0) {
+        bool preview = strcmp(name, MCP_PREVIEW) == 0;
+        Json *files = get(args, preview ? ARG_PATH : ARG_PATHS);
+        if (count != 1 || (!preview && !json_object_is_type(files, json_type_array))) goto invalid;
+        size_t length = preview ? 1 : json_object_array_length(files);
+        if (!length || length > AGENT_ATTACHMENT_LIMIT) goto invalid;
+        const char *paths[AGENT_ATTACHMENT_LIMIT];
+        for (size_t i = 0; i < length; ++i) {
+            paths[i] = string(preview ? files : json_object_array_get_idx(files, i), PATH_MAX - 1);
+            if (!paths[i] || !*paths[i]) goto invalid;
+        }
+        error = agent_mcp_present_files(manager, caller, preview, paths, length);
+        data = json_object_new_object();
+        put_string(data, OUT_STATE, OUT_PRESENTED);
     } else if (strcmp(name, MCP_ASK) == 0) {
         Agent_Question question = {0};
         if (!args || !read_questions(args, &question)) goto invalid;

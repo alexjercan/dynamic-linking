@@ -67,11 +67,13 @@ typedef struct {
     char name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
 } Tool_Call;
 
-typedef enum { ROW_ASSISTANT, ROW_USER, ROW_PEER, ROW_TOOL } History_Kind;
+typedef enum { ROW_ASSISTANT, ROW_USER, ROW_PEER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
     [ROW_PEER] = AGENT_TRANSCRIPT_PEER,
+    [ROW_ATTACH] = AGENT_TRANSCRIPT_ATTACH,
+    [ROW_PREVIEW] = AGENT_TRANSCRIPT_PREVIEW,
 };
 
 typedef struct {
@@ -125,7 +127,7 @@ typedef struct {
     char *redirect;
     Aids_String_Builder transcript;
     Aids_Array live, steering, tools, messages;
-    bool turn_has_text;
+    bool turn_has_reply;
     bool auto_compact_attempted;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
@@ -210,7 +212,7 @@ static void answer(void *context, const char *text, bool append) {
     History_Row *last = last_row(a);
     bool ok = append && last && last->kind == ROW_ASSISTANT ? append_text(&last->text, text) :
               add_text_row(&a->live, ROW_ASSISTANT, text);
-    if (ok) a->turn_has_text = true;
+    if (ok) a->turn_has_reply = true;
     else history_error(a);
 }
 
@@ -418,7 +420,7 @@ static void steer_removed(void *context, int64_t request_id) {
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
     size_t start = a->transcript.items.count;
-    if (!append_live(&a->transcript, a, false) || (!a->turn_has_text &&
+    if (!append_live(&a->transcript, a, false) || (!a->turn_has_reply &&
         !append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT, aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT)))) {
         history_error(a);
     }
@@ -435,7 +437,7 @@ static void finish_turn(Agent *a) {
     a->tools.count = 0;
     redact_history(a, &a->transcript, start);
     steer_removed(a, 0);
-    a->turn_has_text = false;
+    a->turn_has_reply = false;
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
     a->question_reply = false;
@@ -1000,6 +1002,49 @@ const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t tar
     if (aids_array_append(&to->messages, &message) != AIDS_OK) return "Could not queue message";
     *message_id = manager->last_message = message.id;
     return NULL;
+}
+
+const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, bool inline_preview,
+                                    const char *const *paths, size_t count) {
+    Agent *a = find_agent(&manager->agents, caller);
+    if (!a) return UNKNOWN_AGENT;
+    if (!count || count > AGENT_ATTACHMENT_LIMIT || (inline_preview && count != 1)) return "Invalid file count.";
+    Json *files = json_object_new_array();
+    const char *error = NULL;
+    if (!files) return AGENT_ALLOCATION_FAILED;
+    for (size_t i = 0; i < count; ++i) {
+        char path[PATH_MAX], resolved[PATH_MAX];
+        int len = paths[i][0] == '/' ? snprintf(path, sizeof path, "%s", paths[i]) :
+                  snprintf(path, sizeof path, "%s/%s", manager->cwd, paths[i]);
+        if (len <= 0 || (size_t)len >= sizeof path || !realpath(path, resolved)) {
+            error = "A file path could not be resolved.";
+            break;
+        }
+        struct stat info;
+        int fd = agent_open_regular_file(resolved, &info);
+        if (fd < 0) {
+            error = "A path is not a readable regular file.";
+            break;
+        }
+        close(fd);
+        Json *entry = json_object_new_string(resolved);
+        if (!entry || json_object_array_add(files, entry) != 0) {
+            json_object_put(entry);
+            error = AGENT_ALLOCATION_FAILED;
+            break;
+        }
+    }
+    if (!error) {
+        const char *body = json_object_to_json_string_ext(files, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+        History_Kind kind = inline_preview ? ROW_PREVIEW : ROW_ATTACH;
+        bool live = a->info.busy && a->info.busy != AGENT_COMPACTING;
+        bool ok = body && (live ? add_text_row(&a->live, kind, body) :
+                  append_record(&a->transcript, history_prefix[kind], aids_string_slice_from_cstr(body)));
+        if (!ok) error = AGENT_ALLOCATION_FAILED;
+        else if (live) a->turn_has_reply = true;
+    }
+    json_object_put(files);
+    return error;
 }
 
 const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agent_Request *r,

@@ -13,6 +13,7 @@
 #include "../../modules/agent/chat.c"
 
 #include <assert.h>
+#include <unistd.h>
 
 static char clipboard[32 * 1024];
 static int key, typed;
@@ -541,6 +542,91 @@ static void test_markdown_transcript(void) {
     aids_array_free(&transcript_rows);
 }
 
+static void test_file_transcript(void) {
+    const char text[] =
+        AGENT_TRANSCRIPT_ASSISTANT "Two files"
+        AGENT_TRANSCRIPT_TOOL "1 Read [Done]\nsource.c\n"
+        AGENT_TRANSCRIPT_ATTACH "[\"/tmp/source.c\",\"/tmp/notes.md\"]"
+        AGENT_TRANSCRIPT_TOOL "2 Write [Done]\nnotes.md\n"
+        AGENT_TRANSCRIPT_PREVIEW "[\"/tmp/notes.md\"]"
+        AGENT_TRANSCRIPT_ASSISTANT "Ready";
+    transcript_dirty_at = 0;
+    chat_width = 180;
+    assert(measure_transcript(text, 0, 300));
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 6);
+    assert(rows[1].kind == TRANSCRIPT_GROUP && rows[1].group.count == 1);
+    assert(rows[2].kind == TRANSCRIPT_FILES);
+    assert(rows[3].kind == TRANSCRIPT_GROUP && rows[3].group.count == 1);
+    assert(rows[4].kind == TRANSCRIPT_FILES && rows[4].height > ui(FILE_CHIP_HEIGHT));
+    size_t attach = rows[2].byte;
+    int collapsed = rows[2].height;
+    assert(!file_row_state(attach, false));
+    assert(toggle_file_chip(attach, 0)->selected == 0);
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    int expanded = rows[2].height;
+    assert(expanded > collapsed);
+    assert(toggle_file_chip(attach, 1)->selected == 1);
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].height == expanded);
+    assert(toggle_file_chip(attach, 1)->selected == -1);
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].height == collapsed);
+    file_states.count = 0;
+    aids_array_free(&transcript_glyphs);
+    aids_array_free(&transcript_rows);
+}
+
+static Chat_File *await_file(const char *path) {
+    assert(!chat_file_find(path));
+    chat_file_request(path);
+    for (int i = 0; i < 500; ++i) {
+        if (chat_file_poll()) break;
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+    }
+    Chat_File *file = chat_file_find(path);
+    assert(file);
+    return file;
+}
+
+static void test_file_loading(const char *directory) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/large.log", directory);
+    FILE *text = fopen(path, "wb");
+    assert(text);
+    for (unsigned i = 0; i < CHAT_FILE_TEXT_LIMIT + 10; ++i) assert(fputc('a', text) != EOF);
+    assert(!fclose(text));
+    Chat_File *file = await_file(path);
+    assert(file->available && file->type == FILE_TEXT && file->truncated && strlen(file->text) == CHAT_FILE_TEXT_LIMIT);
+    assert(!unlink(path));
+    chat_file_invalidate();
+    file = await_file(path);
+    assert(!file->available && file->status && !file->text);
+
+    snprintf(path, sizeof path, "%s/large.webp", directory);
+    FILE *image = fopen(path, "wb");
+    assert(image && !ftruncate(fileno(image), CHAT_FILE_IMAGE_LIMIT + 1) && !fclose(image));
+    file = await_file(path);
+    assert(file->available && file->type == FILE_IMAGE && file->status && !file->texture.id);
+    assert(!unlink(path));
+
+    snprintf(path, sizeof path, "%s/unsupported.bin", directory);
+    FILE *binary = fopen(path, "wb");
+    assert(binary && fputc(0, binary) == 0 && !fclose(binary));
+    file = await_file(path);
+    assert(file->available && file->type == FILE_OTHER && file->status && !file->text);
+    assert(!unlink(path));
+
+    Chat_File source = {.type = FILE_SOURCE, .text = "x = \"value\"; // note", .glyphs.item_size = sizeof(Markdown_Glyph)};
+    assert(plain_file_layout(&source, 80) == 1);
+    assert(has_glyph(&source.glyphs, 'v', MARKDOWN_CODE) && has_glyph(&source.glyphs, 'n', MARKDOWN_DIM));
+    aids_array_free(&source.glyphs);
+    chat_file_invalidate();
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 || argv[1][0] != '/' || setenv("XDG_STATE_HOME", argv[1], 1) != 0) {
         fputs("Use make test-chat-editor to run with temporary state.\n", stderr);
@@ -703,6 +789,8 @@ int main(int argc, char **argv) {
     test_namespace_switch();
     test_markdown();
     test_markdown_transcript();
+    test_file_transcript();
+    test_file_loading(argv[1]);
     test_compact_tool_group();
     test_tool_reports();
     test_auto_compact_threshold();

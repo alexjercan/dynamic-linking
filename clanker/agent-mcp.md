@@ -15,6 +15,8 @@ registration. The loader does not register Agents or start its listener.
 | `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider` | The same `agent_id` and `edited`. |
 | `delete_agent` | `agent_id` | `deleted`. This stops the session, removes it from the registry, and drops its incoming queue. |
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
+| `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
+| `preview_file` | `path`: one file path | `presented`; adds an inline preview to the caller's chat. |
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
@@ -40,6 +42,26 @@ settings change, not that the provider is ready.
 
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
+
+## Present files
+
+Prefer `attach_files` for supporting files and deliverables. Use `preview_file`
+when the content should be visible immediately. For example:
+
+```json
+{"paths":["artifacts/screenshot.webp","src/chat_editor.c"]}
+```
+
+```json
+{"path":"artifacts/screenshot.webp"}
+```
+
+Relative paths start at the calling agent's namespace. Absolute paths can
+point outside that namespace. The files must be readable by Clanker and must
+be regular files. If any path in an attachment batch fails validation, none
+are attached. `presented` confirms that the references were added, not that
+the contents could be decoded. Clanker returns no file contents to the agent.
+See [File attachments and previews](chat.md#file-attachments-and-previews).
 
 ## Questions and delegation
 

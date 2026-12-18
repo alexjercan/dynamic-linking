@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+import base64
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from test_chat import (
     ADD_FOLDER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
     context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
 )
-from test_mcp import LIST_AGENTS, Mcp, SEND
+from test_mcp import ATTACH_FILES, LIST_AGENTS, Mcp, PREVIEW_FILE, SEND
 from test_reload import send, wait_for
 
 
@@ -277,7 +278,16 @@ def test_namespaces(root, display, state_home):
     alias.symlink_to(extra, target_is_directory=True)
     root_build, extra_build = root / "build", extra / "build"
     catalog = state_home / "clanker" / "namespaces.json"
-    with start(root, display, "namespaces", state_home):
+    root_artifact = root / "notes.txt"
+    extra_artifact = extra / "notes.txt"
+    root_artifact.write_text("private-test-root-file-body")
+    extra_artifact.write_text("private-test-extra-file-body")
+    binary = extra / "artifact.bin"
+    binary.write_bytes(b"\0\xff")
+    os.mkfifo(extra / "pipe.txt")
+    image = extra / "artifact.webp"
+    image.write_bytes(base64.b64decode("UklGRjgAAABXRUJQVlA4ICwAAACQAQCdASoMAAcAAgA0JaACdLoAA5gA/vjdX/+Rx/+Rx/+Rx/8jj9SMMXMgAA=="))
+    with start(root, display, "namespaces", state_home) as (app, log):
         first = request(root_build, LIST)
         assert first.ok and first.namespace_id == 1 and not first.count
         before = json.loads(catalog.read_bytes())["folders"]
@@ -292,15 +302,29 @@ def test_namespaces(root, display, state_home):
         a = request(root_build, CREATE, name=b"Root Pi", namespace_id=1, **CONFIGS["pi"])
         assert a.ok and a.id == 1 and a.namespace_id == 1
         prompt(root_build, 1, b"Only in root", b"pi turn 1: Only in root")
+        prompt(root_build, 1, b"Present deliverable", b"pi turn 2: Present deliverable")
         old = request(root_build, GET, 1)
+        live_order = old.transcript.split(b"\x1eYou: Present deliverable", 1)[1]
+        markers = (b"Before file", b"Prepare artifact", b"\x1eAttach: ", b"head notes.txt", b"pi turn 2: Present deliverable")
+        assert [live_order.index(marker) for marker in markers] == sorted(live_order.index(marker) for marker in markers)
         for id, (provider, config) in enumerate(CONFIGS.items(), 1):
             child = request(root_build, CREATE, name=provider.encode(), namespace_id=2, **config)
             assert child.ok and child.namespace_id == 2 and child.id == id
             prompt(root_build, id, b"Only in extra", f"{provider} turn 1: Only in extra".encode())
         assert len(launches(root_build)) == 1
         assert [line.split()[0] for line in launches(extra_build)] == list(CONFIGS)
-        assert [a["name"] for a in Mcp(root_build, 0, "pi").tool(LIST_AGENTS, {})["agents"]] == ["Root Pi"]
-        assert [a["name"] for a in Mcp(extra_build, 0, "pi").tool(LIST_AGENTS, {})["agents"]] == list(CONFIGS)
+        root_client = Mcp(root_build, 0, "pi")
+        extra_client = Mcp(extra_build, 0, "pi")
+        assert [a["name"] for a in root_client.tool(LIST_AGENTS, {})["agents"]] == ["Root Pi"]
+        assert [a["name"] for a in extra_client.tool(LIST_AGENTS, {})["agents"]] == list(CONFIGS)
+        assert root_client.tool(ATTACH_FILES, {"paths": ["notes.txt"]}) == {"state": "presented"}
+        # Batch failure is atomic. Absolute paths outside the namespace are allowed.
+        extra_client.tool(ATTACH_FILES, {"paths": ["notes.txt", "not-found.txt"]}, error=True)
+        extra_client.tool(PREVIEW_FILE, {"path": "pipe.txt"}, error=True)
+        assert extra_client.tool(ATTACH_FILES, {"paths": ["notes.txt", str(root_artifact), "artifact.bin"]}) == {"state": "presented"}
+        assert extra_client.tool(PREVIEW_FILE, {"path": "artifact.webp"}) == {"state": "presented"}
+        assert request(root_build, GET, 1, namespace_id=2).ok
+        wait_for(app, log, "Texture loaded successfully (12x7 | R8G8B8A8 | 1 mipmaps)")
         saved = json.loads(catalog.read_bytes())["folders"]
         assert [entry["path"] for entry in saved] == [str(root), str(extra)]
         assert saved[1]["expanded"] is False
@@ -309,8 +333,14 @@ def test_namespaces(root, display, state_home):
                           history_id=1, history_at=old.history_end)
         assert same_id.namespace_id == 2 and same_id.history_at == 0
         assert b"Only in extra" in same_id.transcript and b"Only in root" not in same_id.transcript
+        assert same_id.transcript.count(b"\x1eAttach: ") == 1
+        assert b"\x1eAttach: " + json.dumps([str(extra_artifact), str(root_artifact), str(binary)], separators=(",", ":")).encode() in same_id.transcript
+        assert b"\x1ePreview: " + json.dumps([str(image)]).encode() in same_id.transcript
+        assert b"private-test-" not in same_id.transcript
         root_again = request(root_build, GET, 1, namespace_id=1)
         assert b"Only in root" in root_again.transcript and b"Only in extra" not in root_again.transcript
+        assert b"\x1eAttach: " + json.dumps([str(root_artifact)]).encode() in root_again.transcript
+        assert b"artifact.webp" not in root_again.transcript
         edited = request(root_build, EDIT, 1, namespace_id=2, name=b"Extra Pi", **CONFIGS["pi"])
         assert edited.ok and edited.namespace_id == 1 and edited.agent(1).name == b"Root Pi"
         assert request(root_build, GET, 1, namespace_id=2).agent(1).name == b"Extra Pi"
@@ -322,6 +352,8 @@ def test_namespaces(root, display, state_home):
         opened = request(root_build, GET)
         assert opened.ok and opened.namespace_id == 2 and opened.id == 1 and opened.agent(1).name == b"Extra Pi"
         assert b"Only in extra" in opened.transcript
+        assert b"\x1eAttach: " in opened.transcript and b"\x1ePreview: " in opened.transcript
+        assert b"private-test-" not in opened.transcript
         assert json.loads(catalog.read_bytes())["folders"][1]["expanded"] is False
         prompt(root_build, 1, b"Resume extra", b"pi turn 2: Resume extra")
         assert session_open(extra_build, 3) == {**session_open(extra_build, 0), "resume": True}
