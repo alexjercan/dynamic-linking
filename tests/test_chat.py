@@ -92,8 +92,8 @@ def request(path, command, id=0, **kwargs):
     return reply
 
 
-def until(check, label):
-    deadline = time.monotonic() + 8
+def until(check, label, *, timeout=8):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = check()
         if result:

@@ -9,6 +9,10 @@ from pathlib import Path
 from test_chat import chat_window, until
 
 
+# AppImage extract-and-run can unpack hundreds of MiB before the app starts.
+STARTUP_TIMEOUT = 60
+
+
 def test_app(executable):
     with chat_window() as (work, display, state_home):
         workspace = work.parent / "standalone-workspace"
@@ -37,7 +41,7 @@ def test_app(executable):
                 return window.returncode == 0
 
             try:
-                until(ready, "standalone Clanker window and workspace catalog")
+                until(ready, "standalone Clanker window and workspace catalog", timeout=STARTUP_TIMEOUT)
                 assert str(workspace) in json.dumps(json.loads(catalog.read_text()))
                 assert "register source" not in log.read_text()
             except AssertionError as error:
