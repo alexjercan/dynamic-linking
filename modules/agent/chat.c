@@ -35,6 +35,9 @@
 #define TRANSCRIPT_SCROLL_STEP 48
 #define TRANSCRIPT_SCROLLBAR_WIDTH 4
 #define TRANSCRIPT_THUMB_MIN 24
+#define TRANSCRIPT_RESUME_WIDTH 242
+#define TRANSCRIPT_RESUME_HEIGHT 34
+#define TRANSCRIPT_RESUME_MARGIN 10
 #define SIDEBAR_WIDTH 360
 #define COMPACT_SIDEBAR_WIDTH 280
 #define NARROW_SIDEBAR_WIDTH 220
@@ -232,7 +235,7 @@ static int sidebar_top;
 static struct {
     int offset;
     float grab;
-    bool detached, dragging;
+    bool detached, dragging, over_resume;
 } transcript_scroll;
 
 static void follow_transcript(void) {
@@ -420,7 +423,6 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
     }
     if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
         clear_editor_text(&draft);
-        if (request->command == AGENT_PROMPT) follow_transcript();
     }
     if (reply->ok && request->command == AGENT_ADD_FOLDER) close_folder_picker();
     if (is_action(request) && !reply->ok) {
@@ -1050,7 +1052,7 @@ static int bubble_columns(void) {
 static void draw_bubble_box(Chat_Message message, int y, int height, int top, int bottom) {
     Rectangle box = {chat_margin, y, chat_width, height};
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
-    bool hover = !chat_modal_open() && !under_toggle &&
+    bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
                  handle_message_hover(message.text, box, top, bottom);
     over_message |= hover;
     Color fill = message.queued ? clanker_gruber.panel : message.user ? clanker_gruber.user : clanker_gruber.surface;
@@ -1089,7 +1091,8 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
     if (draw && width > 0 && y + height > top && y < bottom) {
         Rectangle box = {left, y, width, height};
         bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
-        bool hover = !chat_modal_open() && !under_toggle && handle_message_hover(body, box, top, bottom);
+        bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
+                     handle_message_hover(body, box, top, bottom);
         over_message |= hover;
         DrawRectangleRec(box, hover ? tool_hover : clanker_gruber.bg);
         DrawRectangle(left, y, 2, height, tool_rule);
@@ -1319,7 +1322,8 @@ static int layout_tool_row(Chat_Message message, Aids_String_Slice details, cons
     Rectangle box = {chat_margin, y, chat_width, height};
     Vector2 mouse = GetMousePosition();
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
-    bool hover = !chat_modal_open() && !under_toggle && mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+    bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
+                 mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
     if (hover && expandable) {
         over_message = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -1383,9 +1387,10 @@ static void set_transcript_offset(int offset, int max_offset) {
 static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle track,
                                      int content_height, bool enabled) {
     int max_offset = content_height > (int)area.height ? content_height - (int)area.height : 0;
+    if (!max_offset) { follow_transcript(); return false; }
     transcript_scroll.offset = transcript_scroll.detached ? clamp(transcript_scroll.offset, 0, max_offset) : max_offset;
-    if (!enabled || !max_offset || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) transcript_scroll.dragging = false;
-    if (!enabled || !max_offset) return false;
+    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) transcript_scroll.dragging = false;
+    if (!enabled) return false;
 
     Vector2 mouse = GetMousePosition();
     bool hover = CheckCollisionPointRec(mouse, gutter);
@@ -1406,6 +1411,32 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
         set_transcript_offset(offset, max_offset);
     }
     return hover || transcript_scroll.dragging;
+}
+
+static Rectangle transcript_resume_button(Rectangle area) {
+    int margin = ui(TRANSCRIPT_RESUME_MARGIN), height = ui(TRANSCRIPT_RESUME_HEIGHT);
+    if (!transcript_scroll.detached || area.width <= 2 * margin || area.height < height + 2 * margin)
+        return (Rectangle){0};
+    int width = clamp(ui(TRANSCRIPT_RESUME_WIDTH), 1, (int)area.width - 2 * margin);
+    return (Rectangle){area.x + (area.width - width) / 2, area.y + area.height - height - margin, width, height};
+}
+
+static bool resume_transcript_on_click(Rectangle button, int max_offset, bool enabled) {
+    if (!enabled || transcript_scroll.dragging || !button.width || !CheckCollisionPointRec(GetMousePosition(), button))
+        return false;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) set_transcript_offset(max_offset, max_offset);
+    return true;
+}
+
+static void draw_transcript_resume(Rectangle button, bool hover) {
+    DrawRectangleRec((Rectangle){button.x, button.y + 3, button.width, button.height}, (Color){0, 0, 0, 120});
+    DrawRectangleRec(button, hover ? clanker_gruber.hover : clanker_gruber.panel);
+    DrawRectangleLinesEx(button, 1, hover ? clanker_gruber.accent : clanker_gruber.border);
+    int x = (int)button.x + 17, y = (int)(button.y + button.height / 2);
+    DrawLine(x, y - 5, x, y + 4, clanker_gruber.accent);
+    DrawLine(x - 4, y, x, y + 4, clanker_gruber.accent);
+    DrawLine(x, y + 4, x + 4, y, clanker_gruber.accent);
+    fitted_label("Resume autoscroll", x + 13, y, (int)button.width - 40, SMALL_TEXT_SIZE, clanker_gruber.accent);
 }
 
 static bool measure_transcript(const char *text, int top, int bottom) {
@@ -1483,6 +1514,7 @@ static size_t first_visible_row(const Transcript_Row *rows, size_t count, int of
 }
 
 static void draw_transcript(int top, int bottom) {
+    transcript_scroll.over_resume = false;
     const char *text = (const char *)transcript.items.items;
     if (bottom <= top || !transcript.items.count || !*text) {
         transcript_scroll.dragging = false;
@@ -1502,7 +1534,9 @@ static void draw_transcript(int top, int bottom) {
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
     bool active = update_transcript_scroll(area, gutter, track, transcript_height,
                                            !modal && (!under_toggle || transcript_scroll.dragging));
-    over_control |= active;
+    Rectangle resume = transcript_resume_button(area);
+    transcript_scroll.over_resume = resume_transcript_on_click(resume, transcript_height - (bottom - top), !modal);
+    over_control |= active || transcript_scroll.over_resume;
     BeginScissorMode(chat_margin, top, chat_width, bottom - top);
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
     size_t first = first_visible_row(rows, transcript_rows.count, transcript_scroll.offset);
@@ -1519,6 +1553,7 @@ static void draw_transcript(int top, int bottom) {
             layout_tool_row(message, details, &rows[i].tool_display, y, top, bottom, true, first_tool, last_tool);
         } else draw_markdown_bubble(message, &rows[i], y, top, bottom);
     }
+    if (resume.width && transcript_scroll.detached) draw_transcript_resume(resume, transcript_scroll.over_resume);
     EndScissorMode();
     if (transcript_height > bottom - top) {
         DrawRectangleRec(track, clanker_gruber.panel);

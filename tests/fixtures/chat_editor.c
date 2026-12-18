@@ -251,6 +251,27 @@ static void test_transcript_scroll(void) {
     assert(transcript_scroll.offset == 100);
     update_transcript_scroll(area, gutter, track, 800, true);
     assert(transcript_scroll.offset == 0);
+
+    key = 0;
+    Rectangle resume = transcript_resume_button(area);
+    assert(resume.width > 0 && resume.x > area.x && resume.y + resume.height < area.y + area.height);
+    mouse = (Vector2){resume.x + resume.width / 2, resume.y + resume.height / 2};
+    mouse_pressed = true;
+    assert(!resume_transcript_on_click(resume, 700, false) && transcript_scroll.detached);
+    assert(resume_transcript_on_click(resume, 700, true));
+    assert(transcript_scroll.offset == 700 && !transcript_scroll.detached && !transcript_resume_button(area).width);
+    mouse_pressed = false;
+    update_transcript_scroll(area, gutter, track, 900, true);
+    assert(transcript_scroll.offset == 800);
+
+    set_transcript_offset(120, 800);
+    Agent_Reply sent = view;
+    sent.ok = true;
+    accept_reply(&(Agent_Request){.command = AGENT_PROMPT}, &sent, 0);
+    update_transcript_scroll(area, gutter, track, 1000, true);
+    assert(transcript_scroll.offset == 120 && transcript_scroll.detached);
+    update_transcript_scroll(area, gutter, track, 100, true);
+    assert(!transcript_scroll.detached && !transcript_resume_button(area).width);
 }
 
 static void test_auto_compact_threshold(void) {

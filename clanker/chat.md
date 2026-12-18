@@ -66,9 +66,9 @@ are unchanged.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
   to scroll longer drafts.
 - To scroll the chat, use the mouse wheel, Page Up and Page Down, or the thin
-  scrollbar on the right. Click the track to jump or drag the thumb to the top
-  or bottom. New replies follow the bottom only when you are already there.
-  The top shows the oldest message in the current agent's transcript.
+  scrollbar on the right. Scroll up to hold your place while new replies arrive.
+  Click the floating **Resume autoscroll** button or scroll back to the bottom
+  to jump to the latest reply and follow new output.
 - Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
   and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
