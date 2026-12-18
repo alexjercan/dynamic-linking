@@ -583,7 +583,7 @@ int main(void) {
     SetExitKey(KEY_NULL);
     SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);
-    if (!clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE)) {
+    if (!clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE, CLANKER_FONT_PATH)) {
         aids_string_builder_free(&input.line);
         close_registry(&registry);
         CloseWindow();

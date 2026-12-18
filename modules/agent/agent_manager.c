@@ -123,7 +123,7 @@ struct Agent_Manager {
     Aids_Array agents;
     uint32_t selected, last_id, last_message, last_question;
     char cwd[PATH_MAX];
-    const char *application_cwd;
+    const char *resources;
     Child *retired;
     Agent_Mcp_Http *mcp;
     Agent_Workspace workspace;
@@ -873,7 +873,7 @@ static bool start_agent(Agent *a) {
     Agent_Mcp mcp = {agent_mcp_http_url(a->manager->mcp), a->authorization};
     Agent_Launch launch = {0};
     if (!agent_protocol_prepare_launch(&launch, a->info.provider, a->info.model, a->info.thinking,
-                                       a->manager->application_cwd, a->session_id, a->resume, mcp, environ)) {
+                                       a->manager->resources, a->session_id, a->resume, mcp, environ)) {
         status(a, "Could not prepare CLI launch and MCP registration");
         stop_agent(a);
         return false;
@@ -1719,14 +1719,14 @@ static void free_manager(Agent_Manager *manager) {
     free(manager);
 }
 
-static Agent_Manager *agent_manager_create(const char *cwd, const char *application_cwd) {
+static Agent_Manager *agent_manager_create(const char *cwd, const char *resources) {
     Agent_Manager *manager = calloc(1, sizeof *manager);
     if (!manager) {
         aids_log(AIDS_ERROR, "Agents: Could not allocate the registry");
         return NULL;
     }
     memcpy(manager->cwd, cwd, strlen(cwd) + 1);
-    manager->application_cwd = application_cwd;
+    manager->resources = resources;
     aids_array_init(&manager->agents, sizeof(Agent *));
     if (!agent_workspace_open(&manager->workspace, manager->cwd)) {
         aids_log(AIDS_ERROR, "Agents: Could not lock workspace state: %s", strerror(errno));
@@ -1874,7 +1874,7 @@ typedef struct {
 
 struct Agent_Namespaces {
     Aids_Array folders;
-    char application_cwd[PATH_MAX];
+    char resources[PATH_MAX];
     uint32_t launch, active;
 };
 
@@ -1956,11 +1956,14 @@ static bool catalog_update(const char *path, bool add, const char *key, Json *va
     return ok;
 }
 
-Agent_Namespaces *agent_namespaces_open(void) {
+Agent_Namespaces *agent_namespaces_open(const char *resources) {
     Agent_Namespaces *spaces = calloc(1, sizeof *spaces);
     if (!spaces) return NULL;
-    char *cwd = spaces->application_cwd;
-    if (!getcwd(cwd, sizeof spaces->application_cwd)) { free(spaces); return NULL; }
+    char cwd[PATH_MAX];
+    if (!getcwd(cwd, sizeof cwd) || !realpath(resources, spaces->resources)) {
+        free(spaces);
+        return NULL;
+    }
     aids_array_init(&spaces->folders, sizeof(Namespace));
     Agent_Workspace store;
     Json *document, *folders;
@@ -2007,7 +2010,7 @@ Agent_Namespaces *agent_namespaces_open(void) {
         if (folder->closed) continue;
         char canonical[PATH_MAX];
         if (id == spaces->launch || (canonical_folder(folder->path, canonical) && !strcmp(folder->path, canonical)))
-            folder->manager = agent_manager_create(folder->path, cwd);
+            folder->manager = agent_manager_create(folder->path, spaces->resources);
         if (id == spaces->launch && !folder->manager) goto failed;
     }
     if (!saved_selection && !namespace_at(spaces, spaces->launch)->closed) active = spaces->launch;
@@ -2076,7 +2079,7 @@ static const char *namespace_add(Agent_Namespaces *spaces, const char *path) {
     Namespace *known = namespace_at(spaces, namespace_find(spaces, canonical));
     if (known && !known->closed) return "Folder is already in the sidebar.";
     if (!known && spaces->folders.count >= NAMESPACE_LIMIT) return "The folder catalog is full.";
-    Agent_Manager *manager = agent_manager_create(canonical, spaces->application_cwd);
+    Agent_Manager *manager = agent_manager_create(canonical, spaces->resources);
     if (!manager) return "Could not open the folder's agent state. See the terminal.";
     if (known) {
         if (!catalog_update(canonical, false, NAMESPACE_CLOSED, json_object_new_boolean(false))) {

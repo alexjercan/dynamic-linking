@@ -83,7 +83,7 @@ static void test_dropped_file_paths(void) {
 }
 
 static void test_composer_actions(void) {
-    manager = agent_namespaces_open();
+    manager = agent_namespaces_open(".");
     assert(manager);
     view.id = 1;
     set_editor_text(&draft, "Keep this draft");

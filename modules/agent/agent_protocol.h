@@ -105,7 +105,7 @@ bool agent_protocol_valid_session(const char *provider, const char *id);
  * until then. Never log argv or envp. Failure leaves launch zero-initialized. */
 bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                                    const char *model, const char *thinking,
-                                   const char *application_cwd, const char *id, bool resume, Agent_Mcp mcp, char *const envp[]);
+                                   const char *resources, const char *id, bool resume, Agent_Mcp mcp, char *const envp[]);
 void agent_protocol_free_launch(Agent_Launch *launch);
 
 #endif

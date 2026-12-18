@@ -183,7 +183,7 @@ typedef struct {
 } Agent_Namespace_View;
 
 /* Use on the window thread only. No callbacks are retained across reloads. */
-Agent_Namespaces *agent_namespaces_open(void);
+Agent_Namespaces *agent_namespaces_open(const char *resources);
 void agent_namespaces_destroy(Agent_Namespaces *spaces);
 void agent_namespaces_tick(Agent_Namespaces *spaces);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);

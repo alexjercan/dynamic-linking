@@ -4,6 +4,7 @@
 #include "../../src/ui.h"
 #include "agent_manager.h"
 #include "agent_protocol.h"
+#include "chat.h"
 #include "chat_file.h"
 #include "chat_markdown.h"
 #include "chat_tool.h"
@@ -305,7 +306,9 @@ static Font chat_fonts[CLOSE_ICON_SIZE + 1];
 static const int chat_font_sizes[] = {
     CHAT_TEXT_SIZE, LABEL_SIZE, SIDEBAR_TITLE_SIZE, CLOSE_ICON_SIZE,
 };
-static bool tried_font, font_ready;
+static bool tried_font, font_ready, shut_down;
+static const char *chat_resources = ".";
+static int host_bottom_inset = CLANKER_STATUS_HEIGHT;
 static float ui_scale;
 static int chat_width, chat_margin, line_height, cell_width;
 static int sidebar_width;
@@ -316,11 +319,17 @@ static struct { size_t byte; double until; } copied_message;
 static bool load_chat_fonts(void) {
     if (tried_font) return font_ready;
     tried_font = true;
+    char path[PATH_MAX];
+    int len = snprintf(path, sizeof path, "%s/%s", chat_resources, CLANKER_FONT_PATH);
+    if (len < 0 || (size_t)len >= sizeof path) {
+        TraceLog(LOG_ERROR, "Chat font path is too long");
+        return false;
+    }
     // Rasterize each size directly instead of shrinking a large glyph atlas.
     for (size_t i = 0; i < sizeof chat_font_sizes / sizeof chat_font_sizes[0]; ++i) {
         int size = chat_font_sizes[i];
         Font font;
-        if (!clanker_load_ui_font(&font, size)) return false;
+        if (!clanker_load_ui_font(&font, size, path)) return false;
         SetTextureFilter(font.texture, TEXTURE_FILTER_POINT);
         chat_fonts[size] = font;
     }
@@ -412,7 +421,9 @@ static Model_Info model_info(const Agent_Summary *agent) {
     return (Model_Info){aids_string_slice_from_cstr("n/a"), agent->model};
 }
 
-__attribute__((destructor)) static void unload(void) {
+void clanker_chat_shutdown(void) {
+    if (shut_down) return;
+    shut_down = true;
     connections_destroy(&connections);
     chat_file_clear();
     aids_array_free(&file_states);
@@ -433,6 +444,16 @@ __attribute__((destructor)) static void unload(void) {
         Font font = chat_fonts[chat_font_sizes[i]];
         if (font.texture.id) UnloadFont(font);
     }
+}
+
+__attribute__((destructor)) static void unload(void) {
+    clanker_chat_shutdown();
+}
+
+bool clanker_chat_start_standalone(const char *resources) {
+    chat_resources = resources;
+    host_bottom_inset = 0;
+    return load_chat_fonts();
 }
 
 static void *reload_state(uint32_t *version) {
@@ -3842,7 +3863,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
 static void update(float delta_seconds) {
     if (!manager && !tried_manager) {
         tried_manager = true;
-        manager = agent_namespaces_open();
+        manager = agent_namespaces_open(chat_resources);
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
     if (manager) agent_namespaces_tick(manager);
@@ -3857,7 +3878,7 @@ static void update(float delta_seconds) {
             break;
         }
     }
-    int bottom = GetScreenHeight() - CLANKER_STATUS_HEIGHT;
+    int bottom = GetScreenHeight() - host_bottom_inset;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
     animation_step = delta_seconds * CONTROL_FADE_RATE;
     over_field = over_message = over_control = false;

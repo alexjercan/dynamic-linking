@@ -211,7 +211,7 @@ static void draw_targets(const struct ClankerHost *host, size_t active, int bar_
 static bool overlay(const struct ClankerHost *host) {
     if (!tried_font) {
         tried_font = true;
-        font_ready = clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE);
+        font_ready = clanker_load_ui_font(&font, CLANKER_FONT_ATLAS_SIZE, CLANKER_FONT_PATH);
     }
     if (!font_ready) return false;
     size_t active = 0;

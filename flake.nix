@@ -1,5 +1,5 @@
 {
-  description = "C Flake using flake parts";
+  description = "Dynamic linking development loader and Clanker chat app";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -38,6 +38,12 @@
           overlays = [inputs.llm-agents.overlays.shared-nixpkgs];
           config.allowUnfree = true;
           config.cudaSupport.enable = true;
+        };
+
+        packages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux rec {
+          clanker = pkgs.callPackage ./projects/clanker/package.nix {};
+          clanker-portable = clanker.override {portable = true;};
+          default = clanker;
         };
 
         devShells.default =

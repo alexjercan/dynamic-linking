@@ -1,6 +1,8 @@
 # Chat with Clanker
 
-From the repository root, build and launch with the status bar and Agents:
+Run the [standalone Clanker app](packaging.md) with `nix run .#clanker`.
+For hot reload during development, launch the loader with the status bar and
+Agents from the repository root:
 
 ```fish
 nix develop --command make run

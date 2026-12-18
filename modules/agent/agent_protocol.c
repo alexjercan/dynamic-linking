@@ -414,7 +414,7 @@ void agent_protocol_free_launch(Agent_Launch *launch)
 
 bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                                    const char *model, const char *thinking,
-                                   const char *application_cwd, const char *id, bool resume, Agent_Mcp mcp, char *const envp[])
+                                   const char *resources, const char *id, bool resume, Agent_Mcp mcp, char *const envp[])
 {
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || !envp ||
@@ -434,10 +434,10 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                  CLAUDE_ARG_STRICT_MCP_CONFIG, CLAUDE_ARG_MCP_CONFIG, launch->config_or_extension);
         return true;
     case PI: {
-        if (!application_cwd || application_cwd[0] != '/') break;
+        if (!resources || resources[0] != '/') break;
         char *separator = strchr(m, AGENT_PI_MODEL_SEPARATOR);
         launch->pi_provider = strndup(m, (size_t)(separator - m));
-        launch->config_or_extension = join_strings(application_cwd, PI_MCP_EXTENSION_PATH);
+        launch->config_or_extension = join_strings(resources, PI_MCP_EXTENSION_PATH);
         if (!launch->pi_provider || !launch->config_or_extension ||
             access(launch->config_or_extension, R_OK) != 0 || !pi_mcp_env(launch, mcp, envp)) break;
         SET_ARGV(launch->argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,

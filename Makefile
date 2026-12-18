@@ -1,5 +1,10 @@
 CC = clang
 CFLAGS = -std=c17 -Wall -Wextra -Werror -O2
+PREFIX ?= /usr/local
+CLANKER_MESA_LIB ?=
+CLANKER_APP_LIBS = $(if $(CLANKER_MESA_LIB),-L$(CLANKER_MESA_LIB) -Xlinker -rpath -Xlinker $(CLANKER_MESA_LIB) \
+	-Xlinker --no-as-needed -l:libGLX_mesa.so.0 -l:libEGL_mesa.so.0 -Xlinker --as-needed)
+APPIMAGE_BUNDLER = github:NixOS/bundlers/6280d8d15df60a63548a057130ac7fb5b5106c8b\#toAppImage
 RAYLIB_CFLAGS = $(shell pkg-config --cflags raylib)
 RAYLIB_LIBS = $(shell pkg-config --libs raylib)
 JSON_CFLAGS = $(shell pkg-config --cflags json-c)
@@ -22,7 +27,7 @@ LOADER_HDR = src/module.h src/command.h src/ui.h
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
 CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c
-CHAT_HDR = $(AGENT_HDR) modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h
+CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
 CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS)
 CHAT_FLAGS = $(CHAT_CFLAGS) -fPIC -shared -Wl,-z,defs
@@ -30,7 +35,7 @@ CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS)
 
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
-.PHONY: all run chat-register test-chat-editor
+.PHONY: all run chat-register test-chat-editor clanker-app clanker-appimage install-clanker
 all: build/clanker
 
 run: all
@@ -56,6 +61,23 @@ build/test-voice.so: tests/fixtures/voice.c $(CHAT_MODULE) $(CHAT_WATCH) Makefil
 build/agents.so: $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
 	$(CC) $(CHAT_FLAGS) $(LDFLAGS) $(CHAT_MODULE) $(CHAT_SRC) -o $@ $(CHAT_LIBS)
+
+clanker-app: build/clanker-app
+
+build/clanker-app: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
+
+clanker-appimage:
+	mkdir -p build
+	nix bundle --bundler '$(APPIMAGE_BUNDLER)' '.#clanker-portable' -o build/clanker-appimage-result
+	install -m755 build/clanker-appimage-result build/Clanker.AppImage
+
+install-clanker: clanker-app
+	install -Dm755 build/clanker-app '$(DESTDIR)$(PREFIX)/bin/clanker'
+	install -Dm755 build/agents.so '$(DESTDIR)$(PREFIX)/lib/agents.so'
+	install -Dm644 assets/Iosevka-Term.ttf '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-Term.ttf'
+	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
+	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'
 
 build/clanker: src/main.c $(LOADER_HDR) src/command_parse.h vendor/aids.h Makefile
 	mkdir -p build
