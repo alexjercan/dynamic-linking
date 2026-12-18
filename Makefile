@@ -30,16 +30,26 @@ CHAT_MODULE = modules/agent/chat.c
 CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c
 CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
-CHAT_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS)
+CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS)
+CHAT_COMMON_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) -lm
+CHAT_CFLAGS = $(CHAT_COMMON_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 CHAT_FLAGS = $(CHAT_CFLAGS) -fPIC -shared -Wl,-z,defs
-CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) -lm -pthread
+CHAT_LIBS = $(CHAT_COMMON_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -pthread
+
+WINDOWS_RC ?= windres
+WINDOWS_LLHTTP_DIR ?= build/windows-deps/llhttp
+WINDOWS_LLHTTP_OBJ = $(addprefix build/windows/llhttp-,api.o http.o llhttp.o)
+WINDOWS_PLATFORM_SRC = modules/agent/platform_process_windows.c modules/agent/platform_file_windows.c modules/agent/platform_socket_windows.c
+WINDOWS_CHAT_SRC = $(filter-out $(AGENT_PLATFORM_SRC),$(CHAT_SRC)) $(WINDOWS_PLATFORM_SRC)
+WINDOWS_BIN = build/windows/bin
+WINDOWS_SHARE = build/windows/share/clanker
 
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_folder_menu
 
-.PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker
+.PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker
 
 run: all
@@ -85,6 +95,28 @@ install-clanker: clanker-app
 	install -Dm644 assets/Iosevka-Term.ttf '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-Term.ttf'
 	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
 	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'
+
+clanker-windows: $(WINDOWS_BIN)/clanker.exe
+	install -Dm644 assets/Iosevka-Term.ttf $(WINDOWS_SHARE)/assets/Iosevka-Term.ttf
+	install -Dm644 assets/Iosevka-LICENSE.md $(WINDOWS_SHARE)/assets/Iosevka-LICENSE.md
+	install -Dm644 $(PI_EXTENSION) $(WINDOWS_SHARE)/$(PI_EXTENSION)
+
+$(WINDOWS_LLHTTP_OBJ): build/windows/llhttp-%.o: $(WINDOWS_LLHTTP_DIR)/src/%.c $(WINDOWS_LLHTTP_DIR)/include/llhttp.h
+	mkdir -p build/windows
+	$(CC) -std=c17 -O2 -I$(WINDOWS_LLHTTP_DIR)/include -c $< -o $@
+
+$(WINDOWS_BIN)/agents.dll: $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) $(CHAT_HDR) $(LOADER_HDR) vendor/aids.h Makefile $(WINDOWS_LLHTTP_OBJ)
+	mkdir -p $(WINDOWS_BIN)
+	$(CC) $(CHAT_COMMON_CFLAGS) -DCLANKER_BUILD_DLL -I$(WINDOWS_LLHTTP_DIR)/include $(LDFLAGS) -shared \
+	    -Wl,--out-implib,build/windows/libagents.dll.a $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) \
+	    $(WINDOWS_LLHTTP_OBJ) -o $@ $(CHAT_COMMON_LIBS) -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32
+
+build/windows/clanker-res.o: projects/clanker/windows.rc projects/clanker/windows.manifest
+	mkdir -p build/windows
+	$(WINDOWS_RC) $< $@
+
+$(WINDOWS_BIN)/clanker.exe: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h $(WINDOWS_BIN)/agents.dll build/windows/clanker-res.o Makefile
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) -mwindows $< build/windows/clanker-res.o -o $@ -Lbuild/windows -lagents $(RAYLIB_LIBS)
 
 build/clanker: src/main.c $(LOADER_HDR) src/command_parse.h vendor/aids.h Makefile
 	mkdir -p build

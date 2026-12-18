@@ -1,5 +1,3 @@
-#define _XOPEN_SOURCE 700
-
 #include "../../src/module.h"
 #include "../../src/ui.h"
 #include "../../modules/agent/chat.h"
@@ -16,10 +14,10 @@
 #define RESOURCE_DIR "../share/clanker"
 
 int main(void) {
-    char path[PATH_MAX], resources[PATH_MAX];
+    char resources[PATH_MAX];
     const char *app = GetApplicationDirectory();
-    int len = app && *app ? snprintf(path, sizeof path, "%s/%s", app, RESOURCE_DIR) : -1;
-    if (len < 0 || (size_t)len >= sizeof path || !realpath(path, resources)) {
+    int len = app && *app ? snprintf(resources, sizeof resources, "%s/%s", app, RESOURCE_DIR) : -1;
+    if (len < 0 || (size_t)len >= sizeof resources || !DirectoryExists(resources)) {
         fputs("Clanker: Could not locate the installed resources.\n", stderr);
         return EXIT_FAILURE;
     }

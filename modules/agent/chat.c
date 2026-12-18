@@ -2585,7 +2585,7 @@ static Model_Option model_option(size_t i) {
 
 static void select_harness(size_t h) {
     size_t old = agent_editor.harness;
-    if (old == h) return;
+    if (old == h || h >= COUNT_OF(harnesses)) return;
     const char *level = old < COUNT_OF(harnesses) && agent_editor.thinking < harnesses[old].level_count ?
                         harnesses[old].levels[agent_editor.thinking] : AGENT_THINKING_MEDIUM;
     agent_editor.harness = h;

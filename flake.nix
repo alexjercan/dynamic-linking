@@ -33,6 +33,12 @@
         clankerShell = pkgs.mkShell.override {stdenv = pkgs.llvmPackages.stdenv;};
         clankerTools = [pkgs.pkg-config pkgs.xdotool];
         clankerLibraries = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib];
+        # GitHub runners do not have the NixOS /run/opengl-driver mount.
+        headlessGraphics = {
+          LD_LIBRARY_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib";
+          LIBGL_DRIVERS_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib/dri";
+          __GLX_VENDOR_LIBRARY_NAME = "mesa";
+        };
       in {
         # Per-system attributes can be defined here. The self' and inputs'
         # module parameters provide easy access to attributes of the same
@@ -61,18 +67,14 @@
             buildInputs = clankerLibraries;
           };
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          ci = clankerShell {
+          ci = clankerShell (headlessGraphics // {
             nativeBuildInputs = clankerTools ++ [pkgs.python3 pkgs.xorg-server];
             buildInputs = clankerLibraries;
-            # GitHub runners do not have the NixOS /run/opengl-driver mount.
-            LD_LIBRARY_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib";
-            LIBGL_DRIVERS_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib/dri";
-            __GLX_VENDOR_LIBRARY_NAME = "mesa";
-          };
+          });
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          windows = pkgs.mkShell {
-            packages = [pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3];
-          };
+          windows = pkgs.mkShell (headlessGraphics // {
+            packages = [pkgs.pkgsCross.mingw-ucrt-x86_64.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3 pkgs.pkg-config pkgs.xorg-server pkgs.xdotool];
+          });
         };
       };
     };

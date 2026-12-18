@@ -398,6 +398,17 @@ static bool opened_session(void *context, const char *id) {
     return true;
 }
 
+static char *find_bytes(char *text, size_t size, const char *needle, size_t length) {
+    if (!length) return text;
+    while (size >= length) {
+        char *hit = memchr(text, (unsigned char)needle[0], size - length + 1);
+        if (!hit || !memcmp(hit, needle, length)) return hit;
+        size -= (size_t)(hit - text) + 1;
+        text = hit + 1;
+    }
+    return NULL;
+}
+
 static void redact_history(const Agent *a, Aids_String_Builder *history, size_t start) {
     if (!a->authorization[0]) return;
     const char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
@@ -407,7 +418,7 @@ static void redact_history(const Agent *a, Aids_String_Builder *history, size_t 
     // Tool details or assistant text can echo the credential. This also covers
     // a token assembled from several streaming chunks.
     while (left >= length) {
-        char *hit = memmem(text, left, token, length);
+        char *hit = find_bytes(text, left, token, length);
         if (!hit) break;
         memset(hit, '*', length);
         left -= (size_t)(hit - text) + length;
@@ -508,7 +519,7 @@ static void set_peer_state(Agent *a, History_Kind kind, uint64_t serial, Agent_T
     int n = snprintf(prefix, sizeof prefix, "%s%" PRIu64 " ",
                      kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN, serial);
     if (!a->transcript.items.count) return;
-    char *body = memmem(a->transcript.items.items, a->transcript.items.count, prefix, (size_t)n);
+    char *body = find_bytes((char *)a->transcript.items.items, a->transcript.items.count, prefix, (size_t)n);
     if (!body || body[n] == (char)('0' + state)) return;
     body[n] = (char)('0' + state);
     a->history_patch_at = (size_t)(body - (char *)a->transcript.items.items);

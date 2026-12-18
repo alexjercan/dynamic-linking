@@ -1,4 +1,4 @@
-"""Cross-compile the Windows process and socket backends and test them under Wine."""
+"""Cross-compile the Windows platform backends and test them under Wine."""
 
 import os
 from pathlib import Path
@@ -15,7 +15,8 @@ def main():
         subprocess.run([
             "x86_64-w64-mingw32-gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-municode",
             "tests/fixtures/windows_platform.c", "modules/agent/platform_process_windows.c",
-            "modules/agent/platform_socket_windows.c", "-o", executable, "-lbcrypt", "-lws2_32",
+            "modules/agent/platform_socket_windows.c", "modules/agent/platform_file_windows.c",
+            "-o", executable, "-lbcrypt", "-lws2_32", "-lshell32", "-lole32", "-luuid", "-ladvapi32",
         ], cwd=ROOT, check=True, timeout=60)
         env = os.environ | {
             "WINEPREFIX": str(work / "wine"),

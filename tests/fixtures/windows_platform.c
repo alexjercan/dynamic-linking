@@ -22,6 +22,12 @@
 #define STILL_ACTIVE_EXIT_CODE 259
 #define BLOCK_SIZE (560u * 1024u)
 #define LOOPBACK_TEXT "clanker test frame"
+#define FILE_CONTENT "clanker file fixture"
+#define STATE_APP "clanker-windows-file-test"
+#define STATE_KEY "workspace"
+#define STATE_NAME "agents.json"
+#define STATE_TEMP "agents.tmp"
+#define LOCK_NAME "agents.lock"
 
 static char *utf8(const wchar_t *text) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, NULL, 0, NULL, NULL);
@@ -249,6 +255,46 @@ static void test_socket(void) {
 }
 
 
+static void test_files(void) {
+    wchar_t current[NAME_CAP], path[NAME_CAP + 32];
+    DWORD size = GetCurrentDirectoryW(NAME_CAP, current);
+    assert(size > 0 && size < NAME_CAP);
+    assert(swprintf(path, NAME_CAP + 32, L"%ls\\fixture-\u00f1.txt", current) > 0);
+    HANDLE fd = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(fd != INVALID_HANDLE_VALUE);
+    write_all(fd, FILE_CONTENT, sizeof FILE_CONTENT);
+    CloseHandle(fd);
+    char *text_path = utf8(path);
+    char resolved[4 * NAME_CAP];
+    assert(platform_path_is_absolute(text_path));
+    assert(platform_path_resolve(text_path, resolved, sizeof resolved));
+    Platform_File_Info info;
+    Platform_File *file = platform_file_open(resolved, &info);
+    if (!file) perror("platform_file_open");
+    assert(file && info.size == sizeof FILE_CONTENT);
+    char bytes[sizeof FILE_CONTENT];
+    assert(platform_file_read(file, bytes, sizeof bytes) == sizeof bytes && !memcmp(bytes, FILE_CONTENT, sizeof bytes));
+    platform_file_close(file);
+    free(text_path);
+    assert(DeleteFileW(path));
+
+    Platform_State *state = platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME);
+    if (!state) perror("platform_state_open");
+    assert(state);
+    assert(!platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME) && errno == EBUSY);
+    char *data;
+    size_t length;
+    assert(platform_state_read(state, STATE_NAME, &data, &length, 1024) && !data && !length);
+    assert(platform_state_replace(state, STATE_NAME, STATE_TEMP, "{}", 2));
+    assert(platform_state_replace(state, STATE_NAME, STATE_TEMP, "{\"x\":1}", 7));
+    platform_state_close(state);
+    state = platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME);
+    assert(state && platform_state_read(state, STATE_NAME, &data, &length, 1024));
+    assert(length == 7 && !memcmp(data, "{\"x\":1}", 7));
+    free(data);
+    platform_state_close(state);
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc > 1) {
         if (!wcscmp(argv[1], L"--echo")) return child_echo(argc, argv);
@@ -271,5 +317,7 @@ int wmain(int argc, wchar_t **argv) {
     puts("PASS: Win32 process arguments, Unicode environment and workspace, nonblocking I/O, EOF, and job cleanup");
     test_socket();
     puts("PASS: Winsock loopback listener, nonblocking accept, peek, transfer, and EOF");
+    test_files();
+    puts("PASS: Windows Unicode files, private workspace locking, replacement, and reopen");
     return 0;
 }

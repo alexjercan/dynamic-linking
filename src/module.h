@@ -8,6 +8,11 @@
 
 #define CLANKER_ABI 1u
 #define CLANKER_ENTRY_SYMBOL "clanker_module"
+#if defined(_WIN32) && defined(CLANKER_BUILD_DLL)
+#define CLANKER_MODULE_API __declspec(dllexport)
+#else
+#define CLANKER_MODULE_API
+#endif
 
 struct ClankerTargetStatus {
     const char *source;
@@ -41,7 +46,7 @@ extern "C" {
 #endif
 
 typedef const struct ClankerModule *(*ClankerEntry)(void);
-const struct ClankerModule *clanker_module(void);
+CLANKER_MODULE_API const struct ClankerModule *clanker_module(void);
 
 #ifdef __cplusplus
 }

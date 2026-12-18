@@ -14,6 +14,8 @@
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
 #define PI_BIN "pi"
+#define NODE_BIN "node"
+#define PI_ENTRY_ENV "CLANKER_PI_ENTRY="
 #define AGY_BIN "agy"
 
 /* CLI arguments. */
@@ -298,7 +300,7 @@ bool agent_protocol_valid_session(const char *provider, const char *id)
 #define SET_ARGV(argv, ...)                                                         \
     do {                                                                            \
         char *items[] = {__VA_ARGS__, NULL};                                        \
-        _Static_assert(sizeof items / sizeof *items <= AGENT_ARGV_CAP, "argv cap"); \
+        _Static_assert(sizeof items / sizeof *items < AGENT_ARGV_CAP, "argv cap");  \
         memcpy((argv), items, sizeof items);                                        \
     } while (0)
 
@@ -436,14 +438,30 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
     case PI: {
         if (!resources || !platform_path_is_absolute(resources)) break;
         char *separator = strchr(m, AGENT_PI_MODEL_SEPARATOR);
-        launch->pi_provider = strndup(m, (size_t)(separator - m));
+        size_t length = (size_t)(separator - m);
+        launch->pi_provider = malloc(length + 1);
+        if (launch->pi_provider) {
+            memcpy(launch->pi_provider, m, length);
+            launch->pi_provider[length] = '\0';
+        }
         launch->config_or_extension = join_strings(resources, PI_MCP_EXTENSION_PATH);
         if (!launch->pi_provider || !launch->config_or_extension) break;
         Platform_File *extension = platform_file_open(launch->config_or_extension, NULL);
         if (!extension) break;
         platform_file_close(extension);
         if (!pi_mcp_env(launch, mcp, envp)) break;
-        SET_ARGV(launch->argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
+        char *entry = NULL;
+        for (size_t i = 0; envp[i]; ++i)
+            if (platform_environment_has(envp[i], PI_ENTRY_ENV)) { entry = envp[i] + sizeof PI_ENTRY_ENV - 1; break; }
+        char **argv = launch->argv;
+        if (entry) {
+            if (!platform_path_is_absolute(entry)) break;
+            Platform_File *script = platform_file_open(entry, NULL);
+            if (!script) break;
+            platform_file_close(script);
+            *argv++ = NODE_BIN;
+        }
+        SET_ARGV(argv, entry ? entry : PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
                  resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,
                  PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,
                  PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, separator + 1, PI_ARG_THINKING, t);
