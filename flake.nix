@@ -64,6 +64,10 @@
           ci = clankerShell {
             nativeBuildInputs = clankerTools ++ [pkgs.python3 pkgs.xorg-server];
             buildInputs = clankerLibraries;
+            # GitHub runners do not have the NixOS /run/opengl-driver mount.
+            LD_LIBRARY_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib";
+            LIBGL_DRIVERS_PATH = "${pkgs.lib.getLib pkgs.mesa}/lib/dri";
+            __GLX_VENDOR_LIBRARY_NAME = "mesa";
           };
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           windows = pkgs.mkShell {
