@@ -32,6 +32,13 @@ def wait_for(pid, log, message, start=0):
     raise AssertionError(f"Did not see {message!r}:\n{text}")
 
 
+def publish(path, text):
+    # The watcher must see a complete source file, not both truncate and write.
+    staging = path.with_suffix(path.suffix + ".staged")
+    staging.write_text(text)
+    staging.replace(path)
+
+
 def send(app, command):
     app.stdin.write(command.encode())
     app.stdin.flush()
@@ -60,13 +67,13 @@ def test_reload(work, display):
             wait_for(app, log, "module.c: Activated generation 1")
 
             state_version = work / "state_version.h"
-            state_version.write_text("#define STATE_VERSION 1u\n")
+            publish(state_version, "#define STATE_VERSION 1u\n")
             send(app, "register handoff.c state_version.h src/module.h\n")
             wait_for(app, log, "State version 1 advanced to 2")
-            state_version.write_text("#define STATE_VERSION 2u\n")
+            publish(state_version, "#define STATE_VERSION 2u\n")
             rejected_at = wait_for(app, log, "handoff.c: New module rejected live state")
             wait_for(app, log, "State version 1 advanced to", rejected_at)
-            state_version.write_text("#define STATE_VERSION 1u\n")
+            publish(state_version, "#define STATE_VERSION 1u\n")
             adopted_at = wait_for(app, log, "Adopted counter ", rejected_at)
             assert int(log.read_text()[adopted_at:].splitlines()[0]) >= 2
             wait_for(app, log, "handoff.c: Activated generation 3", adopted_at)
@@ -85,11 +92,11 @@ def test_reload(work, display):
             wait_for(app, log, "overlay.cpp: Activated generation 1")
             wait_for(app, log, "Overlay width: 44")
 
-            header.write_text("#error intentional test failure\n")
+            publish(header, "#error intentional test failure\n")
             failed_at = wait_for(app, log, "overlay.cpp: Build failed for generation 2")
             wait_for(app, log, "Overlay width: 44", start=failed_at)
 
-            header.write_text("#define TEST_SIZE 30\n")
+            publish(header, "#define TEST_SIZE 30\n")
             reloaded_at = wait_for(app, log, "overlay.cpp: Activated generation 3")
             wait_for(app, log, "Overlay width: 64", start=reloaded_at)
             send(app, "reload overlay.cpp\n")
@@ -106,9 +113,9 @@ def test_reload(work, display):
 
             send(app, "register pending.c src/module.h\n")
             wait_for(app, log, "pending.c: Waiting for pending.c")
-            (work / "pending.c").write_text("#error intentional first build failure\n")
+            publish(work / "pending.c", "#error intentional first build failure\n")
             wait_for(app, log, "pending.c: Build failed for generation 1")
-            shutil.copyfile(work / "module.c", work / "pending.c")
+            publish(work / "pending.c", (work / "module.c").read_text())
             active_at = wait_for(app, log, "pending.c: Activated generation 2")
             (work / "pending.c").rename(work / "pending.saved")
             missing_at = wait_for(app, log, "pending.c: Waiting for pending.c", active_at)
