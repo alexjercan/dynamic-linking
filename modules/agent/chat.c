@@ -67,8 +67,9 @@
 #define SIDEBAR_FOLDER_INDENT 16
 #define SIDEBAR_TREE_STEP 18
 #define SIDEBAR_TREE_STEP_NARROW 12
-#define SIDEBAR_CHEVRON_WIDTH 13
-#define SIDEBAR_TREE_MIN_CONTENT 112
+#define SIDEBAR_CHEVRON_WIDTH 23
+#define SIDEBAR_CHEVRON_GAP 6
+#define SIDEBAR_TREE_MIN_CONTENT 124
 #define FOLDER_PICKER_ROW_HEIGHT 30
 #define FOLDER_PICKER_MAX_ROWS 10
 #define QUESTION_ROW_HEIGHT 27
@@ -3220,8 +3221,11 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
         int x = root + level * step + step / 2;
         DrawLine(x, y - SIDEBAR_ROW_GAP / 2, x, y + SIDEBAR_ROW_HEIGHT + (SIDEBAR_ROW_GAP + 1) / 2, guide);
     }
-    if (entry.branch) draw_tool_chevron(indent + SIDEBAR_CHEVRON_WIDTH / 2, cy, !agent->collapsed);
-    int status_x = indent + SIDEBAR_CHEVRON_WIDTH + 4;
+    if (entry.branch) {
+        if (arrow_hover) DrawRectangleRec(chevron, clanker_gruber.surface);
+        draw_tool_chevron(indent + SIDEBAR_CHEVRON_WIDTH / 2, cy, !agent->collapsed);
+    }
+    int status_x = indent + SIDEBAR_CHEVRON_WIDTH + SIDEBAR_CHEVRON_GAP;
     DrawCircle(status_x, cy, 3.5f, agent_activity(agent).color);
     const char *model = model_info(agent).model;
     int name_x = status_x + 4 + gap, model_size = SMALL_TEXT_SIZE;
@@ -3236,8 +3240,8 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
         if (dot_hover) open_editor(ns, agent);
         else if (arrow_hover) {
             if (queue_action(AGENT_TOGGLE_TREE, agent->id)) queued.namespace_id = ns;
-        } else if (entry.branch || !selected) {
-            if (queue_action(entry.branch ? AGENT_SELECT_TREE : AGENT_GET, agent->id)) queued.namespace_id = ns;
+        } else if (!selected) {
+            if (queue_action(AGENT_GET, agent->id)) queued.namespace_id = ns;
         }
     }
     return hover && !dot_hover && !arrow_hover ? (Agent_Tooltip){.agent = agent, .y = y} : (Agent_Tooltip){0};

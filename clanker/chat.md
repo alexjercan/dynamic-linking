@@ -61,9 +61,9 @@ files or its agent state.
 5. Click **Create Agent**.
 
 The folder's **+** button creates a root agent. Workers created by an agent
-appear under that agent in the same folder. Click a parent row to select its
-conversation and expand or collapse its workers. Click its chevron to expand
-or collapse without changing selection. Folding a row or folder does not
+appear under that agent in the same folder. Click an agent's name to select
+its conversation. Only the chevron expands or collapses its workers, without
+changing the selected conversation. Folding a row or folder does not
 stop any agent or reset its children's expansion states. Expansion states
 are saved with the workspace.
 

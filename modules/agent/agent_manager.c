@@ -980,10 +980,6 @@ static void remove_agent_tree(Agent_Manager *manager, Agent *root) {
     remove_agent(manager, root);
 }
 
-static bool selects_agent(uint32_t command) {
-    return command == AGENT_GET || command == AGENT_SELECT_TREE;
-}
-
 uint32_t agent_mcp_authenticate(Agent_Manager *manager, const char *authorization) {
     if (!authorization || strlen(authorization) != AGENT_MCP_AUTH_CAP - 1) return 0;
     Agent **items = (Agent **)manager->agents.items;
@@ -1197,12 +1193,12 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
                 start_agent(a);
             }
         }
-    } else if (r->command == AGENT_LIST || selects_agent(r->command) || r->command == AGENT_TOGGLE_TREE) {
-        bool toggle = r->command == AGENT_TOGGLE_TREE || r->command == AGENT_SELECT_TREE;
+    } else if (r->command == AGENT_LIST || r->command == AGENT_GET || r->command == AGENT_TOGGLE_TREE) {
+        bool toggle = r->command == AGENT_TOGGLE_TREE;
         if ((toggle && !r->id) || (r->id && !a)) error = UNKNOWN_AGENT;
         else if (a) {
             if (toggle && first_child(manager, id)) a->info.collapsed = !a->info.collapsed;
-            if (selects_agent(r->command)) {
+            if (r->command == AGENT_GET) {
                 *selected = id;
                 if (a->start_on_select) start_agent(a);
             }
@@ -1959,9 +1955,8 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         handle(folder->manager, &scoped, &action);
         if (!action.ok) { memcpy(error_text, action.status, sizeof error_text); error = error_text; }
         snapshot = true;
-    } else if (id != spaces->active && selects_agent(request->command) &&
-               ((request->command == AGENT_SELECT_TREE && !request->id) ||
-                (request->id && !find_agent(&folder->manager->agents, request->id)))) {
+    } else if (id != spaces->active && request->command == AGENT_GET && request->id &&
+               !find_agent(&folder->manager->agents, request->id)) {
         error = "Unknown agent";
         snapshot = true;
     }
@@ -1982,7 +1977,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     if (error) {
         reply->ok = false;
         snprintf(reply->status, sizeof reply->status, "%s", error);
-    } else if (reply->ok && !snapshot && (selects_agent(request->command) || request->command == AGENT_CREATE)) {
+    } else if (reply->ok && !snapshot && (request->command == AGENT_GET || request->command == AGENT_CREATE)) {
         namespace_select(spaces, id);
     } else if (!reply->ok && id != spaces->active && request->command == AGENT_CREATE) {
         // A failed create must not replace the visible conversation.

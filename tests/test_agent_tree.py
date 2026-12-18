@@ -71,9 +71,14 @@ def test_tree(work, display, state_home):
         click(720, 3)
         until(lambda: list_agents().selected == sibling, "grandchild hidden, sibling moves up")
         click(720, 1)
+        selected = until(lambda: (reply if (reply := list_agents()).selected == root else None), "select parent row")
+        assert not selected.agent(root).collapsed and selected.agent(child).collapsed
+        click(639, 1)
         collapsed = until(lambda: (reply if (reply := list_agents()).agent(root).collapsed else None),
-                          "parent row collapses and selects")
+                          "parent chevron collapses")
         assert collapsed.selected == root and collapsed.agent(child).collapsed
+        click(720, 1)
+        assert list_agents().agent(root).collapsed
         click(720, 2)
         until(lambda: list_agents().selected == other, "all descendants hidden")
         click(634, 1)
