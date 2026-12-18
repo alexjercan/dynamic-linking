@@ -63,7 +63,10 @@ shell. For shell syntax, explicitly invoke an installed interpreter with its
 arguments. On Windows, use a native executable, not a `.cmd` shim.
 
 Each agent has its own IDs, up to four running jobs, and a 16-job history.
-Once the history is full, a new job replaces the oldest reported completion.
+Finished jobs stay in the selected agent's **Background jobs** panel until
+removed there. If the history is full, remove a finished job before starting
+another. A removed job with an undelivered completion releases its slot only
+after Clanker delivers that completion.
 The default timeout is one hour. Set `timeout_seconds` from 1 to 21600 seconds.
 `background_output` returns up to the last 16 KiB of combined stdout and
 stderr, even while the job runs. Final status distinguishes normal exit

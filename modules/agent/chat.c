@@ -10,6 +10,7 @@
 #include "chat_markdown.h"
 #include "chat_tool.h"
 #include "connections.h"
+#include "platform.h"
 #include "voice_capture.h"
 
 #include <inttypes.h>
@@ -266,9 +267,25 @@ static struct {
     size_t running;
 } folder_context;
 
+typedef struct {
+    uint32_t id;
+    int scroll;
+} Job_Details;
+
+typedef struct {
+    uint32_t ns, agent;
+    bool collapsed;
+    int scroll;
+    Job_Details details[BACKGROUND_HISTORY_LIMIT];
+} Job_Panel;
+
+static Aids_Array job_panels = {.item_size = sizeof(Job_Panel)};
+static struct { uint32_t ns, agent, job; } job_confirm;
+static struct { uint32_t ns, agent, job; bool stop; } job_action;
+
 static bool chat_modal_open(void) {
     return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0] ||
-           folder_context.menu || folder_context.confirm;
+           folder_context.menu || folder_context.confirm || job_confirm.job;
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -439,6 +456,7 @@ void clanker_chat_shutdown(void) {
     for (size_t i = 0; i < COUNT_OF(question_answers); ++i) aids_string_builder_free(&question_answers[i].text);
     aids_array_free(&transcript_rows);
     aids_array_free(&group_overrides);
+    aids_array_free(&job_panels);
     aids_array_free(&transcript_glyphs);
     aids_string_builder_free(&transcript_tool_text);
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
@@ -2148,14 +2166,14 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     }
 }
 
-static Rectangle transcript_thumb(Rectangle track, int content_height, int max_offset) {
+static Rectangle scroll_thumb(Rectangle track, int content_height, int offset, int max_offset) {
     Rectangle thumb = track;
     float height = track.height * track.height / content_height;
     float minimum = ui(TRANSCRIPT_THUMB_MIN);
     // Leave room to drag, even when the viewport is very short.
     if (minimum > track.height / 2) minimum = track.height / 2;
     thumb.height = height < minimum ? minimum : height;
-    thumb.y += (track.height - thumb.height) * transcript_scroll.offset / max_offset;
+    thumb.y += (track.height - thumb.height) * offset / max_offset;
     return thumb;
 }
 
@@ -2182,7 +2200,7 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     if (key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
     if (key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
 
-    Rectangle thumb = transcript_thumb(track, content_height, max_offset);
+    Rectangle thumb = scroll_thumb(track, content_height, transcript_scroll.offset, max_offset);
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         transcript_scroll.dragging = true;
         transcript_scroll.grab = mouse.y >= thumb.y && mouse.y < thumb.y + thumb.height ?
@@ -2438,7 +2456,7 @@ static void draw_transcript(int top, int bottom) {
     EndScissorMode();
     if (transcript_height > bottom - top) {
         DrawRectangleRec(track, clanker_gruber.panel);
-        DrawRectangleRec(transcript_thumb(track, transcript_height, transcript_height - (bottom - top)),
+        DrawRectangleRec(scroll_thumb(track, transcript_height, transcript_scroll.offset, transcript_height - (bottom - top)),
                          active ? clanker_gruber.muted : clanker_gruber.border);
     }
 }
@@ -3839,6 +3857,321 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
 }
 
+#define JOB_PANEL_HEIGHT_PERCENT 42
+#define JOB_DETAILS_HEIGHT 150
+#define JOB_SCROLL_WIDTH 5
+#define JOB_SCROLL_STEP 36
+#define JOB_STATUS_CELLS 11
+#define JOB_DURATION_CELLS 7
+#define JOB_ID_CELLS 6
+
+typedef struct {
+    Background_Job_View view;
+    Job_Details *details;
+    Aids_String_Builder text;
+    int top, height, full_height;
+} Job_Panel_Row;
+
+typedef struct {
+    Job_Panel *prefs;
+    Job_Panel_Row rows[BACKGROUND_HISTORY_LIMIT];
+    size_t count, running;
+    int body_height, content_height, header_height;
+} Job_Panel_Layout;
+
+static bool job_running(Background_State state) {
+    return state == BACKGROUND_RUNNING || state == BACKGROUND_STOPPING ||
+           state == BACKGROUND_TIMING_OUT || state == BACKGROUND_FINISHING;
+}
+
+static const char *job_label(Background_State state) {
+    static const char *const labels[] = {
+        [BACKGROUND_RUNNING] = "Running", [BACKGROUND_STOPPING] = "Stopping",
+        [BACKGROUND_TIMING_OUT] = "Timing out", [BACKGROUND_FINISHING] = "Finishing",
+        [BACKGROUND_DONE] = "Done", [BACKGROUND_STOPPED] = "Stopped",
+        [BACKGROUND_TIMED_OUT] = "Timed out", [BACKGROUND_TERMINATED] = "Terminated", [BACKGROUND_FAILED] = "Failed",
+    };
+    return labels[state];
+}
+
+static void job_duration(char *text, size_t cap, int64_t ms) {
+    if (ms < 0) { *text = 0; return; }
+    int64_t seconds = ms / 1000;
+    if (seconds >= 3600) snprintf(text, cap, "%" PRId64 "h %02" PRId64 "m", seconds / 3600, seconds / 60 % 60);
+    else if (seconds >= 60) snprintf(text, cap, "%" PRId64 "m %02" PRId64 "s", seconds / 60, seconds % 60);
+    else snprintf(text, cap, "%" PRId64 ".%" PRId64 "s", seconds, ms / 100 % 10);
+}
+
+static Job_Panel *find_job_panel(void) {
+    Job_Panel *panels = (Job_Panel *)job_panels.items;
+    for (size_t i = 0; i < job_panels.count; ++i)
+        if (panels[i].ns == view.namespace_id && panels[i].agent == view.id) return &panels[i];
+    return NULL;
+}
+
+static void prune_job_panels(void) {
+    Job_Panel *panels = (Job_Panel *)job_panels.items;
+    size_t kept = 0;
+    for (size_t i = 0; i < job_panels.count; ++i)
+        if (agent_namespaces_background(manager, panels[i].ns, panels[i].agent)) panels[kept++] = panels[i];
+    job_panels.count = kept;
+}
+
+static Job_Panel *job_panel_prefs(void) {
+    Job_Panel *existing = find_job_panel();
+    if (existing) return existing;
+    Job_Panel panel = {.ns = view.namespace_id, .agent = view.id};
+    if (aids_array_append(&job_panels, &panel) != AIDS_OK) return NULL;
+    return (Job_Panel *)job_panels.items + job_panels.count - 1;
+}
+
+static Job_Details *job_detail_slot(Job_Panel *panel, uint32_t id, bool create) {
+    Job_Details *empty = NULL;
+    for (size_t i = 0; i < COUNT_OF(panel->details); ++i) {
+        Job_Details *item = &panel->details[i];
+        if (item->id == id) return item;
+        if (!empty && !item->id) empty = item;
+    }
+    if (!create || !empty) return NULL;
+    empty->id = id;
+    return empty;
+}
+
+static bool job_detail_text(Job_Panel_Row *row, const Background_Job *job) {
+    aids_string_builder_init(&row->text);
+    Background_Job_View j = row->view;
+    char duration[32];
+    job_duration(duration, sizeof duration, j.duration_ms);
+    return aids_string_builder_append(&row->text, "%s\n%s", j.command, job_label(j.state)) == AIDS_OK &&
+           (!*duration || aids_string_builder_append(&row->text, " | %s", duration) == AIDS_OK) &&
+           (!j.has_exit_code || aids_string_builder_append(&row->text, " | Exit code %d", j.exit_code) == AIDS_OK) &&
+           (!*j.error || aids_string_builder_append(&row->text, "\n%s", j.error) == AIDS_OK) &&
+           aids_string_builder_append(&row->text, "\nCombined output%s:\n", j.truncated ? " (tail)" : "") == AIDS_OK &&
+           background_append_output(job, &row->text);
+}
+
+static void measure_job_panel(Job_Panel_Layout *panel, int bottom, int workspace_bottom) {
+    const Background_Pool *pool = agent_namespaces_background(manager, view.namespace_id, view.id);
+    const Background_Job *first = background_first(pool);
+    if (!first) {
+        Job_Panel *prefs = find_job_panel();
+        if (prefs) {
+            memset(prefs->details, 0, sizeof prefs->details);
+            prefs->scroll = 0;
+        }
+        return;
+    }
+    if (bottom <= chat_margin + ui(TOOL_ROW_HEIGHT) || !(panel->prefs = job_panel_prefs())) return;
+    bool present[BACKGROUND_HISTORY_LIMIT] = {0};
+    int64_t now = platform_monotonic_ms();
+    panel->header_height = ui(TOOL_ROW_HEIGHT);
+    for (const Background_Job *job = first; job; job = background_next(job)) {
+        Job_Panel_Row *row = &panel->rows[panel->count++];
+        row->view = background_job_view(job, now);
+        panel->running += job_running(row->view.state);
+        row->details = job_detail_slot(panel->prefs, row->view.id, false);
+        if (row->details) present[row->details - panel->prefs->details] = true;
+        if (panel->prefs->collapsed) continue;
+        row->top = panel->content_height;
+        if (row->details && job_detail_text(row, job)) {
+            row->full_height = layout_tool_details(builder_slice(&row->text), false, 0, 0, 0, false);
+            row->height = clamp(row->full_height, 0, ui(JOB_DETAILS_HEIGHT));
+            row->details->scroll = clamp(row->details->scroll, 0, row->full_height - row->height);
+        }
+        panel->content_height += panel->header_height + row->height;
+    }
+    for (size_t i = 0; i < COUNT_OF(present); ++i) if (!present[i]) panel->prefs->details[i] = (Job_Details){0};
+    int room = clamp(bottom - chat_margin - ui(BUBBLE_GAP), 0, workspace_bottom * JOB_PANEL_HEIGHT_PERCENT / 100);
+    panel->body_height = clamp(panel->content_height, 0, clamp(room - panel->header_height, 0, room));
+    if (!panel->prefs->collapsed)
+        panel->prefs->scroll = clamp(panel->prefs->scroll, 0, panel->content_height - panel->body_height);
+}
+
+static void draw_job_action_icon(int x, int y, bool stop, Color color) {
+    if (stop) {
+        DrawRectangle(x - 4, y - 4, 9, 9, color);
+        return;
+    }
+    DrawLine(x - 6, y - 4, x + 6, y - 4, color);
+    DrawLine(x - 2, y - 6, x + 2, y - 6, color);
+    DrawLine(x - 4, y - 2, x - 3, y + 6, color);
+    DrawLine(x + 4, y - 2, x + 3, y + 6, color);
+    DrawLine(x - 3, y + 6, x + 3, y + 6, color);
+    DrawLine(x, y - 2, x, y + 4, color);
+}
+
+static bool job_click(Rectangle box, Vector2 mouse, int top, int bottom, bool enabled) {
+    bool hover = enabled && mouse.y >= top && mouse.y < bottom && control_hover(box, true);
+    over_control |= hover;
+    return hover;
+}
+
+static void queue_job_action(uint32_t ns, uint32_t agent, uint32_t job, bool stop) {
+    job_action.ns = ns;
+    job_action.agent = agent;
+    job_action.job = job;
+    job_action.stop = stop;
+}
+
+static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
+    if (!panel->count) return;
+    Job_Panel *prefs = panel->prefs;
+    int x = chat_margin, width = chat_width, height = panel->header_height;
+    int body_top = bottom - panel->body_height, header_y = body_top - height;
+    Rectangle header = {x, header_y, width, height};
+    Vector2 mouse = GetMousePosition();
+    bool hover = job_click(header, mouse, header_y, body_top, enabled);
+    DrawRectangleRec(header, hover ? tool_hover : clanker_gruber.panel);
+    DrawRectangleLinesEx(header, 1, tool_rule);
+    int cy = header_y + height / 2;
+    draw_tool_chevron(x + TOOL_ROW_PAD + TOOL_ICON_SLOT / 2, cy, !prefs->collapsed);
+    draw_tool_icon(TOOL_MCP, x + TOOL_ROW_PAD + TOOL_ICON_SLOT * 3 / 2, cy);
+    const char *title = "Background jobs";
+    int title_x = x + TOOL_ROW_PAD + TOOL_ICON_SLOT * 2;
+    const char *running = TextFormat("%zu running", panel->running);
+    int count_width = text_width(running, SMALL_TEXT_SIZE);
+    fitted_label(title, title_x, cy, x + width - count_width - 2 * TOOL_ROW_PAD - title_x, SMALL_TEXT_SIZE, clanker_gruber.text);
+    label(running, x + width - TOOL_ROW_PAD - count_width, cy, SMALL_TEXT_SIZE,
+          panel->running ? clanker_gruber.accent : clanker_gruber.muted);
+    if (click(hover)) prefs->collapsed = !prefs->collapsed;
+    if (!panel->body_height) return;
+
+    Rectangle body = {x, body_top, width, panel->body_height};
+    int wheel = (int)(GetMouseWheelMove() * ui(JOB_SCROLL_STEP));
+    if (enabled && wheel && CheckCollisionPointRec(mouse, body)) {
+        bool inner = false;
+        for (size_t i = 0; i < panel->count; ++i) {
+            Job_Panel_Row *row = &panel->rows[i];
+            int detail_y = body_top + row->top - prefs->scroll + height;
+            if (row->details && row->height < row->full_height && mouse.y >= detail_y && mouse.y < detail_y + row->height) {
+                int next = clamp(row->details->scroll - wheel, 0, row->full_height - row->height);
+                inner = next != row->details->scroll;
+                row->details->scroll = next;
+                break;
+            }
+        }
+        if (!inner) prefs->scroll = clamp(prefs->scroll - wheel, 0, panel->content_height - panel->body_height);
+    }
+
+    const char *tip = NULL;
+    int tip_y = header_y;
+    bool scrolling = panel->content_height > panel->body_height;
+    BeginScissorMode(x, body_top, width, panel->body_height);
+    DrawRectangleRec(body, clanker_gruber.bg);
+    for (size_t i = 0; i < panel->count; ++i) {
+        Job_Panel_Row *row = &panel->rows[i];
+        int y = body_top + row->top - prefs->scroll;
+        if (y >= bottom || y + height + row->height <= body_top) continue;
+        cy = y + height / 2;
+        Background_Job_View j = row->view;
+        bool busy = job_running(j.state), stop = j.state == BACKGROUND_RUNNING;
+        Rectangle box = {x, y, width, height};
+        bool row_hover = job_click(box, mouse, body_top, bottom, enabled);
+        if (row_hover || row->details) DrawRectangleRec(box, tool_hover);
+        DrawRectangle(x, y, width, 1, tool_rule);
+        DrawRectangle(x, y, 1, height, tool_rule);
+        DrawRectangle(x + width - 1, y, 1, height, tool_rule);
+        int at = x + TOOL_ROW_PAD + TOOL_ICON_SLOT / 2;
+        draw_tool_chevron(at, cy, row->details != NULL);
+        at += TOOL_ICON_SLOT;
+        Color color = busy ? clanker_gruber.accent : j.state == BACKGROUND_DONE ? green_color :
+                      j.state == BACKGROUND_STOPPED ? clanker_gruber.muted : error_color;
+        if (j.state == BACKGROUND_STOPPED) DrawRectangle(at - 3, cy - 3, 7, 7, color);
+        else draw_tool_state(busy ? AGENT_TOOL_RUNNING : j.state == BACKGROUND_DONE ? AGENT_TOOL_COMPLETE : AGENT_TOOL_FAILED, at, cy);
+        at += TOOL_ICON_SLOT / 2;
+        int small_cell = text_width("M", SMALL_TEXT_SIZE);
+        int id_width = JOB_ID_CELLS * small_cell, status_width = JOB_STATUS_CELLS * small_cell;
+        int duration_width = JOB_DURATION_CELLS * small_cell;
+        int right = x + width - TOOL_ROW_PAD - (scrolling ? JOB_SCROLL_WIDTH : 0);
+        Rectangle action = {right - TOOL_ICON_SLOT, y + 1, TOOL_ICON_SLOT, height - 2};
+        bool action_hit = (stop || !busy) && job_click(action, mouse, body_top, bottom, enabled);
+        if (stop || !busy) {
+            if (action_hit) DrawRectangleRec(action, clanker_gruber.surface);
+            draw_job_action_icon((int)action.x + TOOL_ICON_SLOT / 2, cy, stop,
+                                 stop ? error_color : action_hit ? clanker_gruber.text : clanker_gruber.muted);
+        }
+        right = (int)action.x - TOOL_ROW_PAD;
+        char duration[32];
+        job_duration(duration, sizeof duration, j.duration_ms);
+        label(duration, right - text_width(duration, SMALL_TEXT_SIZE), cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        right -= duration_width + TOOL_ROW_PAD;
+        const char *state = job_label(j.state);
+        label(state, right - text_width(state, SMALL_TEXT_SIZE), cy, SMALL_TEXT_SIZE, color);
+        right -= status_width + TOOL_ROW_PAD;
+        fitted_label(TextFormat("#%" PRIu32, j.id), at, cy, id_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        at += id_width;
+        fitted_label(j.command, at, cy, right - at, SMALL_TEXT_SIZE, clanker_gruber.text);
+        if (row_hover && mouse.x >= at && mouse.x <= right && text_width(j.command, SMALL_TEXT_SIZE) > right - at) {
+            tip = j.command;
+            tip_y = y - ui(JOB_DETAILS_HEIGHT);
+        }
+        if (click(action_hit)) {
+            if (stop) {
+                job_confirm.ns = prefs->ns;
+                job_confirm.agent = prefs->agent;
+                job_confirm.job = j.id;
+            } else queue_job_action(prefs->ns, prefs->agent, j.id, false);
+        } else if (click(row_hover)) {
+            if (row->details) *row->details = (Job_Details){0};
+            else job_detail_slot(prefs, j.id, true);
+        }
+        if (row->height && row->details) {
+            int detail_y = y + height;
+            int top = detail_y > body_top ? detail_y : body_top;
+            int end = detail_y + row->height < bottom ? detail_y + row->height : bottom;
+            if (top < end) {
+                EndScissorMode();
+                BeginScissorMode(x, top, width, end - top);
+                layout_tool_details(builder_slice(&row->text), false, detail_y - row->details->scroll, top, end, true);
+                if (row->full_height > row->height) {
+                    Rectangle track = {x + width - TOOL_ROW_PAD - JOB_SCROLL_WIDTH, detail_y, JOB_SCROLL_WIDTH, row->height};
+                    DrawRectangleRec(scroll_thumb(track, row->full_height, row->details->scroll,
+                                                       row->full_height - row->height), tool_rule);
+                }
+                EndScissorMode();
+                BeginScissorMode(x, body_top, width, panel->body_height);
+            }
+        }
+    }
+    if (scrolling) {
+        Rectangle track = {x + width - JOB_SCROLL_WIDTH, body_top, JOB_SCROLL_WIDTH, panel->body_height};
+        DrawRectangleRec(scroll_thumb(track, panel->content_height, prefs->scroll,
+                                           panel->content_height - panel->body_height), tool_rule);
+    }
+    EndScissorMode();
+    DrawRectangleLinesEx(body, 1, tool_rule);
+    if (tip && !chat_modal_open()) draw_agent_tooltip((Agent_Tooltip){.text = tip, .y = tip_y}, bottom);
+}
+
+static Rectangle job_confirmation_bounds(int bottom) {
+    int width = clamp(ui(440), 1, GetScreenWidth() - 2 * chat_margin), height = ui(122);
+    return (Rectangle){(GetScreenWidth() - width) / 2, (bottom - height) / 2, width, height};
+}
+
+static Rectangle job_confirmation_button(Rectangle box, bool stop) {
+    int pad = ui(15), height = ui(30), width = ui(100);
+    return (Rectangle){stop ? box.x + box.width - pad - width : box.x + pad,
+                       box.y + box.height - pad - height, width, height};
+}
+
+static void draw_job_confirmation(int bottom, bool accept) {
+    Rectangle box = job_confirmation_bounds(bottom);
+    int x = (int)box.x, y = (int)box.y, width = (int)box.width;
+    int pad = ui(15), text_x = x + pad, inner = width - 2 * pad;
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 145});
+    DrawRectangleRec(box, clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    fitted_label(TextFormat("Stop background job #%" PRIu32 "?", job_confirm.job), text_x,
+                 y + ui(26), inner, LABEL_SIZE, clanker_gruber.accent);
+    fitted_label("The running process will be terminated.", text_x, y + ui(55), inner, SMALL_TEXT_SIZE, clanker_gruber.text);
+    bool cancel = action_button(job_confirmation_button(box, false), "Cancel", accept, BUTTON_NORMAL);
+    bool stop = action_button(job_confirmation_button(box, true), "Stop job", accept, BUTTON_DANGER);
+    if (accept && (cancel || stop || IsKeyPressed(KEY_ESCAPE))) {
+        if (stop) queue_job_action(job_confirm.ns, job_confirm.agent, job_confirm.job, true);
+        job_confirm.job = 0;
+    }
+}
+
 static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     Rectangle toggle = sidebar_toggle();
     bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
@@ -3870,7 +4203,13 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
     int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
-    draw_transcript(chat_margin, status_y);
+    Job_Panel_Layout jobs = {0};
+    int jobs_bottom = status_y - ui(BUBBLE_GAP);
+    measure_job_panel(&jobs, jobs_bottom, workspace_bottom);
+    int transcript_bottom = jobs.count ? jobs_bottom - jobs.header_height - jobs.body_height : status_y;
+    draw_transcript(chat_margin, transcript_bottom);
+    draw_job_panel(&jobs, jobs_bottom, !modal && !action_pending());
+    for (size_t i = 0; i < jobs.count; ++i) aids_string_builder_free(&jobs.rows[i].text);
     if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
@@ -3909,11 +4248,15 @@ static void update(float delta_seconds) {
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
     bool file_was_enlarged = enlarged_file[0] != 0;
     bool folder_menu_was_open = folder_context.menu != 0, folder_confirm_was_open = folder_context.confirm != 0;
+    bool job_confirm_was_open = job_confirm.job != 0;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
     if (file_was_enlarged) {
         over_control = over_message = over_field = false;
         draw_enlarged_file(bottom);
+    } else if (job_confirm.job) {
+        over_control = over_message = over_field = false;
+        draw_job_confirmation(bottom, job_confirm_was_open);
     } else if (folder_context.confirm) {
         over_control = over_message = over_field = false;
         draw_folder_confirmation(bottom, folder_confirm_was_open);
@@ -3934,11 +4277,22 @@ static void update(float delta_seconds) {
     SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
     if (!manager) return;
+    if (job_action.job) {
+        const char *error = agent_namespaces_background_action(manager, job_action.ns, job_action.agent,
+                                                               job_action.job, job_action.stop);
+        if (error) {
+            snprintf(action_status, sizeof action_status, "%s", error);
+            notice = action_status;
+        }
+        job_action.job = 0;
+    }
     if (queued.command != 0) {
         refresh_registry(queued, now);
+        prune_job_panels();
         queued.command = 0;
     } else if (now >= next_refresh) {
         refresh_registry((Agent_Request){.command = AGENT_GET, .id = AGENT_SELECTED_ID}, now);
+        prune_job_panels();
     }
 }
 

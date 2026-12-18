@@ -4,13 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <json-c/json.h>
+#include "../../vendor/aids.h"
 
 typedef struct Background_Job Background_Job;
-typedef struct {
+typedef struct Background_Pool {
     Background_Job *first, *last;
     uint32_t last_id;
 } Background_Pool;
 
+#define BACKGROUND_HISTORY_LIMIT 16
 #define BACKGROUND_ARG_LIMIT 64
 #define BACKGROUND_ARG_CAP 4096
 #define BACKGROUND_DEFAULT_TIMEOUT 3600
@@ -28,6 +30,28 @@ typedef struct {
     char detail[BACKGROUND_NOTICE_CAP];
     bool success, cancelled;
 } Background_Notice;
+
+typedef enum {
+    BACKGROUND_RUNNING, BACKGROUND_STOPPING, BACKGROUND_TIMING_OUT, BACKGROUND_FINISHING,
+    BACKGROUND_DONE, BACKGROUND_STOPPED, BACKGROUND_TIMED_OUT, BACKGROUND_TERMINATED, BACKGROUND_FAILED,
+} Background_State;
+
+typedef struct {
+    uint32_t id;
+    Background_State state;
+    const char *command, *error;
+    int64_t duration_ms; // -1 when the process did not start.
+    int exit_code;
+    bool has_exit_code, truncated;
+} Background_Job_View;
+
+// Borrowed views are valid until the pool next changes.
+const Background_Job *background_first(const Background_Pool *);
+const Background_Job *background_next(const Background_Job *);
+Background_Job_View background_job_view(const Background_Job *, int64_t now);
+bool background_append_output(const Background_Job *, Aids_String_Builder *);
+const char *background_remove(Background_Pool *, uint32_t id);
+const char *background_stop(Background_Pool *, uint32_t id);
 
 const char *background_start(Background_Pool *, const char *cwd, char *const *argv,
                              unsigned timeout, struct json_object *result);

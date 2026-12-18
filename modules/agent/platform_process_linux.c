@@ -156,8 +156,8 @@ void platform_process_close_streams(Platform_Process *process) {
     close_pipe(&process->output);
 }
 
-void platform_process_stop(Platform_Process *process, bool force) {
-    if (process) kill(-process->pid, force ? SIGKILL : SIGTERM);
+bool platform_process_stop(Platform_Process *process, bool force) {
+    return !process || kill(-process->pid, force ? SIGKILL : SIGTERM) == 0;
 }
 
 int platform_process_exit(Platform_Process *process, int *code) {

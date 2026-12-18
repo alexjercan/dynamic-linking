@@ -10,7 +10,6 @@
 #include <string.h>
 
 #define RUN_LIMIT 4
-#define HISTORY_LIMIT 16
 #define OUTPUT_CAP (16 * 1024)
 #define READ_CHUNK 4096
 #define READ_BUDGET 4
@@ -33,11 +32,13 @@ struct Background_Job {
     Background_Job *next;
     Platform_Process *process;
     char *command;
+    Aids_String_Builder full_command;
     uint32_t id;
     Outcome outcome;
     int code;
-    int64_t deadline;
-    bool closed, exited, notified, truncated;
+    int64_t started, ended, deadline;
+    bool closed, exited, notified, truncated, hidden;
+    char stop_error[128];
     unsigned exit_drain_passes;
     size_t size;
     char error[128];
@@ -61,12 +62,18 @@ static void free_job(Background_Job *job) {
         platform_process_reap(&job->process, true);
     }
     free(job->command);
+    aids_string_builder_free(&job->full_command);
     free(job);
 }
 
-static void request_stop(Background_Job *job, Outcome outcome) {
+static bool request_stop(Background_Job *job, Outcome outcome) {
+    if (!platform_process_stop(job->process, true)) {
+        snprintf(job->stop_error, sizeof job->stop_error, "Could not stop background job: %s", strerror(errno));
+        return false;
+    }
+    job->stop_error[0] = 0;
     job->outcome = outcome;
-    platform_process_stop(job->process, true);
+    return true;
 }
 
 static void poll_job(Background_Job *job, int64_t now) {
@@ -76,6 +83,7 @@ static void poll_job(Background_Job *job, int64_t now) {
         int exited = platform_process_exit(job->process, &code);
         if (exited > 0) {
             job->exited = true;
+            job->ended = now;
             if (job->outcome == RUNNING) {
                 job->code = code;
                 job->outcome = code < 0 ? TERMINATED : EXITED;
@@ -85,11 +93,13 @@ static void poll_job(Background_Job *job, int64_t now) {
         } else if (exited < 0 && errno != EINTR) {
             int error = errno;
             snprintf(job->error, sizeof job->error, "Could not inspect process: %s", strerror(error));
-            job->exited = true;
-            if (error == ECHILD) job->outcome = FAILED;
-            else request_stop(job, FAILED);
+            if (error == ECHILD) {
+                job->exited = true;
+                job->ended = now;
+                job->outcome = FAILED;
+            } else if (!job->stop_error[0]) request_stop(job, FAILED);
         } else if (job->outcome == RUNNING && now >= job->deadline) {
-            request_stop(job, TIMED_OUT);
+            if (!request_stop(job, TIMED_OUT)) job->deadline = now + MS_PER_SECOND;
         }
     }
     for (unsigned i = 0; !job->closed && i < READ_BUDGET; ++i) {
@@ -127,55 +137,71 @@ static const char *job_state(const Background_Job *job) {
     }
 }
 
+static char *valid_output(const Background_Job *job) {
+    return g_utf8_make_valid(job->output, (gssize)job->size);
+}
+
 static void describe(const Background_Job *job, struct json_object *result, bool output) {
     json_object_object_add(result, BACKGROUND_ID_KEY, json_object_new_int64(job->id));
     json_object_object_add(result, KEY_COMMAND, json_object_new_string(job->command));
     json_object_object_add(result, BACKGROUND_STATE_KEY, json_object_new_string(job_state(job)));
     if (!job->process && job->outcome == EXITED)
         json_object_object_add(result, KEY_EXIT_CODE, json_object_new_int(job->code));
-    if (job->error[0]) json_object_object_add(result, KEY_ERROR, json_object_new_string(job->error));
+    const char *error = job->stop_error[0] ? job->stop_error : job->error;
+    if (*error) json_object_object_add(result, KEY_ERROR, json_object_new_string(error));
     if (output) {
-        char *valid = g_utf8_make_valid(job->output, (gssize)job->size);
+        char *valid = valid_output(job);
         json_object_object_add(result, KEY_OUTPUT, json_object_new_string(valid));
         g_free(valid);
         json_object_object_add(result, KEY_TRUNCATED, json_object_new_boolean(job->truncated));
     }
 }
 
+static bool format_command(Aids_String_Builder *dst, char *const *argv) {
+    for (size_t i = 0; argv[i]; ++i) {
+        const char *arg = argv[i];
+        if (i && aids_string_builder_appendc(dst, ' ') != AIDS_OK) return false;
+        bool quote = !*arg || strpbrk(arg, " \"'\\");
+        for (const unsigned char *p = (const unsigned char *)arg; *p && !quote; ++p)
+            quote = *p < ' ' || *p == 127;
+        struct json_object *value = quote ? json_object_new_string(arg) : NULL;
+        if (quote && !value) return false;
+        const char *part = value ? json_object_to_json_string_ext(value, JSON_C_TO_STRING_NOSLASHESCAPE) : arg;
+        bool ok = part && aids_string_builder_append(dst, "%s", part) == AIDS_OK;
+        json_object_put(value);
+        if (!ok) return false;
+    }
+    return aids_string_builder_appendc(dst, 0) == AIDS_OK;
+}
+
 const char *background_start(Background_Pool *pool, const char *cwd, char *const *argv,
                              unsigned timeout, struct json_object *result) {
     unsigned running = 0, count = 0;
-    Background_Job **evict = NULL;
-    for (Background_Job **link = &pool->first; *link; link = &(*link)->next) {
-        Background_Job *job = *link;
+    for (const Background_Job *job = pool->first; job; job = job->next) {
         ++count;
         if (job->process) ++running;
-        else if (job->notified && !evict) evict = link;
     }
     if (running >= RUN_LIMIT) return "This agent has four running background jobs.";
-    if (count >= HISTORY_LIMIT && !evict) return "This agent's background job history is full of pending completions.";
+    if (count >= BACKGROUND_HISTORY_LIMIT) return "Background job history is full. Remove a finished job or wait for pending notifications.";
     if (pool->last_id == UINT32_MAX) return "This agent has no background job IDs left.";
     Background_Job *job = calloc(1, sizeof *job);
     if (!job) return "Could not allocate a background job.";
     job->command = strdup(argv[0]);
-    if (!job->command) { free_job(job); return "Could not allocate a background job."; }
+    aids_string_builder_init(&job->full_command);
+    if (!job->command || !format_command(&job->full_command, argv)) {
+        free_job(job);
+        return "Could not allocate a background job.";
+    }
     job->id = ++pool->last_id;
-    job->deadline = platform_monotonic_ms() + (int64_t)timeout * MS_PER_SECOND;
+    job->started = platform_monotonic_ms();
+    job->deadline = job->started + (int64_t)timeout * MS_PER_SECOND;
     job->process = platform_process_start((Platform_Launch){.argv = argv, .directory = cwd,
                                           .input = PLATFORM_STDIN_NULL, .error = PLATFORM_STDERR_MERGE});
     if (!job->process) {
         snprintf(job->error, sizeof job->error, "Could not start process: %s", strerror(errno));
+        job->started = -1;
         job->outcome = FAILED;
         job->notified = true; // Start itself reports the error and the ID.
-    }
-    if (count >= HISTORY_LIMIT) {
-        Background_Job *old = *evict;
-        *evict = old->next;
-        if (old == pool->last) {
-            pool->last = NULL;
-            for (Background_Job *it = pool->first; it; it = it->next) pool->last = it;
-        }
-        free_job(old);
     }
     if (pool->last) pool->last->next = job;
     else pool->first = job;
@@ -186,7 +212,7 @@ const char *background_start(Background_Pool *pool, const char *cwd, char *const
 
 void background_list(const Background_Pool *pool, struct json_object *result) {
     struct json_object *items = json_object_new_array();
-    for (const Background_Job *job = pool->first; job; job = job->next) {
+    for (const Background_Job *job = background_first(pool); job; job = background_next(job)) {
         struct json_object *item = json_object_new_object();
         describe(job, item, false);
         json_object_array_add(items, item);
@@ -196,12 +222,83 @@ void background_list(const Background_Pool *pool, struct json_object *result) {
 
 const char *background_get(Background_Pool *pool, uint32_t id, bool stop, struct json_object *result) {
     for (Background_Job *job = pool->first; job; job = job->next) {
-        if (job->id != id) continue;
-        if (stop && job->outcome == RUNNING) request_stop(job, CANCELLED);
+        if (job->id != id || job->hidden) continue;
+        if (stop) {
+            const char *error = background_stop(pool, id);
+            if (error) return error;
+        }
         describe(job, result, !stop);
         return NULL;
     }
     return "Background job not found for this agent.";
+}
+
+const char *background_stop(Background_Pool *pool, uint32_t id) {
+    for (Background_Job *job = pool->first; job; job = job->next) {
+        if (job->id != id || job->hidden) continue;
+        poll_job(job, platform_monotonic_ms());
+        if (job->process && job->outcome == RUNNING && !request_stop(job, CANCELLED)) return job->stop_error;
+        return NULL;
+    }
+    return "Background job not found for this agent.";
+}
+
+static void unlink_job(Background_Pool *pool, Background_Job *job) {
+    Background_Job **link = &pool->first, *previous = NULL;
+    while (*link != job) {
+        previous = *link;
+        link = &previous->next;
+    }
+    *link = job->next;
+    if (pool->last == job) pool->last = previous;
+    free_job(job);
+}
+
+const char *background_remove(Background_Pool *pool, uint32_t id) {
+    for (Background_Job *job = pool->first; job; job = job->next) {
+        if (job->id != id || job->hidden) continue;
+        if (job->process) return "Wait for the background job to finish before removing it.";
+        // Removing the panel entry must not discard an undelivered chat completion.
+        if (job->notified) unlink_job(pool, job);
+        else job->hidden = true;
+        return NULL;
+    }
+    return "Background job not found for this agent.";
+}
+
+static const Background_Job *visible_job(const Background_Job *job) {
+    while (job && job->hidden) job = job->next;
+    return job;
+}
+
+const Background_Job *background_first(const Background_Pool *pool) {
+    return visible_job(pool ? pool->first : NULL);
+}
+
+const Background_Job *background_next(const Background_Job *job) {
+    return visible_job(job->next);
+}
+
+Background_Job_View background_job_view(const Background_Job *job, int64_t now) {
+    Background_State state;
+    if (job->process) {
+        state = job->outcome == RUNNING ? BACKGROUND_RUNNING : job->outcome == CANCELLED ? BACKGROUND_STOPPING :
+                job->outcome == TIMED_OUT ? BACKGROUND_TIMING_OUT : BACKGROUND_FINISHING;
+    } else {
+        state = job->outcome == EXITED && job->code == 0 ? BACKGROUND_DONE : job->outcome == CANCELLED ? BACKGROUND_STOPPED :
+                job->outcome == TIMED_OUT ? BACKGROUND_TIMED_OUT : job->outcome == TERMINATED ? BACKGROUND_TERMINATED : BACKGROUND_FAILED;
+    }
+    int64_t elapsed = job->started < 0 ? -1 : (job->exited ? job->ended : now) - job->started;
+    return (Background_Job_View){.id = job->id, .state = state, .command = (const char *)job->full_command.items.items,
+        .error = job->stop_error[0] ? job->stop_error : job->error, .duration_ms = elapsed,
+        .exit_code = job->code, .has_exit_code = !job->process && job->outcome == EXITED, .truncated = job->truncated};
+}
+
+bool background_append_output(const Background_Job *job, Aids_String_Builder *dst) {
+    char *valid = valid_output(job);
+    bool ok = aids_string_builder_append(dst, "%s", valid) == AIDS_OK;
+    g_free(valid);
+    return ok;
 }
 
 void background_tick(Background_Pool *pool, int64_t now) {
@@ -215,6 +312,11 @@ bool background_notice(Background_Pool *pool, Background_Notice *notice) {
     };
     for (Background_Job *job = pool->first; job; job = job->next) {
         if (job->process || job->notified) continue;
+        // Only a registered job with a terminal outcome can wake the agent.
+        if (!job->id || job->outcome == RUNNING) {
+            job->notified = true;
+            continue;
+        }
         bool exited = job->outcome == EXITED;
         notice->success = exited && job->code == 0;
         notice->cancelled = job->outcome == CANCELLED;
@@ -230,6 +332,7 @@ bool background_notice(Background_Pool *pool, Background_Notice *notice) {
                  "Clanker background job #%" PRIu32 " %s%s. Use " BACKGROUND_OUTPUT_TOOL " to read its output.",
                  job->id, outcomes[job->outcome], exit_code);
         job->notified = true;
+        if (job->hidden) unlink_job(pool, job);
         return true;
     }
     return false;

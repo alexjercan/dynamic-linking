@@ -9,6 +9,72 @@
 #define TEST_REQUEST "build/chat-test.request"
 #define TEST_REPLY "build/chat-test.reply"
 #define TEST_REPLY_TEMP TEST_REPLY ".tmp"
+#define JOB_PROBE "build/job-panel.probe"
+#define JOB_REPLY "build/job-panel.json"
+#define JOB_REPLY_TEMP JOB_REPLY ".tmp"
+#define JOB_FAIL_STOP "build/job-panel.fail-stop"
+
+bool __real_platform_process_stop(Platform_Process *, bool);
+bool __wrap_platform_process_stop(Platform_Process *process, bool force) {
+    if (force && unlink(JOB_FAIL_STOP) == 0) {
+        errno = EPERM;
+        return false;
+    }
+    return __real_platform_process_stop(process, force);
+}
+
+static void probe_int(struct json_object *obj, const char *key, int64_t number) {
+    json_object_object_add(obj, key, json_object_new_int64(number));
+}
+
+static void probe_job_panel(void) {
+    if (unlink(JOB_PROBE) != 0) return;
+    struct json_object *result = json_object_new_object(), *rows = json_object_new_array();
+    json_object_object_add(result, "rows", rows);
+    probe_int(result, "agent", view.id);
+    probe_int(result, "namespace", view.namespace_id);
+    probe_int(result, "confirm", job_confirm.job);
+    int workspace_bottom = GetScreenHeight() - host_bottom_inset;
+    if (job_confirm.job) {
+        Rectangle stop = job_confirmation_button(job_confirmation_bounds(workspace_bottom), true);
+        probe_int(result, "stop_x", (int)(stop.x + stop.width / 2));
+        probe_int(result, "stop_y", (int)(stop.y + stop.height / 2));
+    }
+    int meta_bottom = (int)composer_layout.rect.y - COMPOSER_GAP;
+    int status_y = prompt_metadata(meta_bottom, selected_agent(), false) - ui(STATUS_GAP) - (chat_status() ? line_height : 0);
+    int bottom = status_y - ui(BUBBLE_GAP);
+    Job_Panel_Layout jobs = {0};
+    measure_job_panel(&jobs, bottom, workspace_bottom);
+    if (jobs.count) {
+        probe_int(result, "header_y", bottom - jobs.body_height - jobs.header_height / 2);
+        probe_int(result, "body_height", jobs.body_height);
+        probe_int(result, "panel_scroll", jobs.prefs->scroll);
+        probe_int(result, "running", jobs.running);
+        for (size_t i = 0; i < jobs.count; ++i) {
+            Job_Panel_Row *r = &jobs.rows[i];
+            struct json_object *row = json_object_new_object();
+            json_object_array_add(rows, row);
+            probe_int(row, "id", r->view.id);
+            probe_int(row, "duration", r->view.duration_ms);
+            probe_int(row, "expanded", r->details != NULL);
+            probe_int(row, "height", r->height);
+            probe_int(row, "full_height", r->full_height);
+            int y = bottom - jobs.body_height + r->top - jobs.prefs->scroll;
+            probe_int(row, "y", y + jobs.header_height / 2);
+            probe_int(row, "detail_y", y + jobs.header_height);
+            probe_int(row, "scroll", r->details ? r->details->scroll : 0);
+            probe_int(row, "action_x", chat_margin + chat_width - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2 -
+                                       (jobs.content_height > jobs.body_height ? JOB_SCROLL_WIDTH : 0));
+            json_object_object_add(row, "command", json_object_new_string(r->view.command));
+            json_object_object_add(row, "status", json_object_new_string(job_label(r->view.state)));
+            json_object_object_add(row, "details", json_object_new_string_len(r->text.items.count ? (const char *)r->text.items.items : "",
+                                                                              (int)r->text.items.count));
+            aids_string_builder_free(&r->text);
+        }
+    }
+    if (json_object_to_file(JOB_REPLY_TEMP, result) == 0) rename(JOB_REPLY_TEMP, JOB_REPLY);
+    json_object_put(result);
+}
 
 static void test_error(const char *message) {
     fprintf(stderr, "Chat test adapter: %s\n", message);
@@ -61,7 +127,10 @@ static void pump_test_request(void) {
 
 static void test_update(float delta_seconds) {
     agents_module()->update(delta_seconds);
-    if (manager) pump_test_request();
+    if (manager) {
+        pump_test_request();
+        probe_job_panel();
+    }
 }
 
 const struct ClankerModule *clanker_module(void) {

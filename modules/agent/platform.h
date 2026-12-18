@@ -29,7 +29,7 @@ ptrdiff_t platform_process_read(Platform_Process *process, void *bytes, size_t c
 ptrdiff_t platform_process_write(Platform_Process *process, const void *bytes, size_t count);
 void platform_process_close_output(Platform_Process *process);
 void platform_process_close_streams(Platform_Process *process);
-void platform_process_stop(Platform_Process *process, bool force);
+bool platform_process_stop(Platform_Process *process, bool force);
 /* Inspect the leader without releasing the process tree. Returns -1 on error,
  * 0 while running, or 1 after exit. A signal exit has code -1. */
 int platform_process_exit(Platform_Process *process, int *code);

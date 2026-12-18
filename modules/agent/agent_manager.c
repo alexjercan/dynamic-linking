@@ -1864,6 +1864,23 @@ static Namespace *namespace_at(const Agent_Namespaces *spaces, uint32_t id) {
     return spaces && id && id <= spaces->folders.count ? (Namespace *)spaces->folders.items + id - 1 : NULL;
 }
 
+static Agent *namespace_agent(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
+    Namespace *folder = namespace_at(spaces, ns);
+    return folder && folder->manager ? find_agent(&folder->manager->agents, id) : NULL;
+}
+
+const Background_Pool *agent_namespaces_background(const Agent_Namespaces *spaces, uint32_t ns, uint32_t agent) {
+    const Agent *a = namespace_agent(spaces, ns, agent);
+    return a ? &a->background : NULL;
+}
+
+const char *agent_namespaces_background_action(Agent_Namespaces *spaces, uint32_t ns, uint32_t agent,
+                                               uint32_t job, bool stop) {
+    Agent *a = namespace_agent(spaces, ns, agent);
+    if (!a) return "Background job owner is no longer available.";
+    return stop ? background_stop(&a->background, job) : background_remove(&a->background, job);
+}
+
 static uint32_t namespace_find(const Agent_Namespaces *spaces, const char *path) {
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         if (!strcmp(namespace_at(spaces, id)->path, path)) return id;

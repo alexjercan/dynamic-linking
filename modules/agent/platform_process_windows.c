@@ -437,10 +437,15 @@ void platform_process_close_streams(Platform_Process *process) {
     platform_process_close_output(process);
 }
 
-void platform_process_stop(Platform_Process *process, bool force) {
-    if (!process) return;
-    if (force) TerminateJobObject(process->job, PROCESS_STOP_CODE);
-    else close_input(process); // No shared console: request a graceful stop by sending EOF.
+bool platform_process_stop(Platform_Process *process, bool force) {
+    if (!process) return true;
+    if (!force) {
+        close_input(process); // No shared console: request a graceful stop by sending EOF.
+        return true;
+    }
+    if (TerminateJobObject(process->job, PROCESS_STOP_CODE)) return true;
+    errno = windows_error(GetLastError());
+    return false;
 }
 
 int platform_process_exit(Platform_Process *process, int *code) {

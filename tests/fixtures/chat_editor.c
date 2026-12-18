@@ -243,7 +243,7 @@ static void test_transcript_scroll(void) {
     Rectangle track = {214, 20, 4, 100};
     follow_transcript();
     update_transcript_scroll(area, gutter, track, 500, true);
-    Rectangle thumb = transcript_thumb(track, 500, 400);
+    Rectangle thumb = scroll_thumb(track, 500, transcript_scroll.offset, 400);
     assert(thumb.height == TRANSCRIPT_THUMB_MIN && thumb.y + thumb.height == 120);
 
     mouse = (Vector2){100, 50};
@@ -254,7 +254,7 @@ static void test_transcript_scroll(void) {
     update_transcript_scroll(area, gutter, track, 700, true);
     assert(transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
 
-    thumb = transcript_thumb(track, 700, 600);
+    thumb = scroll_thumb(track, 700, transcript_scroll.offset, 600);
     mouse = (Vector2){215, thumb.y + 4};
     mouse_pressed = mouse_down = true;
     assert(update_transcript_scroll(area, gutter, track, 700, true));
@@ -262,7 +262,7 @@ static void test_transcript_scroll(void) {
     mouse_pressed = false;
     mouse = (Vector2){100, 0}; // Keep dragging outside the gutter.
     update_transcript_scroll(area, gutter, track, 700, true);
-    assert(transcript_scroll.offset == 0 && transcript_thumb(track, 700, 600).y == track.y);
+    assert(transcript_scroll.offset == 0 && scroll_thumb(track, 700, transcript_scroll.offset, 600).y == track.y);
     mouse.y = 140;
     update_transcript_scroll(area, gutter, track, 700, true);
     assert(transcript_scroll.offset == 600 && !transcript_scroll.detached);
