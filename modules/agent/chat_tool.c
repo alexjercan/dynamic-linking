@@ -4,6 +4,7 @@
 #include <inttypes.h>
 #include <json-c/json.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -374,26 +375,31 @@ static bool pi_exit_code(Aids_String_Slice output, uint64_t *exit_code) {
     return true;
 }
 
-static void shell_meta(Tool_Display *display, Json *record, Json *output, Json *extra, Json *detail,
-                       bool pi, bool failed, Aids_String_Slice text) {
-    uint64_t code, duration;
+static void tool_timing(Tool_Display *display, Json *record, Json *output, Json *extra, Json *detail, bool pi) {
+    uint64_t duration;
+    Json *wall = get(get(output, KEY_STRUCTURED_CONTENT), KEY_WALL_TIME);
+    double seconds = json_object_get_double(wall);
+    if (number(record, TOOL_REPORT_DURATION, &duration) || report_number(output, extra, detail, KEY_DURATION, &duration))
+        display->seconds = (long double)duration / 1000;
+    else if (pi && (json_object_is_type(wall, json_type_double) || json_object_is_type(wall, json_type_int)) &&
+             isfinite(seconds) && seconds >= 0) display->seconds = seconds;
+    else if (number(record, TOOL_REPORT_ELAPSED, &duration)) {
+        display->seconds = (long double)duration / 1000;
+        display->observed = true;
+    } else return;
+    display->timed = true;
+}
+
+static void shell_meta(Tool_Display *display, Json *output, Json *extra, Json *detail, bool pi, bool failed, Aids_String_Slice text) {
+    uint64_t code;
     Json *structured = get(output, KEY_STRUCTURED_CONTENT);
     if (failed && (report_number(output, extra, detail, KEY_EXIT_CODE, &code) ||
                    (pi && (number(structured, KEY_PI_EXIT_CODE, &code) || pi_exit_code(text, &code)))) && code != 0)
         snprintf(display->meta, sizeof display->meta, "exit %" PRIu64, code);
-    bool measured = number(record, TOOL_REPORT_DURATION, &duration) || report_number(output, extra, detail, KEY_DURATION, &duration);
-    long double seconds;
-    if (measured) seconds = (long double)duration / 1000;
-    else if (pi && (json_object_is_type(get(structured, KEY_WALL_TIME), json_type_double) ||
-                     json_object_is_type(get(structured, KEY_WALL_TIME), json_type_int))) {
-        seconds = json_object_get_double(get(structured, KEY_WALL_TIME));
-        measured = true;
-    } else if (number(record, TOOL_REPORT_ELAPSED, &duration)) seconds = (long double)duration / 1000;
-    else return;
-    if (!(seconds >= 0)) return;
+    if (!display->timed) return;
     size_t at = strlen(display->meta);
     snprintf(display->meta + at, sizeof display->meta - at, "%s%s%.2Lfs",
-             at ? "  " : "", measured ? "" : "~", seconds);
+             at ? "  " : "", display->observed ? "~" : "", display->seconds);
 }
 
 static void read_meta(Tool_Display *display, Json *input, Json *file, Json *output, Json *extra,
@@ -457,7 +463,7 @@ static void search_meta(Tool_Display *display, Json *output, Json *extra, Json *
 bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,
                        Tool_Display *display, Aids_String_Builder *out) {
     *display = (Tool_Display){0};
-    if (!starts(body, TOOL_REPORT_PREFIX)) return add(out, body);
+    if (!starts(body, TOOL_REPORT_PREFIX)) return !out || add(out, body);
     body.str += sizeof TOOL_REPORT_PREFIX - 1;
     body.len -= sizeof TOOL_REPORT_PREFIX - 1;
     if (body.len > INT_MAX) return false;
@@ -471,11 +477,13 @@ bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,
 
     Json *input = get(record, TOOL_REPORT_INPUT), *output = get(record, TOOL_REPORT_OUTPUT);
     Json *extra = get(record, TOOL_REPORT_EXTRA), *detail = get(output, KEY_DETAILS), *file = get(extra, KEY_FILE);
+    const char *provider = field(record, TOOL_REPORT_PROVIDER);
+    bool pi = provider && strcmp(provider, AGENT_PROVIDER_PI) == 0;
+    tool_timing(display, record, output, extra, detail, pi);
+    if (!out) { json_object_put(record); return true; }
     if (!file) file = get(output, KEY_FILE);
     size_t start = out->items.count;
     bool found = false;
-    const char *provider = field(record, TOOL_REPORT_PROVIDER);
-    bool pi = provider && strcmp(provider, AGENT_PROVIDER_PI) == 0;
     if (!failed && (icon == TOOL_EDIT || icon == TOOL_WRITE)) {
         ok = try_diff(out, detail, display);
         if (ok && !display->diff && !display->counts_incomplete) ok = try_diff(out, extra, display);
@@ -493,7 +501,7 @@ bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,
     if (ok && !found && pi && icon == TOOL_SHELL) ok = shell_output(out, get(output, KEY_STRUCTURED_CONTENT), &found);
     Aids_String_Slice text = out->items.count > start ?
         aids_string_slice_from_parts(out->items.items + start, out->items.count - start) : (Aids_String_Slice){0};
-    if (icon == TOOL_SHELL) shell_meta(display, record, output, extra, detail, pi, failed, text);
+    if (icon == TOOL_SHELL) shell_meta(display, output, extra, detail, pi, failed, text);
     else if (!failed && icon == TOOL_READ) read_meta(display, input, file, output, extra, detail, pi, text);
     else if (!failed && icon == TOOL_SEARCH) search_meta(display, output, extra, detail, pi, text);
     if (ok && !found) {

@@ -111,10 +111,21 @@ static Aids_String_Builder history_delta = {.items.item_size = 1};
 // SIZE_MAX means the layout matches the transcript.
 static size_t transcript_dirty_at;
 typedef struct {
+    uint64_t serial;
+    size_t latest, count, timed;
+    long double seconds;
+    Agent_Tool_State state;
+    bool expanded, observed;
+} Tool_Group;
+
+typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
     int y, height, markdown_rows;
-    bool tool;
-    Tool_Display tool_display;
+    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL } kind;
+    union {
+        Tool_Group group;
+        struct { size_t header; Tool_Display display; } call;
+    };
 } Transcript_Row;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
 static Aids_Array transcript_glyphs = {.item_size = sizeof(Markdown_Glyph)};
@@ -245,6 +256,7 @@ static void follow_transcript(void) {
 
 static bool all_tools_open;
 static uint64_t tool_override;
+static Aids_Array group_overrides = {.item_size = sizeof(uint64_t)};
 static const Color tool_accent = {0x9b, 0xd1, 0x9f, 255};
 static const Color tool_rule = {0x38, 0x38, 0x38, 255};
 static const Color tool_hover = {0x2b, 0x2b, 0x2b, 255};
@@ -366,6 +378,7 @@ __attribute__((destructor)) static void unload(void) {
     free_composer_layouts();
     for (size_t i = 0; i < COUNT_OF(question_answers); ++i) aids_string_builder_free(&question_answers[i].text);
     aids_array_free(&transcript_rows);
+    aids_array_free(&group_overrides);
     aids_array_free(&transcript_glyphs);
     aids_string_builder_free(&transcript_tool_text);
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
@@ -409,6 +422,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         question_draft_id = 0;
         all_tools_open = false;
         tool_override = 0;
+        group_overrides.count = 0;
         follow_transcript();
         clear_editor_text(&draft);
     }
@@ -1208,6 +1222,29 @@ static bool tool_is_open(uint64_t serial) {
     return all_tools_open != (tool_override == serial);
 }
 
+static size_t group_override_index(uint64_t serial) {
+    const uint64_t *ids = (const uint64_t *)group_overrides.items;
+    size_t i = 0;
+    while (i < group_overrides.count && ids[i] != serial) ++i;
+    return i;
+}
+
+static bool group_is_open(uint64_t serial) {
+    return all_tools_open != (group_override_index(serial) < group_overrides.count);
+}
+
+static void toggle_group(uint64_t serial, size_t byte) {
+    size_t i = group_override_index(serial);
+    if (i < group_overrides.count) {
+        uint64_t *ids = (uint64_t *)group_overrides.items;
+        ids[i] = ids[--group_overrides.count];
+    } else if (aids_array_append(&group_overrides, &serial) != AIDS_OK) {
+        notice = "Could not toggle the tool group.";
+        return;
+    }
+    if (byte < transcript_dirty_at) transcript_dirty_at = byte;
+}
+
 static void draw_tool_icon(Tool_Icon icon, int x, int y) {
     Color c = clanker_gruber.muted;
     switch (icon) {
@@ -1266,6 +1303,17 @@ static const char *draw_tool_state(Agent_Tool_State state, int x, int y) {
         return "Unfinished";
     }
     return "Unknown status";
+}
+
+static void draw_tool_chevron(int x, int y, bool expanded) {
+    Color c = clanker_gruber.muted;
+    if (expanded) {
+        DrawLine(x - 4, y - 2, x, y + 2, c);
+        DrawLine(x, y + 2, x + 4, y - 2, c);
+    } else {
+        DrawLine(x - 2, y - 4, x + 2, y, c);
+        DrawLine(x + 2, y, x - 2, y + 4, c);
+    }
 }
 
 static void draw_tool_target(Chat_Message message, Tool_Icon icon, int x, int y, int width) {
@@ -1350,22 +1398,60 @@ static int layout_tool_row(Chat_Message message, Aids_String_Slice details, cons
         } else if (hover && mouse.x >= state - TOOL_ICON_SLOT / 2 && mouse.x < state + TOOL_ICON_SLOT / 2) {
             fitted_label(status, target_x, cy, target_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
         } else draw_tool_target(message, icon, target_x, cy, target_width);
-        if (expandable) {
-            Color c = clanker_gruber.muted;
-            if (expanded) {
-                DrawLine(arrow - 4, cy - 2, arrow, cy + 2, c);
-                DrawLine(arrow, cy + 2, arrow + 4, cy - 2, c);
-            } else {
-                DrawLine(arrow - 2, cy - 4, arrow + 2, cy, c);
-                DrawLine(arrow + 2, cy, arrow - 2, cy + 4, c);
-            }
-        }
+        if (expandable) draw_tool_chevron(arrow, cy, expanded);
     }
     if (expanded) height += layout_tool_details(details, info->diff, y + height, top, bottom, true);
     DrawRectangle(left, y, 1, height, tool_rule);
     DrawRectangle(right - 1, y, 1, height, tool_rule);
     DrawRectangle(left + (last ? 0 : 1), y + height - 1, chat_width - (last ? 0 : 2), 1, tool_rule);
     return height;
+}
+
+static void draw_tool_group(const Transcript_Row *row, const char *transcript_text, int y, int top, int bottom) {
+    const Tool_Group *group = &row->group;
+    if (y + row->height <= top || y >= bottom) return;
+    Rectangle box = {chat_margin, y, chat_width, row->height};
+    Vector2 mouse = GetMousePosition();
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
+    bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
+                 mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+    if (hover) {
+        over_control = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) toggle_group(group->serial, row->byte);
+    }
+    DrawRectangleRec(box, hover ? tool_hover : clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, tool_rule);
+    int x = chat_margin + TOOL_ROW_PAD, cy = y + row->height / 2;
+    int state_x = chat_margin + chat_width - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2;
+    int target_x = x + 2 * TOOL_ICON_SLOT, target_right = state_x - TOOL_ICON_SLOT / 2 - TOOL_ROW_PAD;
+    draw_tool_chevron(x + TOOL_ICON_SLOT / 2, cy, group->expanded);
+    bool active = group->state == AGENT_TOOL_RUNNING;
+    char meta[TOOL_METADATA_CAP] = {0};
+    if (active && !group->expanded && group->count > 1)
+        snprintf(meta, sizeof meta, "+%zu %s", group->count - 1, group->count == 2 ? "call" : "calls");
+    else if (!active && group->timed == group->count)
+        snprintf(meta, sizeof meta, "%s%.2Lfs", group->observed ? "~" : "", group->seconds);
+    int meta_width = text_width(meta, SMALL_TEXT_SIZE);
+    if (meta_width > 0 && meta_width + TOOL_ICON_SLOT < target_right - target_x) {
+        fitted_label(meta, target_right - meta_width, cy, meta_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        target_right -= meta_width + TOOL_ROW_PAD;
+    }
+    if (group->state == AGENT_TOOL_UNFINISHED) DrawLine(state_x - 4, cy, state_x + 4, cy, clanker_gruber.accent);
+    else draw_tool_state(group->state, state_x, cy);
+    if (active) {
+        const char *latest = transcript_text + group->latest;
+        Chat_Message call = next_message(&latest);
+        Tool_Icon icon = chat_tool_icon(call.tool_name);
+        draw_tool_icon(icon, x + TOOL_ICON_SLOT * 3 / 2, cy);
+        Aids_String_Slice title = call.preview.len ? call.preview : call.tool_name;
+        fitted_label(TextFormat("%.*s", (int)title.len, title.str), target_x, cy, target_right - target_x,
+                     SMALL_TEXT_SIZE, clanker_gruber.text);
+    } else {
+        draw_tool_icon(TOOL_GENERIC, x + TOOL_ICON_SLOT * 3 / 2, cy);
+        const char *title = TextFormat("%zu tool %s", group->count, group->count == 1 ? "call" : "calls");
+        if (hover && group->state == AGENT_TOOL_UNFINISHED && mouse.x >= state_x - TOOL_ICON_SLOT / 2) title = "Interrupted";
+        fitted_label(title, target_x, cy, target_right - target_x, SMALL_TEXT_SIZE, clanker_gruber.text);
+    }
 }
 
 static Rectangle transcript_thumb(Rectangle track, int content_height, int max_offset) {
@@ -1439,6 +1525,63 @@ static void draw_transcript_resume(Rectangle button, bool hover) {
     fitted_label("Resume autoscroll", x + 13, y, (int)button.width - 40, SMALL_TEXT_SIZE, clanker_gruber.accent);
 }
 
+static bool append_transcript_row(const Transcript_Row *row) {
+    if (row->height > INT_MAX - row->y || aids_array_append(&transcript_rows, row) != AIDS_OK) return false;
+    transcript_height = row->y + row->height;
+    return true;
+}
+
+static bool measure_tool_group(const char *text, const char **cursor, Chat_Message message, Transcript_Row head,
+                               int top, int bottom) {
+    head.kind = TRANSCRIPT_GROUP;
+    head.height = ui(TOOL_ROW_HEIGHT);
+    Tool_Group group = {.serial = message.tool_serial, .expanded = group_is_open(message.tool_serial)};
+    size_t index = transcript_rows.count, byte = head.byte;
+    bool live = view.live_size != 0 && byte >= view.history_end;
+    bool failed = false, running = false, unfinished = false, trailing;
+    if (!append_transcript_row(&head)) return false;
+    for (;;) {
+        group.latest = byte;
+        ++group.count;
+        failed |= message.tool_state == AGENT_TOOL_FAILED;
+        running |= message.tool_state == AGENT_TOOL_RUNNING;
+        unfinished |= message.tool_state == AGENT_TOOL_UNFINISHED;
+        Transcript_Row call = {.kind = TRANSCRIPT_TOOL, .byte = byte, .end = (size_t)(*cursor - text),
+            .y = transcript_height, .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count,
+            .call.header = index};
+        Tool_Display *info = &call.call.display;
+        if (!chat_tool_display(message.text, chat_tool_icon(message.tool_name), message.tool_state == AGENT_TOOL_FAILED,
+                               info, group.expanded ? &transcript_tool_text : NULL)) return false;
+        if (info->timed) {
+            ++group.timed;
+            group.seconds += info->seconds;
+            group.observed |= info->observed;
+        }
+        if (group.expanded) {
+            call.tool_len = transcript_tool_text.items.count - call.tool_at;
+            Aids_String_Slice details = call.tool_len ? aids_string_slice_from_parts(
+                transcript_tool_text.items.items + call.tool_at, call.tool_len) : (Aids_String_Slice){0};
+            call.height = layout_tool_row(message, details, info, 0, top, bottom, false, false, false);
+            if (!append_transcript_row(&call)) return false;
+        }
+        // A queue preview is not a delivered message and does not close a live group.
+        const char *next = *cursor;
+        Chat_Message following = next_message(&next);
+        trailing = !**cursor || following.queued;
+        byte = (size_t)(*cursor - text);
+        if (!following.tool_serial || (view.live_size && live != (byte >= view.history_end))) break;
+        message = following;
+        *cursor = next;
+    }
+    group.state = live && (trailing || running) ? AGENT_TOOL_RUNNING : failed ? AGENT_TOOL_FAILED :
+                  unfinished || running ? AGENT_TOOL_UNFINISHED : AGENT_TOOL_COMPLETE;
+    head.group = group;
+    // Expanded headers precede their children in the layout cache. Keep row ends sorted.
+    if (!group.expanded) head.end = (size_t)(*cursor - text);
+    ((Transcript_Row *)transcript_rows.items)[index] = head;
+    return true;
+}
+
 static bool measure_transcript(const char *text, int top, int bottom) {
     size_t keep = 0, byte = 0;
     bool previous_tool = false;
@@ -1453,10 +1596,11 @@ static bool measure_transcript(const char *text, int top, int bottom) {
             if (rows[mid].end < transcript_dirty_at) keep = mid + 1;
             else hi = mid;
         }
+        if (keep < transcript_rows.count && rows[keep].kind == TRANSCRIPT_TOOL) keep = rows[keep].call.header;
         if (keep) {
             Transcript_Row last = rows[keep - 1];
             byte = last.end;
-            previous_tool = last.tool;
+            previous_tool = last.kind != TRANSCRIPT_TEXT;
             transcript_glyphs.count = last.glyph_at + last.glyph_count;
             transcript_tool_text.items.count = last.tool_at + last.tool_len;
             transcript_height = last.y + last.height;
@@ -1468,30 +1612,22 @@ static bool measure_transcript(const char *text, int top, int bottom) {
                               .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count};
         Chat_Message message = next_message(&p);
         row.end = (size_t)(p - text);
-        row.tool = message.tool_serial != 0;
-        int height, gap = 0;
-        if (row.tool) {
-            if (!chat_tool_display(message.text, chat_tool_icon(message.tool_name),
-                                   message.tool_state == AGENT_TOOL_FAILED, &row.tool_display, &transcript_tool_text)) goto failed;
-            row.tool_len = transcript_tool_text.items.count - row.tool_at;
-            Aids_String_Slice details = row.tool_len ?
-                aids_string_slice_from_parts(transcript_tool_text.items.items + row.tool_at, row.tool_len) : (Aids_String_Slice){0};
-            height = layout_tool_row(message, details, &row.tool_display, 0, top, bottom, false, false, false);
-        } else {
-            row.markdown_rows = chat_markdown_layout(message.text, bubble_columns(), &transcript_glyphs);
-            int chrome = 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP) + (message.queued ? QUEUED_LABEL_HEIGHT : 0);
-            if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / line_height) goto failed;
-            if (!row.markdown_rows) continue;
-            row.glyph_count = transcript_glyphs.count - row.glyph_at;
-            height = row.markdown_rows * line_height + chrome;
-            gap = previous_tool ? ui(BUBBLE_GAP) : 0;
+        if (message.tool_serial) {
+            if (!measure_tool_group(text, &p, message, row, top, bottom)) goto failed;
+            previous_tool = true;
+            continue;
         }
-        row.height = height;
-        if (gap > INT_MAX - row.y || height > INT_MAX - row.y - gap) goto failed;
+        row.markdown_rows = chat_markdown_layout(message.text, bubble_columns(), &transcript_glyphs);
+        int chrome = 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP) + (message.queued ? QUEUED_LABEL_HEIGHT : 0);
+        if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / line_height) goto failed;
+        if (!row.markdown_rows) continue;
+        row.glyph_count = transcript_glyphs.count - row.glyph_at;
+        row.height = row.markdown_rows * line_height + chrome;
+        int gap = previous_tool ? ui(BUBBLE_GAP) : 0;
+        if (gap > INT_MAX - row.y) goto failed;
         row.y += gap;
-        if (aids_array_append(&transcript_rows, &row) != AIDS_OK) goto failed;
-        transcript_height = row.y + height;
-        previous_tool = row.tool;
+        if (!append_transcript_row(&row)) goto failed;
+        previous_tool = false;
     }
     transcript_layout_width = chat_width;
     transcript_dirty_at = SIZE_MAX;
@@ -1524,6 +1660,7 @@ static void draw_transcript(int top, int bottom) {
     if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
         all_tools_open = !all_tools_open;
         tool_override = 0;
+        group_overrides.count = 0;
         transcript_dirty_at = 0;
     }
     if ((transcript_dirty_at != SIZE_MAX || transcript_layout_width != chat_width) && !measure_transcript(text, top, bottom)) return;
@@ -1543,15 +1680,20 @@ static void draw_transcript(int top, int bottom) {
     for (size_t i = first; i < transcript_rows.count; ++i) {
         int y = top - transcript_scroll.offset + rows[i].y;
         if (y >= bottom) break;
-        const char *p = text + rows[i].byte;
+        const Transcript_Row *row = &rows[i];
+        if (row->kind == TRANSCRIPT_GROUP) {
+            draw_tool_group(row, text, y, top, bottom);
+            continue;
+        }
+        const char *p = text + row->byte;
         Chat_Message message = next_message(&p);
-        if (rows[i].tool) {
-            bool first_tool = !i || !rows[i - 1].tool;
-            bool last_tool = i + 1 == transcript_rows.count || !rows[i + 1].tool;
-            Aids_String_Slice details = rows[i].tool_len ? aids_string_slice_from_parts(
-                transcript_tool_text.items.items + rows[i].tool_at, rows[i].tool_len) : (Aids_String_Slice){0};
-            layout_tool_row(message, details, &rows[i].tool_display, y, top, bottom, true, first_tool, last_tool);
-        } else draw_markdown_bubble(message, &rows[i], y, top, bottom);
+        if (row->kind == TRANSCRIPT_TOOL) {
+            bool first_tool = i == row->call.header + 1;
+            bool last_tool = i + 1 == transcript_rows.count || rows[i + 1].kind != TRANSCRIPT_TOOL;
+            Aids_String_Slice details = row->tool_len ? aids_string_slice_from_parts(
+                transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
+            layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
+        } else draw_markdown_bubble(message, row, y, top, bottom);
     }
     if (resume.width && transcript_scroll.detached) draw_transcript_resume(resume, transcript_scroll.over_resume);
     EndScissorMode();

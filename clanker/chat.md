@@ -76,11 +76,14 @@ are unchanged.
   links, and tables. Links are labels, and images show their alt text. Clanker
   does not open links, fetch images, or render HTML. Tool details stay plain text.
 - Click a message to copy its original Markdown to the clipboard. Use Ctrl+V to paste it.
-- The agent line shows **Working** without a separate activity message.
-  Consecutive tool calls appear in a compact list. A running tool has a spinner
-  in its own row, not a completion percentage. Hover over the left or right
-  icon to see the tool name or status in the same row.
-- Click a tool row to expand it. Where the harness provides the data, the row
+- Consecutive tool calls form a collapsed group. Assistant text starts a new
+  segment. While a group is active, its header shows the latest call and a
+  spinner, even between calls. A finished group shows the call count, status,
+  and the sum of call durations when all timings are known. Interrupted calls
+  do not count as successful.
+- Click the group header to show or hide its tool rows. Click a tool row to
+  expand its details separately. Hover over its left or right icon to see the
+  tool name or status. Where the harness provides the data, the row
   shows line ranges, match counts, command duration, or edit counts. Failed
   commands also show a reported nonzero exit code. `~` marks elapsed time
   observed by Clanker, not reported by the harness.
@@ -88,7 +91,7 @@ are unchanged.
   and separate old and new line numbers when the patch includes a range. Diffs
   use only the tool's reported patch or before-and-after text. Clanker does not
   reread files or check the worktree to guess a diff. Saved tool rows are
-  converted on workspace reopen. Ctrl+O toggles all rows.
+  converted on workspace reopen. Ctrl+O toggles all groups and details.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
   Use the wheel over the sidebar to scroll its list.

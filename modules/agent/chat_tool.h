@@ -20,11 +20,12 @@ typedef enum { DIFF_CONTEXT, DIFF_HEADER, DIFF_ADDED, DIFF_REMOVED } Tool_Diff_L
 typedef struct {
     char meta[TOOL_METADATA_CAP];
     size_t added, removed;
-    bool diff, counts_incomplete;
+    long double seconds;
+    bool diff, counts_incomplete, timed, observed;
 } Tool_Display;
 
 Tool_Icon chat_tool_icon(Aids_String_Slice name);
-// Append the display body and compute metadata from a transcript tool record.
+// Read a transcript tool record. If out is NULL, only read its timing.
 bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,
                        Tool_Display *display, Aids_String_Builder *out);
 Tool_Diff_Line chat_tool_diff_line(Aids_String_Slice line);

@@ -400,29 +400,80 @@ static void test_tool_reports(void) {
                        TOOL_EDIT, false, "", 0, 0, "Changed");
 }
 
+#define GROUP_INTRO AGENT_TRANSCRIPT_ASSISTANT "Before tools"
+#define GROUP_FIRST AGENT_TRANSCRIPT_TOOL "1 Read" AGENT_TOOL_DONE_LABEL "\np.c\n" \
+    TOOL_REPORT_PREFIX "{\"durationMs\":1250,\"output\":\"Contents\"}"
+#define GROUP_SECOND AGENT_TRANSCRIPT_TOOL "2 Write" AGENT_TOOL_DONE_LABEL "\nnew.c\n" \
+    TOOL_REPORT_PREFIX "{\"elapsedMs\":250,\"output\":\"Done\"}"
+#define GROUP_FAILURE AGENT_TRANSCRIPT_TOOL "3 bash" AGENT_TOOL_FAILED_LABEL "\nmake\n"
+
 static void test_compact_tool_group(void) {
-    const char transcript[] = AGENT_TRANSCRIPT_ASSISTANT "Before tools"
-        AGENT_TRANSCRIPT_TOOL "1 Read" AGENT_TOOL_DONE_LABEL "\np.c\nContents"
-        AGENT_TRANSCRIPT_TOOL "2 Write" AGENT_TOOL_RUNNING_LABEL "\np.c\n"
-        AGENT_TRANSCRIPT_ASSISTANT "Between tools"
-        AGENT_TRANSCRIPT_TOOL "3 bash" AGENT_TOOL_UNFINISHED_LABEL "\nmake\n";
+    const char first[] = GROUP_INTRO GROUP_FIRST;
+    const char queued_calls[] = GROUP_INTRO GROUP_FIRST GROUP_SECOND AGENT_TRANSCRIPT_QUEUED "Pending";
+    const char finished[] = GROUP_INTRO GROUP_FIRST GROUP_SECOND AGENT_TRANSCRIPT_ASSISTANT "Between tools"
+        GROUP_FAILURE AGENT_TRANSCRIPT_TOOL "4 bash" AGENT_TOOL_UNFINISHED_LABEL "\nmake again\n"
+        AGENT_TRANSCRIPT_ASSISTANT "Interrupted after errors"
+        AGENT_TRANSCRIPT_TOOL "5 bash" AGENT_TOOL_UNFINISHED_LABEL "\nsleep 1\n";
+    view.history_end = sizeof GROUP_INTRO - 1;
+    view.live_size = sizeof first - 1 - view.history_end;
     chat_width = 300;
     transcript_dirty_at = 0;
-    assert(measure_transcript(transcript, 0, 200));
+    assert(measure_transcript(first, 0, 200));
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
-    assert(transcript_rows.count == 5);
-    assert(!rows[0].tool && rows[1].tool && rows[2].tool && !rows[3].tool && rows[4].tool);
-    assert(rows[1].height == ui(TOOL_ROW_HEIGHT));
-    assert(rows[2].y == rows[1].y + rows[1].height);
-    assert(rows[3].y == rows[2].y + rows[2].height + ui(BUBBLE_GAP));
-    const char *row = transcript + rows[1].byte;
-    assert(next_message(&row).tool_state == AGENT_TOOL_COMPLETE);
-    assert(next_message(&row).tool_state == AGENT_TOOL_RUNNING);
-    row = transcript + rows[4].byte;
-    assert(next_message(&row).tool_state == AGENT_TOOL_UNFINISHED);
+    assert(transcript_rows.count == 2 && rows[0].kind == TRANSCRIPT_TEXT && rows[1].kind == TRANSCRIPT_GROUP);
+    assert(rows[1].group.count == 1 && rows[1].group.state == AGENT_TOOL_RUNNING && !rows[1].group.expanded);
+    int height = rows[1].height;
+    assert(height == ui(TOOL_ROW_HEIGHT) && !transcript_tool_text.items.count);
+
+    view.live_size = sizeof queued_calls - 1 - view.history_end;
+    transcript_dirty_at = sizeof first - 1;
+    assert(measure_transcript(queued_calls, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 3 && rows[2].kind == TRANSCRIPT_TEXT);
+    assert(rows[1].group.count == 2 && rows[1].group.state == AGENT_TOOL_RUNNING && rows[1].height == height);
+    const char *latest = queued_calls + rows[1].group.latest;
+    Chat_Message call = next_message(&latest);
+    assert(call.tool_serial == 2 && call.tool_state == AGENT_TOOL_COMPLETE);
+
+    toggle_group(rows[1].group.serial, rows[1].byte);
+    assert(measure_transcript(queued_calls, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 5 && rows[1].group.expanded);
+    assert(rows[2].kind == TRANSCRIPT_TOOL && rows[3].kind == TRANSCRIPT_TOOL && rows[3].call.header == 1);
+    assert(rows[2].tool_len == strlen("Contents") && rows[3].tool_len == strlen("Done"));
+    assert(rows[4].y == rows[3].y + rows[3].height + ui(BUBBLE_GAP));
+
+    view.live_size = sizeof finished - 1 - view.history_end;
+    // Invalidate only the second child. The whole group header must be rebuilt.
+    transcript_dirty_at = rows[3].end;
+    assert(measure_transcript(finished, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 8 && rows[1].group.expanded);
+    assert(rows[1].group.state == AGENT_TOOL_COMPLETE && rows[1].group.timed == 2 && rows[1].group.observed);
+    assert(rows[1].group.seconds == 1.5L);
+    assert(rows[5].kind == TRANSCRIPT_GROUP && rows[5].group.state == AGENT_TOOL_FAILED && rows[5].group.count == 2);
+    assert(rows[7].kind == TRANSCRIPT_GROUP && rows[7].group.state == AGENT_TOOL_RUNNING);
+
+    transcript_dirty_at = view.history_end;
+    view.history_end = sizeof finished - 1;
+    view.live_size = 0;
+    assert(measure_transcript(finished, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[7].group.state == AGENT_TOOL_UNFINISHED && !rows[7].group.timed);
+    assert(rows[1].group.expanded);
+    toggle_group(rows[1].group.serial, rows[1].byte);
+    assert(measure_transcript(finished, 0, 200));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(transcript_rows.count == 6 && !rows[1].group.expanded);
+    view.history_end = 0;
     aids_array_free(&transcript_glyphs);
     aids_array_free(&transcript_rows);
 }
+
+#undef GROUP_FAILURE
+#undef GROUP_SECOND
+#undef GROUP_FIRST
+#undef GROUP_INTRO
 
 static void test_markdown_transcript(void) {
     const char first[] = AGENT_TRANSCRIPT_USER "**Copy this**" AGENT_TRANSCRIPT_ASSISTANT "streaming";
