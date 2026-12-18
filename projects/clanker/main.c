@@ -2,7 +2,6 @@
 #include "../../src/ui.h"
 #include "../../modules/agent/chat.h"
 
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -12,9 +11,10 @@
 #define WINDOW_MIN_HEIGHT 360
 #define TARGET_FPS 60
 #define RESOURCE_DIR "../share/clanker"
+#define RESOURCE_PATH_CAP 4096
 
 int main(void) {
-    char resources[PATH_MAX];
+    char resources[RESOURCE_PATH_CAP];
     const char *app = GetApplicationDirectory();
     int len = app && *app ? snprintf(resources, sizeof resources, "%s/%s", app, RESOURCE_DIR) : -1;
     if (len < 0 || (size_t)len >= sizeof resources || !DirectoryExists(resources)) {
