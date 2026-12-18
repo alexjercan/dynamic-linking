@@ -57,7 +57,7 @@ its agents, hierarchy, and conversations. Closing a folder does not delete its
 files or its agent state.
 
 1. Open the Agents menu on the right and click **+** on the folder header.
-2. Enter a name, then select Pi, Claude Code, or AGY under **Harness**.
+2. Enter a name, then select Codex, Pi, Claude Code, or AGY under **Harness**.
 3. Select a model from that harness's list and choose a thinking level.
 4. Keep the default **Auto-compact at** threshold of `250K`, or change it.
 5. Click **Create Agent**.
@@ -85,8 +85,10 @@ The module passes the selected model and thinking settings to the CLI without
 substituting other values. It starts Claude Code with
 `--dangerously-skip-permissions`, which bypasses Claude Code permission checks.
 Claude Code can run commands and modify files without asking. Use it only in
-an environment where you trust the agent to act without approval. Pi and AGY
-are unchanged.
+an environment where you trust the agent to act without approval. Clanker
+starts Codex threads with approval policy `never` and sandbox
+`danger-full-access`. Codex can also run commands and modify files without
+asking or sandbox limits.
 
 ## Talk to agents
 
@@ -95,10 +97,10 @@ are unchanged.
   next to the return arrow to stop the turn. The session, partial reply, and unsent draft
   stay open. Cancel does not undo changes the agent already made.
 - To steer the agent, send another message while it works. Pi uses the message
-  before its next model call. Claude Code and AGY stop the current turn, then
-  use the new message in the same session. The new message is marked **Queued**
-  until it is delivered. Click the stop button or press Esc while Claude Code
-  or AGY stops the current turn to discard the redirect.
+  before its next model call. Codex, Claude Code, and AGY stop the current
+  turn, then use the new message in the same session. The new message is marked
+  **Queued** until it is delivered. Click the stop button or press Esc while
+  the harness stops the current turn to discard the queued message.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
   to scroll longer drafts. Drop files onto the prompt to insert their paths at
   the caret. Multiple paths go on separate lines. Dropping files does not
@@ -187,6 +189,7 @@ compaction. If you reopen that session before another reply and Pi no longer
 has a count, Clanker shows the window capacity with `n/a` for the count.
 Claude Code refreshes the meter with a context query after compaction.
 
+Codex uses native `thread/compact/start`, without custom instructions.
 AGY must advertise `compact` for the live ACP session. AGY does not report a
 compaction completion event, so Clanker checks for a decrease in reported
 context usage. If that cannot be confirmed, Clanker reports it. Clanker does

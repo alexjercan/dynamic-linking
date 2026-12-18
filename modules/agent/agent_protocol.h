@@ -64,6 +64,9 @@ typedef struct Agent_Protocol {
     struct json_object *session_id;
     struct json_object *pi_error;
     struct json_object *claude_model;
+    struct json_object *codex_turn_id;
+    struct json_object *codex_text_id;
+    int64_t codex_interrupt_id;
     uint64_t claude_used;
     uint64_t compact_used, compact_capacity;
     int64_t request_id;
@@ -77,10 +80,11 @@ typedef struct Agent_Protocol {
     bool cancel_requested;
     bool compact_confirmed;
     bool agy_compact_available;
+    bool codex_compact_usage;
 } Agent_Protocol;
 
 /* Model and thinking are required. No defaults are applied.
- * Transport must be ready before start. AGY and resumed Pi negotiate before
+ * Transport must be ready before start. ACP, Codex, and resumed Pi negotiate before
  * signaling ready. Keep resume_id (NULL for fresh) alive until free.
  * Only one prompt may run at a time.
  * Callbacks are synchronous; copy strings to retain them. Defer transport
@@ -99,6 +103,7 @@ bool agent_protocol_steer(Agent_Protocol *p, const char *message, int64_t *reque
 void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);
+bool agent_protocol_needs_client_id(const char *provider);
 bool agent_protocol_valid_session(const char *provider, const char *id);
 /* Use a zero-initialized launch and an absolute repository cwd. Arguments and
  * environment are valid until free_launch; keep model, thinking, and envp alive

@@ -499,7 +499,7 @@ def prepare_chat_workspace(work):
     fixture = fake_bin / "backend"
     shutil.copyfile(FIXTURES / "fake_chat_backend.py", fixture)
     fixture.chmod(0o755)
-    for name in ("claude", "pi", "agy"):
+    for name in ("claude", "pi", "agy", "codex"):
         (fake_bin / name).symlink_to(fixture)
     subprocess.run(["make"], cwd=work, check=True)
 

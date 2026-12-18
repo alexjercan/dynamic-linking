@@ -863,7 +863,7 @@ static bool start_agent(Agent *a) {
         status(a, "Saved provider session ID is missing or invalid");
         return false;
     }
-    if (!a->resume && strcmp(a->info.provider, AGENT_PROVIDER_AGY) && !new_session_uuid(a->session_id)) {
+    if (!a->resume && agent_protocol_needs_client_id(a->info.provider) && !new_session_uuid(a->session_id)) {
         status(a, "Could not generate a provider session ID");
         return false;
     }

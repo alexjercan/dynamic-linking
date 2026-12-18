@@ -38,7 +38,7 @@ available, run it with extraction instead:
 env APPIMAGE_EXTRACT_AND_RUN=1 ./build/Clanker.AppImage
 ```
 
-Install and sign in to the harness CLIs you use (Pi, Claude Code, or AGY)
+Install and sign in to the harness CLIs you use (Codex, Pi, Claude Code, or AGY)
 separately. They must be on `PATH`. The AppImage uses its own `/nix` mount, so
 use the regular Nix package if your harness CLIs are installed through Nix.
 
@@ -50,7 +50,9 @@ Raylib, the other runtime DLLs, the font, and the Pi MCP extension. Windows
 stores workspace metadata under `%LOCALAPPDATA%\clanker`.
 
 Install and sign in to a harness separately. Put native harness executables on
-`PATH`. For npm-installed Pi, put `node.exe` on `PATH` and set `CLANKER_PI_ENTRY`
+`PATH`. For Codex, use a native `codex.exe` with app-server support. If it is
+not on `PATH`, set `CLANKER_CODEX_ENTRY` to its absolute path. For npm-installed
+Pi, put `node.exe` on `PATH` and set `CLANKER_PI_ENTRY`
 to the absolute path of `@earendil-works/pi-coding-agent/dist/bundle/cli.js`
 under your global npm modules directory. Clanker runs that entry point directly
 with Node; it does not execute `.cmd` shims. Restart Clanker after changing the

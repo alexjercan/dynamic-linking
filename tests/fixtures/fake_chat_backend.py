@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand in for the three CLIs without credentials or network access."""
+"""Stand in for the harness CLIs without credentials or remote network access."""
 
 import json
 import os
@@ -34,12 +34,15 @@ SESSIONS.mkdir(exist_ok=True)
 session = None
 resume = False
 credential = None
+mcp_url = None
+codex_thread_id = None
+codex_turn_id = None
 
 
 def clanker_call(tool, arguments):
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
     headers = {AUTHORIZATION: credential, "Content-Type": "application/json"}
-    with urlopen(Request(os.environ[MCP_URL], json.dumps(payload).encode(), headers), timeout=5) as response:
+    with urlopen(Request(mcp_url, json.dumps(payload).encode(), headers), timeout=5) as response:
         return json.load(response)["result"]
 
 
@@ -49,8 +52,8 @@ def option(flag):
 
 
 def record_mcp(url, authorization):
-    global credential
-    credential = authorization
+    global credential, mcp_url
+    credential, mcp_url = authorization, url
     parsed = urlsplit(url)
     assert parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and parsed.port
     assert parsed.path == "/mcp" and not (parsed.query or parsed.fragment or parsed.username)
@@ -329,6 +332,68 @@ for line in sys.stdin:
         })
         send(type="agent_end")
         send(type="agent_settled")
+    elif name == "codex":
+        assert sys.argv[1:] == ["app-server", "--stdio"] and "jsonrpc" not in request
+        method, params, id = request["method"], request.get("params", {}), request.get("id")
+        if method == "initialize":
+            assert params["clientInfo"]["name"] == "clanker"
+            send(id=id, result={"userAgent": "offline-codex"})
+        elif method == "initialized":
+            assert id is None
+        elif method in ("thread/start", "thread/resume"):
+            assert params["cwd"] == str(Path.cwd()) and params["model"] == "gpt-6.2-sol"
+            assert params["modelProvider"] == "openai"
+            config = params["config"]
+            assert config["model_reasoning_effort"] == "medium"
+            server = config["mcp_servers.clanker"]
+            assert server["default_tools_approval_mode"] == "approve"
+            assert params["approvalPolicy"] == "never" and params["sandbox"] == "danger-full-access"
+            record_mcp(server["url"], server["http_headers"][AUTHORIZATION])
+            reopening = method == "thread/resume"
+            codex_thread_id = params["threadId"] if reopening else str(uuid4())
+            if reopening:
+                assert params["excludeTurns"] is True
+            assert open_session(codex_thread_id, reopening)
+            send(id=id, result={"thread": {"id": codex_thread_id}})
+        elif method in ("turn/start", "thread/compact/start"):
+            assert params["threadId"] == codex_thread_id
+            codex_turn_id = str(uuid4())
+            active = {"id": codex_turn_id, "status": "inProgress"}
+            scope = {"threadId": codex_thread_id, "turnId": codex_turn_id}
+            send(id=id, result={"turn": active} if method == "turn/start" else {})
+            send(method="turn/started", params={"threadId": codex_thread_id, "turn": active})
+            if method == "thread/compact/start":
+                send(method="item/completed", params=scope | {"item": {"type": "contextCompaction", "id": "compact"}})
+                used = 120
+            else:
+                message = params["input"][0]["text"]
+                turn += 1
+                session.write_text(str(turn))
+                record_input(method, message)
+                if message == HOLD_PROMPTS[0]:
+                    send(method="item/agentMessage/delta", params=scope | {"itemId": "held", "delta": "Codex partial"})
+                    continue
+                if message == "Track a to-do":
+                    args = {"title": "Codex work"}
+                    item = {"id": "mcp", "type": "mcpToolCall", "server": "clanker", "tool": "todo_create", "arguments": args}
+                    send(method="item/started", params=scope | {"item": item | {"status": "inProgress"}})
+                    result = clanker_call("todo_create", args)
+                    assert not result.get("isError", False)
+                    send(method="item/completed", params=scope | {"item": item | {"status": "completed", "result": result}})
+                send(method="item/agentMessage/delta", params=scope | {"itemId": "reply", "delta": "Codex turn "})
+                send(method="item/agentMessage/delta", params=scope | {"itemId": "reply", "delta": str(turn)})
+                send(method="item/completed", params=scope | {"item": {"type": "agentMessage", "id": "reply", "text": f"Codex turn {turn}"}})
+                used = 900
+            send(method="thread/tokenUsage/updated", params=scope | {"tokenUsage": {
+                "last": {"totalTokens": used}, "modelContextWindow": 100000,
+            }})
+            send(method="turn/completed", params={"threadId": codex_thread_id, "turn": active | {"status": "completed"}})
+        elif method == "turn/interrupt":
+            assert params == {"threadId": codex_thread_id, "turnId": codex_turn_id}
+            send(id=id, result={})
+            send(method="turn/completed", params={"threadId": codex_thread_id, "turn": {"id": codex_turn_id, "status": "interrupted"}})
+        else:
+            raise AssertionError(request)
     elif name == "agy":
         assert "--dangerously-skip-permissions" not in sys.argv
         assert request["jsonrpc"] == "2.0"

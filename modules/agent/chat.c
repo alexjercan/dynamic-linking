@@ -401,7 +401,6 @@ static void draw_text(const char *text, int x, int y, Color color) {
 }
 
 #define COUNT_OF(array) (sizeof (array) / sizeof (array)[0])
-#define OPENAI_CODEX_PROVIDER "openai-codex"
 #define HARNESS(id, label, provider, models, levels) \
     {id, label, provider, models, COUNT_OF(models), {levels}, \
      COUNT_OF(((const char *[]){levels}))}
@@ -411,8 +410,10 @@ typedef struct {
 } Model_Option;
 
 static const Model_Option pi_models[] = {
-    {OPENAI_CODEX_PROVIDER "/gpt-6.2-sol", "GPT 6.2 Sol"},
-    {OPENAI_CODEX_PROVIDER "/gpt-6-luna", "GPT 6 Luna"},
+    {AGENT_MODEL_PROVIDER_GEMMA "/gemma-4-12B-it-qat", "Gemma 4 12B (llama.cpp)"},
+};
+static const Model_Option codex_models[] = {
+    {"gpt-6.2-sol", "GPT 6.2 Sol"}, {"gpt-6-luna", "GPT 6 Luna"},
 };
 static const Model_Option claude_models[] = {
     {"opus", "Claude Opus"}, {"sonnet", "Claude Sonnet"}, {"haiku", "Claude Haiku"},
@@ -430,6 +431,7 @@ static const struct {
     HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", AGENT_MODEL_PROVIDER_CLAUDE, claude_models,
             AGENT_CLAUDE_THINKING_LEVELS),
     HARNESS(AGENT_PROVIDER_AGY, "AGY", AGENT_MODEL_PROVIDER_AGY, agy_models, AGENT_AGY_THINKING_LEVELS),
+    HARNESS(AGENT_PROVIDER_CODEX, "Codex", AGENT_MODEL_PROVIDER_CODEX, codex_models, AGENT_CODEX_THINKING_LEVELS),
 };
 
 typedef struct {
@@ -2589,7 +2591,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
     agent_editor.menu = NO_MENU;
-    agent_editor.harness = harness_index(AGENT_PROVIDER_PI);
+    agent_editor.harness = harness_index(AGENT_PROVIDER_CODEX);
     agent_editor.model = 0;
     agent_editor.existing_model[0] = '\0';
     agent_editor.name[0] = '\0';
@@ -2993,7 +2995,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, bool draw) 
         const ConnectionAccount *account;
         const ConnectionProbe *probe;
     } accounts[] = {
-        {"OpenAI Codex", "Pi / openai-codex", &connections.codex, connections.codex_probe},
+        {"OpenAI Codex", "Codex / OpenAI", &connections.codex, connections.codex_probe},
         {"Claude Code", "Claude Code / Anthropic", &connections.claude, connections.claude_probe},
         {"Gemini (AGY)", "AGY / Google", &connections.agy, connections.agy_probe},
     };

@@ -111,6 +111,11 @@ class Mcp:
                                           "clientInfo": {"name": "offline-test", "version": "1"}})
         assert response["result"]["protocolVersion"] == VERSION
         assert "tools" in response["result"]["capabilities"]
+        instructions = response["result"]["instructions"]
+        for tool in (TODO_LIST, LIST_AGENTS, CREATE_AGENT, SEND, BACKGROUND_START, BACKGROUND_OUTPUT):
+            assert tool in instructions
+        for guidance in ("independent work", "Avoid overlapping edits", "without polling", "Only user-created agents"):
+            assert guidance in instructions
         self.post("notifications/initialized", {}, notification=True, status=202)
 
     def tool(self, name, args, *, error=False):
@@ -174,7 +179,17 @@ def check_schema(client, pi_id, target):
     fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
+    guidance = {
+        CREATE_AGENT: ("independent", SEND),
+        SEND: ("scope", TODO_GET),
+        BACKGROUND_START: ("CI watches", BACKGROUND_OUTPUT),
+        TODO_CREATE: (TODO_LIST, "parallel work"),
+        TODO_LIST: ("multi-step", "existing task"),
+        TODO_UPDATE: ("blockers", "verification"),
+    }
     for tool in tools:
+        for phrase in guidance.get(tool["name"], ()):
+            assert phrase in tool["description"]
         properties, required = fields[tool["name"]]
         schema = tool["inputSchema"]
         assert schema["type"] == "object" and schema["additionalProperties"] is False
@@ -183,7 +198,7 @@ def check_schema(client, pi_id, target):
         for field, kind in properties.items():
             spec = schema["properties"][field]
             if kind is None:
-                assert set(spec["enum"]) == {"claude", "pi", "agy"}
+                assert set(spec["enum"]) == {"claude", "pi", "agy", "codex"}
             elif kind == "todo_status":
                 assert set(spec["enum"]) == {"pending", "in_progress", "completed", "blocked", "cancelled"}
             elif kind == "nullable_id":

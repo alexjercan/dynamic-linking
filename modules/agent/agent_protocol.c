@@ -14,6 +14,11 @@
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
 #define PI_BIN "pi"
+#define CODEX_BIN "codex"
+#define CODEX_ENTRY_ENV "CLANKER_CODEX_ENTRY="
+#define CODEX_COMMAND_APP_SERVER "app-server"
+#define CODEX_ARG_STDIO "--stdio"
+#define CODEX_MCP_SETTING "mcp_servers." AGENT_MCP_NAME
 #define NODE_BIN "node"
 #define PI_ENTRY_ENV "CLANKER_PI_ENTRY="
 #define AGY_BIN "agy"
@@ -215,7 +220,63 @@
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
 
-enum { CLAUDE = 1, PI, AGY };
+enum { CLAUDE = 1, PI, AGY, CODEX };
+#define CODEX_THREAD_START "thread/start"
+#define CODEX_THREAD_RESUME "thread/resume"
+#define CODEX_TURN_START "turn/start"
+#define CODEX_TURN_INTERRUPT "turn/interrupt"
+#define CODEX_COMPACT "thread/compact/start"
+#define CODEX_THREAD_ID "threadId"
+#define CODEX_TURN_ID "turnId"
+#define CODEX_TURN_STARTED "turn/started"
+#define CODEX_TURN_COMPLETED "turn/completed"
+#define CODEX_ITEM_STARTED "item/started"
+#define CODEX_ITEM_COMPLETED "item/completed"
+#define CODEX_MESSAGE_DELTA "item/agentMessage/delta"
+#define CODEX_USAGE_UPDATED "thread/tokenUsage/updated"
+#define CODEX_CLIENT_INFO "clientInfo"
+#define CODEX_MODEL_PROVIDER "modelProvider"
+#define CODEX_REASONING_EFFORT "model_reasoning_effort"
+#define CODEX_CONTEXT_WINDOW "modelContextWindow"
+#define CODEX_COMPACTION_ITEM "contextCompaction"
+#define CODEX_CLIENT_VERSION_KEY "version"
+#define CODEX_INITIALIZED "initialized"
+#define CODEX_TOOL_APPROVAL_KEY "default_tools_approval_mode"
+#define CODEX_TOOL_APPROVE "approve"
+#define CODEX_APPROVAL_POLICY "approvalPolicy"
+#define CODEX_APPROVAL_NEVER "never"
+#define CODEX_SANDBOX "sandbox"
+#define CODEX_SANDBOX_FULL_ACCESS "danger-full-access"
+#define CODEX_HTTP_HEADERS "http_headers"
+#define CODEX_CONFIG "config"
+#define CODEX_EXCLUDE_TURNS "excludeTurns"
+#define CODEX_INPUT "input"
+#define CODEX_COMMAND_ITEM "commandExecution"
+#define CODEX_COMMAND_OUTPUT "aggregatedOutput"
+#define CODEX_FILE_ITEM "fileChange"
+#define CODEX_CHANGES "changes"
+#define CODEX_MCP_ITEM "mcpToolCall"
+#define CODEX_SERVER "server"
+#define CODEX_TOOL "tool"
+#define CODEX_ARGUMENTS "arguments"
+#define CODEX_SEARCH_ITEM "webSearch"
+#define CODEX_RESULTS "results"
+#define CODEX_FAILED "failed"
+#define CODEX_DECLINED "declined"
+#define CODEX_IS_ERROR "isError"
+#define CODEX_DURATION "durationMs"
+#define CODEX_TURN "turn"
+#define CODEX_COMPLETED "completed"
+#define CODEX_INTERRUPTED "interrupted"
+#define CODEX_TOKEN_USAGE "tokenUsage"
+#define CODEX_LAST_USAGE "last"
+#define CODEX_TOTAL_TOKENS "totalTokens"
+#define CODEX_ITEM_ID "itemId"
+#define CODEX_DELTA "delta"
+#define CODEX_ITEM "item"
+#define CODEX_MESSAGE_ITEM "agentMessage"
+#define CODEX_THREAD "thread"
+#define CODEX_UNSUPPORTED_REQUEST (-32601)
 enum { INITIALIZE = 1, OPEN_SESSION, SET_MODEL, SET_THINKING, VERIFY_SESSION, START_CONTEXT,
        IDLE, TURN, TURN_CONTEXT, COMPACT, COMPACT_CONTEXT, FAILED };
 
@@ -244,11 +305,12 @@ static const struct {
     [CLAUDE] = {AGENT_PROVIDER_CLAUDE, {AGENT_CLAUDE_THINKING_LEVELS}},
     [PI] = {AGENT_PROVIDER_PI, {AGENT_PI_THINKING_LEVELS}},
     [AGY] = {AGENT_PROVIDER_AGY, {AGENT_AGY_THINKING_LEVELS}},
+    [CODEX] = {AGENT_PROVIDER_CODEX, {AGENT_CODEX_THINKING_LEVELS}},
 };
 
 static unsigned backend_id(const char *provider)
 {
-    for (unsigned id = CLAUDE; id <= AGY; ++id) {
+    for (unsigned id = CLAUDE; id < sizeof backends / sizeof *backends; ++id) {
         if (eq(provider, backends[id].provider)) return id;
     }
     return 0;
@@ -273,6 +335,12 @@ static bool valid_config(unsigned backend, const char *model, const char *thinki
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking)
 {
     return valid_config(backend_id(provider), model, thinking);
+}
+
+bool agent_protocol_needs_client_id(const char *provider)
+{
+    unsigned backend = backend_id(provider);
+    return backend == CLAUDE || backend == PI;
 }
 
 bool agent_protocol_valid_session(const char *provider, const char *id)
@@ -420,7 +488,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
 {
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || !envp ||
-        ((resume || backend != AGY) && !agent_protocol_valid_session(provider, id))) return false;
+        ((resume || agent_protocol_needs_client_id(provider)) && !agent_protocol_valid_session(provider, id))) return false;
     launch->envp = envp;
     char *m = (char *)model, *t = (char *)thinking;
     switch (backend) {
@@ -465,6 +533,18 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                  resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,
                  PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,
                  PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, separator + 1, PI_ARG_THINKING, t);
+        return true;
+    }
+    case CODEX: {
+        char *program = CODEX_BIN;
+        for (size_t i = 0; envp[i]; ++i) {
+            if (!platform_environment_has(envp[i], CODEX_ENTRY_ENV)) continue;
+            program = envp[i] + sizeof CODEX_ENTRY_ENV - 1;
+            if (!platform_path_is_absolute(program)) program = NULL;
+            break;
+        }
+        if (!program) break;
+        SET_ARGV(launch->argv, program, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO);
         return true;
     }
     case AGY:
@@ -697,6 +777,231 @@ static void claude_clear_usage(Agent_Protocol *p)
     p->claude_used = 0;
 }
 
+static bool codex_send(Agent_Protocol *p, const char *method, Json *params, bool request)
+{
+    // Codex uses JSON-RPC framing without a jsonrpc field.
+    Json *frame = json_object_new_object();
+    put_string(frame, JSONRPC_KEY_METHOD, method);
+    if (request) json_object_object_add(frame, KEY_ID, json_object_new_int64(++p->request_id));
+    if (params) json_object_object_add(frame, JSONRPC_KEY_PARAMS, params);
+    return send_frame(p, frame);
+}
+
+static bool codex_initialize(Agent_Protocol *p)
+{
+    Json *params = json_object_new_object(), *client = json_object_new_object();
+    put_string(client, KEY_NAME, AGENT_MCP_NAME);
+    put_string(client, CODEX_CLIENT_VERSION_KEY, "1.0.0");
+    json_object_object_add(params, CODEX_CLIENT_INFO, client);
+    p->phase = INITIALIZE;
+    return codex_send(p, ACP_METHOD_INITIALIZE, params, true);
+}
+
+static void codex_open(Agent_Protocol *p)
+{
+    if (!codex_send(p, CODEX_INITIALIZED, NULL, false)) return;
+    Json *params = json_object_new_object(), *config = json_object_new_object(), *server = json_object_new_object();
+    put_string(params, ACP_KEY_CWD, p->cwd);
+    put_string(params, KEY_MODEL, p->model);
+    put_string(params, CODEX_MODEL_PROVIDER, AGENT_MODEL_PROVIDER_CODEX);
+    // Bypass Codex approvals and sandboxing, like Claude --dangerously-skip-permissions.
+    put_string(params, CODEX_APPROVAL_POLICY, CODEX_APPROVAL_NEVER);
+    put_string(params, CODEX_SANDBOX, CODEX_SANDBOX_FULL_ACCESS);
+    put_string(config, CODEX_REASONING_EFFORT, p->thinking);
+    put_string(server, KEY_URL, p->mcp.url);
+    // Match the other harnesses for the private Clanker server only.
+    put_string(server, CODEX_TOOL_APPROVAL_KEY, CODEX_TOOL_APPROVE);
+    json_object_object_add(server, CODEX_HTTP_HEADERS, mcp_headers(p->mcp, false));
+    json_object_object_add(config, CODEX_MCP_SETTING, server);
+    json_object_object_add(params, CODEX_CONFIG, config);
+    if (p->resume_id) {
+        put_string(params, CODEX_THREAD_ID, p->resume_id);
+        json_object_object_add(params, CODEX_EXCLUDE_TURNS, json_object_new_boolean(true));
+    }
+    p->phase = OPEN_SESSION;
+    codex_send(p, p->resume_id ? CODEX_THREAD_RESUME : CODEX_THREAD_START, params, true);
+}
+
+static Json *codex_thread_params(Agent_Protocol *p)
+{
+    Json *params = json_object_new_object();
+    json_object_object_add(params, CODEX_THREAD_ID, json_object_get(p->session_id));
+    return params;
+}
+
+static void codex_clear_turn(Agent_Protocol *p)
+{
+    json_object_put(p->codex_turn_id);
+    json_object_put(p->codex_text_id);
+    p->codex_turn_id = p->codex_text_id = NULL;
+    p->codex_interrupt_id = 0;
+}
+
+static bool codex_prompt(Agent_Protocol *p, const char *prompt)
+{
+    Json *params = codex_thread_params(p), *input = json_object_new_array(), *message = json_object_new_object();
+    put_string(message, KEY_TYPE, TYPE_TEXT);
+    put_string(message, KEY_TEXT, prompt);
+    json_object_array_add(input, message);
+    json_object_object_add(params, CODEX_INPUT, input);
+    p->phase = TURN;
+    return codex_send(p, CODEX_TURN_START, params, true);
+}
+
+static bool codex_interrupt(Agent_Protocol *p)
+{
+    if (!p->codex_turn_id) return true; // Send once turn/started supplies the ID.
+    Json *params = codex_thread_params(p);
+    json_object_object_add(params, CODEX_TURN_ID, json_object_get(p->codex_turn_id));
+    p->codex_interrupt_id = p->request_id + 1;
+    return codex_send(p, CODEX_TURN_INTERRUPT, params, true);
+}
+
+static void codex_tool(Agent_Protocol *p, Json *item, const char *kind, bool complete)
+{
+    const char *name = NULL, *preview = NULL;
+    Json *input = NULL, *output = NULL, *extra = NULL;
+    Aids_String_Builder mcp_name;
+    aids_string_builder_init(&mcp_name);
+    if (eq(kind, CODEX_COMMAND_ITEM)) {
+        name = "bash";
+        preview = field(item, KEY_COMMAND);
+        output = get(item, CODEX_COMMAND_OUTPUT);
+        extra = item;
+    } else if (eq(kind, CODEX_FILE_ITEM)) {
+        name = "apply_patch";
+        output = get(item, CODEX_CHANGES);
+    } else if (eq(kind, CODEX_MCP_ITEM)) {
+        const char *server = field(item, CODEX_SERVER), *name_only = field(item, CODEX_TOOL);
+        if (present(server) && present(name_only) &&
+            aids_string_builder_append(&mcp_name, "mcp__%s__%s", server, name_only) == AIDS_OK &&
+            aids_string_builder_appendc(&mcp_name, '\0') == AIDS_OK)
+            name = (const char *)mcp_name.items.items;
+        input = get(item, CODEX_ARGUMENTS);
+        output = get(item, JSONRPC_KEY_RESULT);
+        if (!output) output = get(item, KEY_ERROR);
+    } else if (eq(kind, CODEX_SEARCH_ITEM)) {
+        name = "web_search";
+        preview = field(item, KEY_QUERY);
+        output = get(item, CODEX_RESULTS);
+    }
+    const char *id = field(item, KEY_ID), *status = field(item, KEY_STATUS);
+    bool failed = eq(status, CODEX_FAILED) || eq(status, CODEX_DECLINED) ||
+                  json_object_get_boolean(get(output, CODEX_IS_ERROR));
+    Agent_Tool_State state = !complete ? AGENT_TOOL_RUNNING : failed ? AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
+    int64_t duration = -1;
+    Json *duration_ms = get(item, CODEX_DURATION);
+    if (json_object_is_type(duration_ms, json_type_int)) duration = json_object_get_int64(duration_ms);
+    if (name && present(id)) p->io.tool(p->io.context, id, name, state, preview ? preview : tool_preview(input),
+                                        input, output, extra, duration);
+    aids_string_builder_free(&mcp_name);
+}
+
+static void codex_notification(Agent_Protocol *p, const char *method, Json *params)
+{
+    if ((p->phase != TURN && p->phase != COMPACT) || !eq(field(params, CODEX_THREAD_ID), str(p->session_id))) return;
+    Json *turn = get(params, CODEX_TURN);
+    const char *id = turn ? field(turn, KEY_ID) : field(params, CODEX_TURN_ID);
+    if (!p->codex_turn_id && present(id) && eq(method, CODEX_TURN_STARTED)) {
+        p->codex_turn_id = json_object_new_string(id);
+        if (p->cancel_requested) codex_interrupt(p);
+        return;
+    }
+    if (!eq(id, str(p->codex_turn_id))) return;
+    if (eq(method, CODEX_TURN_COMPLETED)) {
+        const char *status = field(turn, KEY_STATUS);
+        const char *error = field(get(turn, KEY_ERROR), KEY_MESSAGE);
+        codex_clear_turn(p);
+        if (p->phase == COMPACT) {
+            bool confirmed = p->compact_confirmed && eq(status, CODEX_COMPLETED);
+            if (confirmed && !p->codex_compact_usage) p->io.usage(p->io.context, AGENT_CONTEXT_UNKNOWN, p->compact_capacity);
+            compact_done(p, confirmed, confirmed ? (p->codex_compact_usage ? NULL : "Codex did not report the compacted context size.") :
+                         error_text(error, NULL, "Codex did not confirm compaction."));
+        } else {
+            done(p, eq(status, CODEX_INTERRUPTED));
+            if (!eq(status, CODEX_COMPLETED) && !eq(status, CODEX_INTERRUPTED))
+                control_error(p, false, error_text(error, NULL, "Codex turn failed."));
+        }
+    } else if (eq(method, CODEX_USAGE_UPDATED)) {
+        Json *usage = get(params, CODEX_TOKEN_USAGE), *last = get(usage, CODEX_LAST_USAGE);
+        uint64_t used, capacity;
+        if (read_count(last, CODEX_TOTAL_TOKENS, &used) && read_count(usage, CODEX_CONTEXT_WINDOW, &capacity)) {
+            p->io.usage(p->io.context, used, capacity);
+            if (p->phase == COMPACT) p->codex_compact_usage = true;
+        }
+    } else if (eq(method, CODEX_MESSAGE_DELTA) && p->phase == TURN) {
+        const char *item_id = field(params, CODEX_ITEM_ID);
+        if (!present(item_id)) return;
+        if (!eq(item_id, str(p->codex_text_id))) {
+            json_object_put(p->codex_text_id);
+            p->codex_text_id = json_object_new_string(item_id);
+            p->streaming_text = false;
+        }
+        delta(p, field(params, CODEX_DELTA));
+    } else if (eq(method, CODEX_ITEM_STARTED) || eq(method, CODEX_ITEM_COMPLETED)) {
+        bool complete = eq(method, CODEX_ITEM_COMPLETED);
+        Json *item = get(params, CODEX_ITEM);
+        const char *kind = field(item, KEY_TYPE);
+        if (eq(kind, CODEX_COMPACTION_ITEM) && complete) p->compact_confirmed = true;
+        if (p->phase != TURN) return;
+        if (eq(kind, CODEX_MESSAGE_ITEM) && complete) {
+            if (!eq(field(item, KEY_ID), str(p->codex_text_id))) text(p, field(item, KEY_TEXT), false);
+        } else codex_tool(p, item, kind, complete);
+    }
+}
+
+static void codex_line(Agent_Protocol *p, Json *frame)
+{
+    Json *id = get(frame, KEY_ID), *result = get(frame, JSONRPC_KEY_RESULT);
+    const char *method = field(frame, JSONRPC_KEY_METHOD);
+    if (present(method)) {
+        if (!id) codex_notification(p, method, get(frame, JSONRPC_KEY_PARAMS));
+        else {
+            // No implicit approval or credential forwarding for server requests.
+            Json *reply = json_object_new_object(), *error = json_object_new_object();
+            json_object_object_add(reply, KEY_ID, json_object_get(id));
+            json_object_object_add(error, JSONRPC_KEY_CODE, json_object_new_int(CODEX_UNSUPPORTED_REQUEST));
+            put_string(error, KEY_MESSAGE, "Clanker does not handle this Codex request");
+            json_object_object_add(reply, KEY_ERROR, error);
+            send_frame(p, reply);
+        }
+        return;
+    }
+    if (!json_object_is_type(id, json_type_int)) return;
+    int64_t request = json_object_get_int64(id);
+    const char *error = field(get(frame, KEY_ERROR), KEY_MESSAGE);
+    if (p->codex_interrupt_id && request == p->codex_interrupt_id) {
+        p->codex_interrupt_id = 0;
+        if (!result) control_error(p, true, error_text(error, NULL, "Codex rejected the interrupt."));
+        return;
+    }
+    if (request != p->request_id) return;
+    if (p->phase == INITIALIZE && result) codex_open(p);
+    else if (p->phase == OPEN_SESSION && result) {
+        Json *thread_id = get(get(result, CODEX_THREAD), KEY_ID);
+        const char *value = str(thread_id);
+        if (!agent_protocol_valid_session(AGENT_PROVIDER_CODEX, value) ||
+            (p->resume_id && !eq(value, p->resume_id)) || !p->io.session(p->io.context, value)) {
+            fail(p, "Codex returned an invalid session ID");
+            return;
+        }
+        p->session_id = json_object_get(thread_id);
+        ready(p);
+    } else if (p->phase == TURN && result && !p->codex_turn_id) {
+        Json *turn_id = get(get(result, CODEX_TURN), KEY_ID);
+        if (!present(str(turn_id))) fail(p, "Codex did not report a turn ID");
+        else {
+            p->codex_turn_id = json_object_get(turn_id);
+            if (p->cancel_requested) codex_interrupt(p);
+        }
+    } else if (p->phase == COMPACT && !result) {
+        codex_clear_turn(p);
+        compact_done(p, false, error_text(error, NULL, "Codex rejected compaction."));
+    } else if (p->phase != IDLE && !result) {
+        fail(p, error_text(error, NULL, "Codex rejected the request."));
+    }
+}
+
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io)
@@ -704,13 +1009,13 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
     if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
         !io.tool || !io.control_error || !io.session) return false;
     unsigned backend = backend_id(provider);
-    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || (backend == AGY && !present(cwd)) ||
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || ((backend == AGY || backend == CODEX) && !present(cwd)) ||
         (resume_id && !agent_protocol_valid_session(provider, resume_id))) return false;
     p->backend = backend;
     p->io = io;
     p->mcp = mcp;
     p->resume_id = resume_id;
-    if (backend != AGY) {
+    if (backend == CLAUDE || backend == PI) {
         if (backend == PI && resume_id) {
             p->phase = VERIFY_SESSION;
             return pi_query(p, PI_COMMAND_STATE);
@@ -722,6 +1027,7 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
     p->model = model;
     p->thinking = thinking;
     p->cwd = cwd;
+    if (backend == CODEX) return codex_initialize(p);
     Json *params = json_object_new_object();
     json_object_object_add(params, ACP_KEY_PROTOCOL_VERSION, json_object_new_int(ACP_VERSION));
     json_object_object_add(params, ACP_KEY_CLIENT_CAPABILITIES, json_object_new_object());
@@ -733,6 +1039,7 @@ static bool send_prompt(Agent_Protocol *p, const char *prompt, unsigned phase)
     p->streaming_text = false;
     p->turn_has_text = false;
     p->denied_permission = false;
+    if (p->backend == CODEX) return codex_prompt(p, prompt);
     if (p->backend == AGY) {
         Json *params = session_params(p);
         Json *blocks = json_object_new_array();
@@ -768,7 +1075,8 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
 
 bool agent_protocol_can_compact(const Agent_Protocol *p)
 {
-    return p->backend == PI || p->backend == CLAUDE || (p->backend == AGY && p->agy_compact_available);
+    return p->backend == PI || p->backend == CLAUDE || p->backend == CODEX ||
+           (p->backend == AGY && p->agy_compact_available);
 }
 
 const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity)
@@ -776,11 +1084,16 @@ const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, 
     if (p->phase != IDLE) return "The provider is not ready to compact.";
     if (!agent_protocol_can_compact(p)) return "AGY did not advertise live compaction.";
     if (p->backend == AGY && present(instructions)) return "AGY /compact does not accept instructions.";
+    if (p->backend == CODEX && present(instructions)) return "Codex /compact does not accept instructions.";
     p->compact_confirmed = false;
     p->compact_used = used;
     p->compact_capacity = capacity;
     bool sent;
-    if (p->backend == PI) {
+    if (p->backend == CODEX) {
+        p->codex_compact_usage = false;
+        p->phase = COMPACT;
+        sent = codex_send(p, CODEX_COMPACT, codex_thread_params(p), true);
+    } else if (p->backend == PI) {
         char id[REQUEST_ID_TEXT_CAP];
         ++p->request_id;
         format_request_id(p, id);
@@ -837,6 +1150,7 @@ bool agent_protocol_cancel(Agent_Protocol *p)
 {
     if (p->phase != TURN || p->cancel_requested) return false;
     p->cancel_requested = true;
+    if (p->backend == CODEX) return codex_interrupt(p);
     if (p->backend == PI) {
         // Pi may continue queued steering after abort unless the queue is cleared first.
         return pi_control(p, PI_COMMAND_CLEAR_QUEUE) && pi_control(p, PI_COMMAND_ABORT);
@@ -1335,6 +1649,7 @@ void agent_protocol_line(Agent_Protocol *p, const char *line)
     if (!json_object_is_type(frame, json_type_object)) fail(p, "Backend returned invalid JSON object");
     else if (p->backend == CLAUDE) claude_line(p, frame);
     else if (p->backend == PI) pi_line(p, frame);
+    else if (p->backend == CODEX) codex_line(p, frame);
     else acp_line(p, frame);
     json_object_put(frame);
 }
@@ -1344,5 +1659,6 @@ void agent_protocol_free(Agent_Protocol *p)
     json_object_put(p->session_id);
     json_object_put(p->pi_error);
     claude_clear_usage(p);
+    codex_clear_turn(p);
     *p = (Agent_Protocol){0};
 }

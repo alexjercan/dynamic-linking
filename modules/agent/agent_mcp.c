@@ -64,8 +64,8 @@
 #define OUT_QUESTION "question_id"
 #define OUT_WAITING "waiting_for_user"
 #define OUT_INSTRUCTIONS "instructions"
-#define MCP_GUIDANCE "Delegate work without waiting in the same turn. If list_agents shows a parent_id for your agent, " \
-    "send questions to that parent with send_message, then end the turn. Only user-created agents can use ask_user."
+#define MCP_QUESTION_GUIDANCE "If list_agents shows a parent_id for your agent, send questions to that parent " \
+    "with send_message, then end the turn. Only user-created agents can use ask_user."
 #define OUT_STATE "state"
 #define OUT_MESSAGE_ID "message_id"
 #define OUT_IDLE "idle"
@@ -83,7 +83,7 @@
     "\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS
 #define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
 #define SCHEMA_AGENT_SETTINGS "\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\"" \
-    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\"]}," \
+    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\",\"" AGENT_PROVIDER_CODEX "\"]}," \
     "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT
 #define JSON_DEPTH 16
 #define RPC_ID_MAX 128
@@ -92,14 +92,28 @@
 
 typedef struct json_object Json;
 
+static const char server_instructions[] =
+    "Clanker provides shared project to-dos, parallel delegation, and per-agent background jobs.\n\n"
+    "For multi-step work, call " TODO_LIST_TOOL " first and reuse a matching task or create one. "
+    "Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n"
+    "Parallelize independent work when it will save time. Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed. "
+    "Give each agent a separate subtask with a clear scope and send its to-do ID with " MCP_SEND ". Avoid overlapping edits. "
+    "Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n"
+    "Use " MCP_BG_START " for long builds, test suites, and CI watches when you can continue working or end the turn. "
+    "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n"
+    MCP_QUESTION_GUIDANCE;
+
 static const char tool_list[] = "{\"" MCP_TOOLS "\":["
     "{\"name\":\"" MCP_LIST "\",\"description\":\"List Clanker agents, including your own ID.\","
         SCHEMA_START "{}},\"annotations\":{\"readOnlyHint\":true}},"
     "{\"name\":\"" MCP_SEND "\",\"description\":\"Queue a message to another Clanker agent. "
+        "When delegating, send the shared to-do ID and scope. Read assigned work with " TODO_GET_TOOL ". "
         "Use the received message ID as reply_to to link a reply. Does not wait for a reply.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID ",\"" RPC_MESSAGE "\":" SCHEMA_TEXT ","
         "\"" ARG_REPLY_TO "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\",\"" RPC_MESSAGE "\"]}},"
-    "{\"name\":\"" MCP_CREATE "\",\"description\":\"Launch a Clanker agent. For Pi, supply provider "
+    "{\"name\":\"" MCP_CREATE "\",\"description\":\"Launch a subagent for an independent part of the task. "
+        "Split work into non-overlapping scopes, send each agent its to-do ID with " MCP_SEND ", and keep working without polling. "
+        "For Pi, supply provider "
         "and its model_id, or use provider/model as the model_id.\","
         SCHEMA_START "{" SCHEMA_AGENT_SETTINGS "},\"required\":[\""
         MCP_NAME "\",\"" ARG_HARNESS "\",\"" ARG_MODEL_ID "\",\"" ARG_THINKING "\"]}},"
@@ -113,7 +127,9 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
     "{\"name\":\"" MCP_PREVIEW "\",\"description\":\"Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.\","
         SCHEMA_START "{\"" ARG_PATH "\":" SCHEMA_TEXT "},\"required\":[\"" ARG_PATH "\"]}},"
     "{\"name\":\"" MCP_BG_START "\",\"description\":\"Start an executable in your workspace and return a job ID immediately. "
-        "Pass the executable and its arguments as argv. Clanker does not add a shell. The job wakes only your agent after completion. "
+        "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
+        "The job wakes only your agent after completion; check it with " BACKGROUND_OUTPUT_TOOL ". "
+        "Pass the executable and arguments as argv; no shell is added. "
         "The default timeout is one hour.\","
         SCHEMA_START "{\"" ARG_ARGV "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(BACKGROUND_ARG_LIMIT) ","
         "\"items\":{\"type\":\"string\",\"maxLength\":" SCHEMA_STR(BACKGROUND_ARG_CAP) "}},"
@@ -127,19 +143,22 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
     "{\"name\":\"" MCP_BG_STOP "\",\"description\":\"Cancel one of your background jobs.\","
         SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
         "\"annotations\":{\"destructiveHint\":true}},"
-    "{\"name\":\"" TODO_CREATE_TOOL "\",\"description\":\"Create a shared to-do in your project. Delegate by sending its ID to an agent in this project.\","
+    "{\"name\":\"" TODO_CREATE_TOOL "\",\"description\":\"Create a shared to-do for multi-step project work. "
+        "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents.\","
         SCHEMA_START "{" SCHEMA_TODO_FIELDS ",\"" TODO_PARENT "\":" SCHEMA_ID "},\"required\":[\"" TODO_TITLE "\"]}},"
-    "{\"name\":\"" TODO_LIST_TOOL "\",\"description\":\"List the shared project tree in display order. Filter by agent, status, direct parent or root. Null means unassigned or no parent.\","
+    "{\"name\":\"" TODO_LIST_TOOL "\",\"description\":\"Before starting multi-step work, check the shared project tree for an existing task. "
+        "Filter by agent, status, direct parent or root. Null means unassigned or no parent.\","
         SCHEMA_START "{\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS ","
         "\"" TODO_PARENT "\":" SCHEMA_NULLABLE_ID ",\"" TODO_ROOT "\":" SCHEMA_ID "}},\"annotations\":{\"readOnlyHint\":true}},"
     "{\"name\":\"" TODO_GET_TOOL "\",\"description\":\"Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.\","
         SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]},\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" TODO_UPDATE_TOOL "\",\"description\":\"Update supplied fields on a shared project to-do. Set assigned_to to null to unassign it.\","
+    "{\"name\":\"" TODO_UPDATE_TOOL "\",\"description\":\"Update supplied fields on a shared project to-do. "
+        "Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.\","
         SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "," SCHEMA_TODO_FIELDS "},\"required\":[\"" TODO_ID "\"]}},"
     "{\"name\":\"" TODO_DELETE_TOOL "\",\"description\":\"Delete a shared to-do. If it has subtasks, explicitly set recursive to true.\","
         SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID ",\"" TODO_RECURSIVE "\":{\"type\":\"boolean\"}},\"required\":[\"" TODO_ID "\"]},"
         "\"annotations\":{\"destructiveHint\":true}},"
-    "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_GUIDANCE "\","
+    "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_QUESTION_GUIDANCE "\","
         SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
         "\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
         "\"" ARG_QUESTION "\":" SCHEMA_TEXT ",\"" ARG_OPTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":"
@@ -187,9 +206,16 @@ static bool qualify_model(Agent_Request *r, const char *provider, size_t n) {
     return true;
 }
 
+static const char *native_model_provider(const char *harness) {
+    if (strcmp(harness, AGENT_PROVIDER_CLAUDE) == 0) return AGENT_MODEL_PROVIDER_CLAUDE;
+    if (strcmp(harness, AGENT_PROVIDER_AGY) == 0) return AGENT_MODEL_PROVIDER_AGY;
+    if (strcmp(harness, AGENT_PROVIDER_CODEX) == 0) return AGENT_MODEL_PROVIDER_CODEX;
+    return NULL;
+}
+
 static bool set_model_provider(Agent_Request *r, const char *provider) {
-    if (strcmp(r->provider, AGENT_PROVIDER_CLAUDE) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_CLAUDE) == 0;
-    if (strcmp(r->provider, AGENT_PROVIDER_AGY) == 0) return strcmp(provider, AGENT_MODEL_PROVIDER_AGY) == 0;
+    const char *native = native_model_provider(r->provider);
+    if (native) return strcmp(provider, native) == 0;
     if (strcmp(r->provider, AGENT_PROVIDER_PI) != 0) return false;
     size_t n = strlen(provider);
     if (strncmp(r->model, provider, n) == 0 && r->model[n] == AGENT_PI_MODEL_SEPARATOR) return true;
@@ -349,8 +375,8 @@ static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
             size_t n = (size_t)(strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) - agent->model);
             json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)n));
         } else {
-            put_string(item, ARG_PROVIDER, strcmp(agent->provider, AGENT_PROVIDER_CLAUDE) == 0 ?
-                       AGENT_MODEL_PROVIDER_CLAUDE : AGENT_MODEL_PROVIDER_AGY);
+            const char *provider = native_model_provider(agent->provider);
+            if (provider) put_string(item, ARG_PROVIDER, provider);
         }
         put_string(item, ARG_MODEL_ID, agent->model);
         put_string(item, ARG_THINKING, agent->thinking);
@@ -599,7 +625,7 @@ static Json *initialize(Json *params) {
     const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_VERSION;
     Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
     put_string(value, MCP_PROTOCOL, version);
-    put_string(value, OUT_INSTRUCTIONS, MCP_GUIDANCE);
+    put_string(value, OUT_INSTRUCTIONS, server_instructions);
     put_string(info, MCP_NAME, AGENT_MCP_NAME);
     put_string(info, "version", "1.0.0");
     json_object_object_add(rules, MCP_TOOLS, json_object_new_object());

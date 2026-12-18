@@ -29,10 +29,11 @@ registration. The loader does not register Agents or start its listener.
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
-`harness` is `pi`, `claude`, or `agy`. For Pi, supply `provider` separately
-or qualify `model_id` as `provider/model`. The list returns qualified Pi
-model IDs. Claude and AGY use their native model IDs and fixed providers
-(`anthropic` and `google`). The same thinking levels apply as in the GUI.
+`harness` is `codex`, `pi`, `claude`, or `agy`. For Pi, supply `provider`
+separately or qualify `model_id` as `provider/model`. The list returns
+qualified Pi model IDs. Codex, Claude, and AGY use their native model IDs and
+fixed providers (`openai`, `anthropic`, and `google`). The same thinking
+levels apply as in the GUI.
 
 `create_agent` starts the requested CLI without confirmation in the window,
 including Claude Code. The worker inherits the caller's namespace and appears
@@ -52,6 +53,19 @@ settings change, not that the provider is ready.
 
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
+
+## Recommended agent workflow
+
+Clanker sends workflow guidance in the MCP `initialize` response and repeats
+key advice in tool descriptions. This is guidance, not an enforced workflow.
+
+1. For multi-step work, look for a matching project to-do before creating one.
+2. Delegate independent subtasks when it saves time. Give each agent a clear,
+   non-overlapping scope and send its to-do ID. Keep working or end the turn
+   instead of polling. Integrate and verify the results when agents reply.
+3. Run long builds, test suites, and CI watches in the background. After the
+   completion notice, check the job result before reporting success.
+4. Record blockers in the shared plan and mark tasks complete after verification.
 
 ## Share a project plan
 
@@ -74,7 +88,7 @@ unassigns its tasks without deleting them.
 
 ## Run a background command
 
-Pi, Claude Code, and AGY can start jobs directly. For example, use
+Codex, Pi, Claude Code, and AGY can start jobs directly. For example, use
 `background_start` to watch a GitHub Actions run without blocking the turn:
 
 ```json
@@ -177,7 +191,7 @@ message ID before the message text. To link a reply, send a new message with
 not as a user message. No tool waits for or polls for a reply.
 
 For Pi, Clanker can steer once per active turn without cancelling it. More
-messages wait for a later delivery opportunity. For Claude and AGY, Clanker
+messages wait for a later delivery opportunity. For Codex, Claude, and AGY, Clanker
 waits until the session is idle. Messages sent by tools never cancel a turn.
 Stopping, deleting, or restarting the recipient normally drops its waiting
 messages. A recipient blocked on a question keeps its queue if the CLI exits.
@@ -201,9 +215,11 @@ Claude uses inline `--mcp-config` and `--strict-mcp-config`. New Claude CLI
 launches deny the native `AskUserQuestion` tool. Pi runs with
 `--no-extensions` plus explicit `-e builtin:mcp` and `-e` for the repository's
 `modules/agent/agent-mcp.ts`. The extension uses `pi.registerMcpServer` for
-that Pi session. AGY receives the HTTP server in ACP `session/new`. Clanker
-writes no user or project MCP configuration and starts no extra executable
-for MCP. Pi's built-in MCP still handles its own configured servers. Do not
+that Pi session. AGY receives the HTTP server in ACP `session/new`. Codex
+receives it in app-server `thread/start` and `thread/resume`, with approval
+for this Clanker server. Clanker also sets the thread approval policy to
+`never` and the sandbox to `danger-full-access`. Clanker writes no
+user or project MCP configuration and starts no extra executable for MCP. Pi's built-in MCP still handles its own configured servers. Do not
 use a conflicting `clanker` server name in Pi configuration.
 
 Loopback and the credentials separate sessions from unauthenticated callers.
