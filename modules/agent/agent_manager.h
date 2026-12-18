@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 14u
+#define AGENT_MANAGER_STATE_VERSION 15u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -94,6 +94,8 @@ enum Agent_Command {
     AGENT_COMPACT,
     AGENT_ADD_FOLDER,
     AGENT_TOGGLE_FOLDER,
+    AGENT_TOGGLE_TREE,
+    AGENT_SELECT_TREE,
 };
 
 enum Agent_Turn_State {
@@ -148,8 +150,8 @@ typedef struct {
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
-    uint32_t waiting, parent_id;
-    uint32_t compact_threshold;
+    uint32_t waiting, parent_id; // Zero parent_id means no recorded parent.
+    uint32_t compact_threshold, collapsed;
 } Agent_Summary;
 
 typedef struct {

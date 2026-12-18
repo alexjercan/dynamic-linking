@@ -13,7 +13,7 @@ registration. The loader does not register Agents or start its listener.
 | `send_message` | `agent_id`, `message`, optional `reply_to` | A `message_id` and `queued`. This is not a delivery or reply receipt. |
 | `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider` | A new `agent_id` and `created`. |
 | `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider` | The same `agent_id` and `edited`. |
-| `delete_agent` | `agent_id` | `deleted`. This stops the session, removes it from the registry, and drops its incoming queue. |
+| `delete_agent` | `agent_id` | `deleted`. This stops the agent and all descendants, removes them from the registry, and drops their queues. |
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 | `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
 | `preview_file` | `path`: one file path | `presented`; adds an inline preview to the caller's chat. |
@@ -26,7 +26,8 @@ model IDs. Claude and AGY use their native model IDs and fixed providers
 (`anthropic` and `google`). The same thinking levels apply as in the GUI.
 
 `create_agent` starts the requested CLI without confirmation in the window,
-including Claude Code. The new agent appears in the registry when it starts.
+including Claude Code. The worker inherits the caller's namespace and appears
+under the caller in the sidebar tree when it starts.
 
 `edit_agent` leaves omitted settings unchanged. For Pi, an unqualified model
 keeps the current Pi provider unless you supply another. A qualified model ID
@@ -98,8 +99,10 @@ Only agents created by the user in the window can ask the user directly.
 `list_agents` shows `parent_id` for agents created through MCP. They must send
 questions to that parent with `send_message` and end their turn. Parents can
 answer or escalate through their own parent. Delegation does not wait for a
-child in the same turn. Deleted parents are not replaced, and agents with no
-recorded creator cannot ask the user directly.
+child in the same turn. Old workspace data may contain workers whose parents
+were deleted before subtree deletion was enabled. They appear at the namespace
+root but still cannot ask the user directly. Agents with no recorded creator
+also cannot ask the user directly.
 
 ## Messages
 

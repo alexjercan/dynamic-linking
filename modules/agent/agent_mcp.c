@@ -110,7 +110,7 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         SCHEMA_STR(AGENT_OPTION_LIMIT) ",\"items\":" SCHEMA_TEXT "},\"" ARG_MULTIPLE "\":{\"type\":\"boolean\"},"
         "\"" ARG_FREEFORM "\":{\"type\":\"boolean\"}},\"required\":[\"" ARG_QUESTION "\"]}}},"
         "\"required\":[\"" ARG_QUESTIONS "\"]}},"
-    "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent, discarding its queued messages.\","
+    "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent and all its descendants, discarding their queued messages.\","
         SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\"]},"
         "\"annotations\":{\"destructiveHint\":true}}]}";
 

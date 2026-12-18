@@ -51,6 +51,13 @@ full path. Agents run in their folder, not in the Clanker launch directory.
 4. Keep the default **Auto-compact at** threshold of `250K`, or change it.
 5. Click **Create Agent**.
 
+The folder's **+** button creates a root agent. Workers created by an agent
+appear under that agent in the same folder. Click a parent row to select its
+conversation and expand or collapse its workers. Click its chevron to expand
+or collapse without changing selection. Folding a row or folder does not
+stop any agent or reset its children's expansion states. Expansion states
+are saved with the workspace.
+
 Click the three dots on a card to open **Edit Agent**. Name changes keep the
 session. Changing the harness, model, or thinking level clears the session and
 keeps the visible messages. A stopped agent stays stopped until the next prompt.
@@ -59,7 +66,9 @@ changing the session settings. Changing only **Auto-compact at** keeps the sessi
 
 To remove an agent and its chat history, click the three dots on its card,
 click **Delete**, then confirm with **Delete Agent**. Stop the agent's current
-turn or wait for it to finish before deleting it.
+turn or wait for it to finish before deleting it. If the agent has workers,
+this also stops and deletes every descendant, including workers that are
+still running or hidden in a collapsed subtree.
 
 The module passes the selected model and thinking settings to the CLI without
 substituting other values. It starts Claude Code with

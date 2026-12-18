@@ -58,6 +58,10 @@
 #define SIDEBAR_PADDING 12
 #define SIDEBAR_ROW_HEIGHT 36
 #define SIDEBAR_FOLDER_INDENT 16
+#define SIDEBAR_TREE_STEP 18
+#define SIDEBAR_TREE_STEP_NARROW 12
+#define SIDEBAR_CHEVRON_WIDTH 13
+#define SIDEBAR_TREE_MIN_CONTENT 112
 #define FOLDER_PICKER_ROW_HEIGHT 30
 #define FOLDER_PICKER_MAX_ROWS 10
 #define QUESTION_ROW_HEIGHT 27
@@ -2575,7 +2579,7 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangle(x, y, w, height, clanker_gruber.bg);
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
-    const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
+    const char *title = confirming ? "Delete Agent?" : agent_editor.id ? "Edit Agent" : "New Agent";
     label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
     const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
@@ -2633,6 +2637,7 @@ static void draw_editor(int bottom, bool accept_input) {
                   SMALL_TEXT_SIZE, active ? clanker_gruber.accent : clanker_gruber.text);
         }
     }
+    if (confirming && !status) status = "Also stops and deletes all descendants.";
     if (status) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
@@ -2968,6 +2973,94 @@ static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t 
     return hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} : (Agent_Tooltip){0};
 }
 
+typedef struct {
+    const Agent_Summary *agent;
+    int depth;
+    bool branch;
+} Sidebar_Agent_Row;
+
+typedef struct {
+    Sidebar_Agent_Row rows[AGENT_LIMIT];
+    int count, max_depth;
+} Sidebar_Agent_Tree;
+
+static void sidebar_tree_walk(Sidebar_Agent_Tree *tree, const Agent_Summary *const *agents,
+                              const size_t *parents, size_t count, size_t parent, int depth, bool visible) {
+    for (size_t i = 0; i < count; ++i) {
+        if (parents[i] != parent) continue;
+        bool branch = false;
+        for (size_t j = 0; j < count; ++j) branch |= parents[j] == i;
+        if (depth > tree->max_depth) tree->max_depth = depth;
+        if (visible) tree->rows[tree->count++] = (Sidebar_Agent_Row){agents[i], depth, branch};
+        if (branch) sidebar_tree_walk(tree, agents, parents, count, i, depth + 1,
+                                      visible && !agents[i]->collapsed);
+    }
+}
+
+static Sidebar_Agent_Tree sidebar_agent_tree(uint32_t ns, Agent_Namespace_View folder) {
+    Sidebar_Agent_Tree tree = {0};
+    const Agent_Summary *agents[AGENT_LIMIT];
+    size_t parents[AGENT_LIMIT];
+    for (size_t i = 0; i < folder.count; ++i) agents[i] = agent_namespaces_agent(manager, ns, i);
+    for (size_t i = 0; i < folder.count; ++i) {
+        // A parent deleted by an older version leaves its workers at the root.
+        // Only use older IDs in this namespace. Keep the creator ID unchanged.
+        parents[i] = folder.count;
+        uint32_t parent = agents[i]->parent_id;
+        if (parent && parent < agents[i]->id) {
+            for (size_t j = 0; j < folder.count; ++j) {
+                if (agents[j]->id == parent) { parents[i] = j; break; }
+            }
+        }
+    }
+    sidebar_tree_walk(&tree, agents, parents, folder.count, folder.count, 0, folder.expanded);
+    return tree;
+}
+
+static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, int left, int y, int width,
+                                        int step, bool narrow, bool enabled, bool interactive) {
+    const Agent_Summary *agent = entry.agent;
+    int root = left + SIDEBAR_FOLDER_INDENT, indent = root + entry.depth * step;
+    int cy = y + SIDEBAR_ROW_HEIGHT / 2, gap = narrow ? 4 : 9;
+    Rectangle row = {indent, y, left + width - indent, SIDEBAR_ROW_HEIGHT};
+    Rectangle chevron = {indent, y, SIDEBAR_CHEVRON_WIDTH, SIDEBAR_ROW_HEIGHT};
+    Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
+    Vector2 mouse = GetMousePosition();
+    bool hover = interactive && CheckCollisionPointRec(mouse, row);
+    bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
+    bool arrow_hover = hover && entry.branch && CheckCollisionPointRec(mouse, chevron);
+    bool selected = ns == view.namespace_id && agent->id == view.id;
+    over_control |= enabled && hover;
+    if (selected || hover) DrawRectangleRec(row, selected ? clanker_gruber.selected : clanker_gruber.hover);
+    Color guide = ColorLerp(clanker_gruber.panel, clanker_gruber.border, 0.45f);
+    for (int level = 0; level < entry.depth; ++level) {
+        int x = root + level * step + step / 2;
+        DrawLine(x, y - SIDEBAR_ROW_GAP / 2, x, y + SIDEBAR_ROW_HEIGHT + (SIDEBAR_ROW_GAP + 1) / 2, guide);
+    }
+    if (entry.branch) draw_tool_chevron(indent + SIDEBAR_CHEVRON_WIDTH / 2, cy, !agent->collapsed);
+    int status_x = indent + SIDEBAR_CHEVRON_WIDTH + 4;
+    DrawCircle(status_x, cy, 3.5f, agent_activity(agent).color);
+    const char *model = model_info(agent).model;
+    int name_x = status_x + 4 + gap, model_size = SMALL_TEXT_SIZE;
+    int available = (int)dots.x - gap - name_x;
+    int model_width = clamp(text_width(model, model_size), 0, available > gap ? (available - gap) / 2 : 0);
+    int model_x = (int)dots.x - gap - model_width;
+    fitted_label(agent->name, name_x, cy, model_x - gap - name_x, narrow ? SMALL_TEXT_SIZE : LABEL_SIZE,
+                 selected ? clanker_gruber.accent : clanker_gruber.text);
+    fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
+    for (int j = -1; j <= 1; ++j)
+        DrawCircle((int)dots.x + 10, cy + j * 5, 1.4f, dot_hover ? clanker_gruber.accent : clanker_gruber.muted);
+    if (enabled && click(hover)) {
+        if (dot_hover) open_editor(ns, agent);
+        else if (arrow_hover) {
+            if (queue_action(AGENT_TOGGLE_TREE, agent->id)) queued.namespace_id = ns;
+        } else if (entry.branch || !selected) {
+            if (queue_action(entry.branch ? AGENT_SELECT_TREE : AGENT_GET, agent->id)) queued.namespace_id = ns;
+        }
+    }
+    return hover && !dot_hover && !arrow_hover ? (Agent_Tooltip){.agent = agent, .y = y} : (Agent_Tooltip){0};
+}
+
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     Agent_Tooltip tip = {0};
     if (!sidebar_open) return tip;
@@ -2975,10 +3068,11 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
     size_t namespaces = agent_namespaces_count(manager);
-    int total = (int)namespaces;
+    int total = (int)namespaces, max_depth = 0;
     for (uint32_t id = 1; id <= namespaces; ++id) {
-        Agent_Namespace_View folder = agent_namespaces_view(manager, id);
-        if (folder.expanded) total += (int)folder.count;
+        Sidebar_Agent_Tree tree = sidebar_agent_tree(id, agent_namespaces_view(manager, id));
+        total += tree.count;
+        if (tree.max_depth > max_depth) max_depth = tree.max_depth;
     }
     int reserved = SIDEBAR_PADDING + 2 * (SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT);
     int rows = clamp((bottom - reserved - list_y) / stride, 0, total);
@@ -3004,7 +3098,9 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
                          clanker_gruber.muted);
     }
     bool narrow = GetScreenWidth() <= NARROW_WIDTH;
-    int gap = narrow ? 4 : 9, first = sidebar_top, end = first + rows, item = 0;
+    int step = narrow ? SIDEBAR_TREE_STEP_NARROW : SIDEBAR_TREE_STEP;
+    if (max_depth) step = clamp((width - SIDEBAR_FOLDER_INDENT - SIDEBAR_TREE_MIN_CONTENT) / max_depth, 1, step);
+    int first = sidebar_top, end = first + rows, item = 0;
     for (uint32_t ns = 1; ns <= namespaces && item < end; ++ns) {
         Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
         if (item >= first) {
@@ -3014,33 +3110,12 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         }
         ++item;
         if (!folder.expanded) continue;
-        for (size_t i = 0; i < folder.count && item < end; ++i, ++item) {
+        Sidebar_Agent_Tree tree = sidebar_agent_tree(ns, folder);
+        for (int i = 0; i < tree.count && item < end; ++i, ++item) {
             if (item < first) continue;
-            const Agent_Summary *agent = agent_namespaces_agent(manager, ns, i);
-            int indent = SIDEBAR_FOLDER_INDENT, y = list_y + (item - first) * stride;
-            Rectangle row = {left + indent, y, width - indent, SIDEBAR_ROW_HEIGHT};
-            int cy = y + SIDEBAR_ROW_HEIGHT / 2;
-            Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
-            bool hover = interactive && CheckCollisionPointRec(mouse, row);
-            bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
-            bool selected = ns == view.namespace_id && agent->id == view.id;
-            over_control |= enabled && hover;
-            if (selected || hover) DrawRectangleRec(row, selected ? clanker_gruber.selected : clanker_gruber.hover);
-            DrawCircle(left + indent + 12, cy, 3.5f, agent_activity(agent).color);
-            const char *model = model_info(agent).model;
-            int name_x = left + indent + 16 + gap, model_size = SMALL_TEXT_SIZE;
-            int model_width = clamp(text_width(model, model_size), 0, (width - indent) / 2);
-            int model_x = (int)dots.x - gap - model_width;
-            fitted_label(agent->name, name_x, cy, model_x - gap - name_x, narrow ? SMALL_TEXT_SIZE : LABEL_SIZE,
-                         selected ? clanker_gruber.accent : clanker_gruber.text);
-            fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
-            for (int j = -1; j <= 1; ++j)
-                DrawCircle((int)dots.x + 10, cy + j * 5, 1.4f, dot_hover ? clanker_gruber.accent : clanker_gruber.muted);
-            if (hover && !dot_hover) tip = (Agent_Tooltip){.agent = agent, .y = y};
-            if (enabled && click(hover)) {
-                if (dot_hover) open_editor(ns, agent);
-                else if (!selected && queue_action(AGENT_GET, agent->id)) queued.namespace_id = ns;
-            }
+            Agent_Tooltip agent_tip = draw_sidebar_agent(tree.rows[i], ns, left, list_y + (item - first) * stride,
+                                                        width, step, narrow, enabled, interactive);
+            if (agent_tip.agent) tip = agent_tip;
         }
     }
     return tip;

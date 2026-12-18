@@ -110,6 +110,7 @@ typedef struct {
 #define STATE_TOOL_SERIAL "toolSerial"
 #define STATE_TRANSCRIPT "transcript"
 #define STATE_PARENT "parentId"
+#define STATE_COLLAPSED "collapsed"
 
 struct Agent_Manager {
     Aids_Array agents;
@@ -966,6 +967,23 @@ static void remove_agent(Agent_Manager *manager, Agent *a) {
     free_agent(a);
 }
 
+static Agent *first_child(const Agent_Manager *manager, uint32_t parent_id) {
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i)
+        if (items[i]->info.parent_id == parent_id) return items[i];
+    return NULL;
+}
+
+static void remove_agent_tree(Agent_Manager *manager, Agent *root) {
+    Agent *child;
+    while ((child = first_child(manager, root->info.id))) remove_agent_tree(manager, child);
+    remove_agent(manager, root);
+}
+
+static bool selects_agent(uint32_t command) {
+    return command == AGENT_GET || command == AGENT_SELECT_TREE;
+}
+
 uint32_t agent_mcp_authenticate(Agent_Manager *manager, const char *authorization) {
     if (!authorization || strlen(authorization) != AGENT_MCP_AUTH_CAP - 1) return 0;
     Agent **items = (Agent **)manager->agents.items;
@@ -1154,7 +1172,7 @@ static const char *answer_question(Agent *a, const Agent_Request *r) {
 const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
     Agent *a = find_agent(&manager->agents, id);
     if (!a) return UNKNOWN_AGENT;
-    remove_agent(manager, a);
+    remove_agent_tree(manager, a);
     return NULL;
 }
 
@@ -1179,17 +1197,26 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
                 start_agent(a);
             }
         }
-    } else if (r->command == AGENT_LIST || r->command == AGENT_GET) {
-        if (a != NULL && r->command == AGENT_GET) {
-            *selected = id;
-            if (a->start_on_select) start_agent(a);
-        } else if (r->id != AGENT_SELECTED_ID && a == NULL) error = "Unknown agent";
+    } else if (r->command == AGENT_LIST || selects_agent(r->command) || r->command == AGENT_TOGGLE_TREE) {
+        bool toggle = r->command == AGENT_TOGGLE_TREE || r->command == AGENT_SELECT_TREE;
+        if ((toggle && !r->id) || (r->id && !a)) error = UNKNOWN_AGENT;
+        else if (a) {
+            if (toggle && first_child(manager, id)) a->info.collapsed = !a->info.collapsed;
+            if (selects_agent(r->command)) {
+                *selected = id;
+                if (a->start_on_select) start_agent(a);
+            }
+        }
+        if (toggle) {
+            id = *selected;
+            a = find_agent(agents, id);
+        }
     } else if (r->command == AGENT_EDIT) {
         error = edit_agent(a, r);
     } else if (r->command == AGENT_DELETE) {
         if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
         else if (a->info.busy) error = "Wait for the agent to stop before deleting it.";
-        else remove_agent(manager, a);
+        else remove_agent_tree(manager, a);
         id = *selected;
         a = find_agent(agents, id);
     } else if (r->command == AGENT_ANSWER || r->command == AGENT_DISMISS_QUESTION) {
@@ -1399,6 +1426,11 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             a->parent_known = true;
             a->info.parent_id = (uint32_t)parent;
         }
+        Json *collapsed;
+        if (json_object_object_get_ex(entry, STATE_COLLAPSED, &collapsed)) {
+            if (!json_object_is_type(collapsed, json_type_boolean)) return false;
+            a->info.collapsed = json_object_get_boolean(collapsed);
+        }
         // Only explicit false represents a fresh session. A missing, null,
         // or malformed identity must not start a new conversation.
         a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
@@ -1426,6 +1458,7 @@ static bool save_agent(Json *agents, const Agent *a) {
     if (entry && a->transcript.items.count < INT_MAX &&
         put(entry, STATE_ID, json_object_new_uint64(a->info.id)) &&
         (!a->parent_known || put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id))) &&
+        put(entry, STATE_COLLAPSED, json_object_new_boolean(a->info.collapsed)) &&
         put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
         put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&
@@ -1836,20 +1869,22 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     } else if (!folder || !folder->manager) {
         error = "Folder is unavailable.";
         snapshot = true;
-    } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE)) {
+    } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
+                                        request->command == AGENT_TOGGLE_TREE)) {
         Agent_Reply action = {0};
         handle(folder->manager, &scoped, &action);
         if (!action.ok) { memcpy(error_text, action.status, sizeof error_text); error = error_text; }
         snapshot = true;
-    } else if (id != spaces->active && request->command == AGENT_GET && request->id &&
-               !find_agent(&folder->manager->agents, request->id)) {
+    } else if (id != spaces->active && selects_agent(request->command) &&
+               ((request->command == AGENT_SELECT_TREE && !request->id) ||
+                (request->id && !find_agent(&folder->manager->agents, request->id)))) {
         error = "Unknown agent";
         snapshot = true;
     }
     if (snapshot) {
         id = spaces->active;
         folder = namespace_at(spaces, id);
-        scoped.command = AGENT_GET;
+        scoped.command = request->command == AGENT_TOGGLE_TREE ? AGENT_LIST : AGENT_GET;
         scoped.id = AGENT_SELECTED_ID;
     }
     if (id != request->history_namespace) scoped.history_id = AGENT_SELECTED_ID;
@@ -1858,7 +1893,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     if (error) {
         reply->ok = false;
         snprintf(reply->status, sizeof reply->status, "%s", error);
-    } else if (reply->ok && !snapshot && (request->command == AGENT_GET || request->command == AGENT_CREATE)) {
+    } else if (reply->ok && !snapshot && (selects_agent(request->command) || request->command == AGENT_CREATE)) {
         namespace_select(spaces, id);
     } else if (!reply->ok && id != spaces->active && request->command == AGENT_CREATE) {
         // A failed create must not replace the visible conversation.

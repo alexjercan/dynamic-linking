@@ -14,7 +14,8 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT, ADD_FOLDER, TOGGLE_FOLDER = range(1, 13)
+(LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT,
+ ADD_FOLDER, TOGGLE_FOLDER, TOGGLE_TREE, SELECT_TREE) = range(1, 15)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -51,7 +52,8 @@ class Summary(Structure):
     _fields_ = [("id", c_uint32), ("running", c_uint32), ("busy", c_uint32),
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
-                ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32)]
+                ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32),
+                ("collapsed", c_uint32)]
 
 
 class Reply(Structure):
