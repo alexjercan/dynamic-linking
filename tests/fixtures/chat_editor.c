@@ -19,6 +19,7 @@ static int key, typed;
 static bool ctrl, shift, mouse_down, mouse_pressed;
 static Vector2 mouse;
 static float wheel;
+static double clock_time;
 
 const char *test_get_clipboard(void) { return clipboard; }
 void test_set_clipboard(const char *text) { strcpy(clipboard, text); }
@@ -30,7 +31,7 @@ Vector2 test_get_mouse(void) { return mouse; }
 bool test_mouse_down(int button) { return button == MOUSE_BUTTON_LEFT && mouse_down; }
 bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mouse_pressed; }
 float test_get_wheel(void) { return wheel; }
-double test_get_time(void) { return 0; }
+double test_get_time(void) { return clock_time; }
 
 static char text[AGENT_MESSAGE_CAP];
 static Editor editor = {.focused = true};
@@ -491,10 +492,17 @@ static void test_markdown_transcript(void) {
     assert(has_glyph(&transcript_glyphs, 'c', MARKDOWN_CODE));
     const char *p = next;
     Chat_Message message = next_message(&p);
-    mouse = (Vector2){20, 25};
+    Rectangle button = message_copy_button(20);
+    assert(button.x > bubble_text_right());
+    mouse = (Vector2){button.x + 2, button.y + 2};
     mouse_pressed = true;
-    assert(handle_message_hover(message.text, (Rectangle){16, 20, 100, 50}, 0, 200));
+    assert(message_copy_input(message.text, 0, button, 0, 200));
     assert(strcmp(clipboard, "**Copy this**") == 0);
+    assert(message_copy_confirmed(0) && !message_copy_confirmed(rows[1].byte));
+    clock_time = MESSAGE_COPY_FEEDBACK_SECONDS;
+    assert(!message_copy_confirmed(0));
+    clock_time = 0;
+    copied_message.until = 0;
     mouse_pressed = false;
     aids_array_free(&transcript_glyphs);
     aids_array_free(&transcript_rows);
@@ -577,19 +585,21 @@ int main(int argc, char **argv) {
     assert(!message.user && message.text.len == strlen("earlier reply"));
     message = next_message(&cursor);
     assert(message.user && message.text.len == strlen("one\ncaf\xc3\xa9"));
-    Rectangle bubble = {16, 20, 100, 50};
-    mouse = (Vector2){20, 25};
+    chat_width = 200;
+    Rectangle button = message_copy_button(20);
+    mouse = (Vector2){chat_margin + 20, 35};
     mouse_pressed = true;
-    assert(!handle_message_hover(message.text, bubble, 30, 65));
+    assert(!message_copy_input(message.text, 1, button, 30, 65)); // The message body is inert.
     assert(strcmp(clipboard, "model\r\nname") == 0);
+    mouse = (Vector2){button.x + 2, 28};
+    assert(!message_copy_input(message.text, 1, button, 30, 65)); // Clipped part of the button.
     mouse.y = 35;
     mouse_pressed = false;
-    assert(handle_message_hover(message.text, bubble, 30, 65));
+    assert(message_copy_input(message.text, 1, button, 30, 65));
     assert(strcmp(clipboard, "model\r\nname") == 0);
     mouse_pressed = true;
-    assert(handle_message_hover(message.text, bubble, 30, 65));
-    assert(strcmp(clipboard, "one\ncaf\xc3\xa9") == 0);
-    chat_width = 200;
+    assert(message_copy_input(message.text, 1, button, 30, 65));
+    assert(strcmp(clipboard, "one\ncaf\xc3\xa9") == 0 && message_copy_confirmed(1));
     Aids_String_Slice detail = aids_string_slice_from_cstr("123456789");
     int one_row = layout_tool_details(detail, false, 0, 0, 200, false);
     chat_width = 100;
@@ -615,8 +625,13 @@ int main(int argc, char **argv) {
     all_tools_open = false;
     message = next_message(&cursor);
     assert(!message.user && !message.tool_serial && message.text.len == strlen("streaming") && !*cursor);
-    assert(handle_message_hover(message.text, bubble, 30, 65));
-    assert(strcmp(clipboard, "streaming") == 0);
+    button = message_copy_button(20);
+    mouse.x = button.x + 2;
+    transcript_scroll.over_resume = true;
+    assert(!message_copy_input(message.text, 2, button, 30, 65) && !message_copy_confirmed(2));
+    transcript_scroll.over_resume = false;
+    assert(message_copy_input(message.text, 2, button, 30, 65));
+    assert(strcmp(clipboard, "streaming") == 0 && message_copy_confirmed(2));
     mouse_pressed = false;
 
     cursor = AGENT_TRANSCRIPT_QUEUED "waiting" AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;

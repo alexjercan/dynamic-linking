@@ -24,6 +24,9 @@
 #define NARROW_WIDTH 520
 #define STATUS_GAP 6
 #define BUBBLE_PADDING 10
+#define MESSAGE_COPY_SIZE 26
+#define MESSAGE_COPY_INSET 6
+#define MESSAGE_COPY_FEEDBACK_SECONDS 1.5
 #define BUBBLE_GAP 8
 #define TOOL_ROW_HEIGHT 30
 #define TOOL_ICON_SLOT 24
@@ -271,6 +274,7 @@ static int chat_width, chat_margin, text_size, line_height, cell_width;
 static int sidebar_width;
 static float animation_step;
 static bool over_field, over_message, over_control;
+static struct { size_t byte; double until; } copied_message;
 
 static bool load_chat_fonts(void) {
     if (tried_font) return font_ready;
@@ -423,6 +427,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         all_tools_open = false;
         tool_override = 0;
         group_overrides.count = 0;
+        copied_message.until = 0;
         follow_transcript();
         clear_editor_text(&draft);
     }
@@ -1046,33 +1051,96 @@ static Rectangle sidebar_toggle(void) {
                        MENU_WIDTH, MENU_HEIGHT};
 }
 
-static bool handle_message_hover(Aids_String_Slice text, Rectangle box, int top, int bottom) {
+static bool copy_transcript_text(Aids_String_Slice text) {
+    char *copy;
+    if (aids_string_slice_to_cstr(&text, &copy) != AIDS_OK) {
+        notice = "Could not copy text.";
+        return false;
+    }
+    SetClipboardText(copy);
+    free(copy);
+    return true;
+}
+
+static bool handle_tool_output_copy(Aids_String_Slice text, Rectangle box, int top, int bottom) {
     Vector2 mouse = GetMousePosition();
     if (mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, box)) return false;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        char *copy;
-        if (aids_string_slice_to_cstr(&text, &copy) == AIDS_OK) {
-            SetClipboardText(copy);
-            free(copy);
-        } else notice = "Could not copy message.";
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) copy_transcript_text(text);
+    return true;
+}
+
+static int bubble_text_right(void) {
+    return chat_margin + chat_width - ui(MESSAGE_COPY_SIZE + 2 * MESSAGE_COPY_INSET);
+}
+
+static int bubble_columns(void) {
+    return clamp((bubble_text_right() - chat_margin - ui(BUBBLE_PADDING)) / cell_width, 1, INT_MAX);
+}
+
+static void draw_bubble_box(Chat_Message message, int y, int height) {
+    Rectangle box = {chat_margin, y, chat_width, height};
+    Color fill = message.queued ? clanker_gruber.panel : message.user ? clanker_gruber.user : clanker_gruber.surface;
+    DrawRectangleRec(box, fill);
+    if (message.queued) DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    else if (message.user) DrawRectangle(chat_margin, y, ui(3), height, clanker_gruber.user_accent);
+}
+
+static int text_width(const char *text, int size);
+static void fitted_label(const char *text, int x, int cy, int width, int size, Color color);
+
+static Rectangle message_copy_button(int y) {
+    int size = ui(MESSAGE_COPY_SIZE), inset = ui(MESSAGE_COPY_INSET);
+    return (Rectangle){chat_margin + chat_width - size - inset, y + inset, size, size};
+}
+
+static bool message_copy_input(Aids_String_Slice text, size_t byte, Rectangle button, int top, int bottom) {
+    Vector2 mouse = GetMousePosition();
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
+    if (chat_modal_open() || under_toggle || transcript_scroll.over_resume ||
+        mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, button)) return false;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && copy_transcript_text(text)) {
+        copied_message.byte = byte;
+        copied_message.until = GetTime() + MESSAGE_COPY_FEEDBACK_SECONDS;
     }
     return true;
 }
 
-static int bubble_columns(void) {
-    return clamp((chat_width - 2 * ui(BUBBLE_PADDING)) / cell_width, 1, INT_MAX);
+static bool message_copy_confirmed(size_t byte) {
+    return copied_message.byte == byte && GetTime() < copied_message.until;
 }
 
-static void draw_bubble_box(Chat_Message message, int y, int height, int top, int bottom) {
-    Rectangle box = {chat_margin, y, chat_width, height};
-    bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
-    bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
-                 handle_message_hover(message.text, box, top, bottom);
-    over_message |= hover;
-    Color fill = message.queued ? clanker_gruber.panel : message.user ? clanker_gruber.user : clanker_gruber.surface;
-    DrawRectangleRec(box, hover ? clanker_gruber.hover : fill);
-    if (message.queued) DrawRectangleLinesEx(box, 1, clanker_gruber.border);
-    else if (message.user) DrawRectangle(chat_margin, y, ui(3), height, clanker_gruber.user_accent);
+static void draw_message_copy(Aids_String_Slice text, size_t byte, int y, int top, int bottom) {
+    Rectangle button = message_copy_button(y);
+    if (button.y >= bottom || button.y + button.height <= top) return;
+    bool hover = message_copy_input(text, byte, button, top, bottom);
+    bool copied = message_copy_confirmed(byte);
+    over_control |= hover;
+    if (hover || copied) {
+        DrawRectangleRec(button, clanker_gruber.panel);
+        DrawRectangleLinesEx(button, 1, clanker_gruber.border);
+    }
+    int x = (int)(button.x + button.width / 2), cy = (int)(button.y + button.height / 2);
+    if (copied) {
+        DrawLine(x - 5, cy, x - 1, cy + 4, tool_accent);
+        DrawLine(x - 1, cy + 4, x + 6, cy - 4, tool_accent);
+    } else {
+        Color ink = hover ? clanker_gruber.text : clanker_gruber.muted;
+        DrawRectangleLines(x - 2, cy - 2, 9, 10, ink);
+        DrawLine(x - 6, cy + 4, x - 6, cy - 6, ink);
+        DrawLine(x - 6, cy - 6, x + 3, cy - 6, ink);
+        DrawLine(x + 3, cy - 6, x + 3, cy - 4, ink);
+    }
+    if (hover) {
+        const char *label = copied ? "Copied!" : "Copy message";
+        int padding = ui(6), width = text_width(label, SMALL_TEXT_SIZE);
+        int left = (int)button.x - width - 3 * padding;
+        if (left >= chat_margin) {
+            Rectangle tip = {left, button.y, width + 2 * padding, button.height};
+            DrawRectangleRec(tip, clanker_gruber.panel);
+            DrawRectangleLinesEx(tip, 1, clanker_gruber.border);
+            fitted_label(label, left + padding, cy, width, SMALL_TEXT_SIZE, clanker_gruber.text);
+        }
+    }
 }
 
 static void diff_gutter_number(size_t line, int x, int y, int cell) {
@@ -1106,7 +1174,7 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
         Rectangle box = {left, y, width, height};
         bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
         bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
-                     handle_message_hover(body, box, top, bottom);
+                     handle_tool_output_copy(body, box, top, bottom);
         over_message |= hover;
         DrawRectangleRec(box, hover ? tool_hover : clanker_gruber.bg);
         DrawRectangle(left, y, 2, height, tool_rule);
@@ -1171,11 +1239,15 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
     int header = message.queued ? QUEUED_LABEL_HEIGHT : 0;
     int height = row->markdown_rows * line_height + 2 * padding + header;
     if (y + height <= top || y >= bottom) return;
-    draw_bubble_box(message, y, height, top, bottom);
+    draw_bubble_box(message, y, height);
+    int bubble_y = y;
     y += padding;
     if (message.queued) DrawTextEx(chat_fonts[SMALL_TEXT_SIZE], "Queued", (Vector2){chat_margin + padding, y},
                                   SMALL_TEXT_SIZE, 0, clanker_gruber.accent);
-    if (!row->glyph_count) return;
+    if (!row->glyph_count) {
+        draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
+        return;
+    }
     y += header;
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)transcript_glyphs.items + row->glyph_at;
     int first_row = top > y ? (top - y) / line_height : 0;
@@ -1189,7 +1261,7 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
         Markdown_Glyph g = glyphs[i];
         int px = chat_margin + padding + g.column * cell_width, py = y + g.row * line_height;
         if (py >= bottom) break;
-        int width = chat_margin + chat_width - padding - px;
+        int width = bubble_text_right() - px;
         if (g.style & MARKDOWN_CODE_ROW) {
             DrawRectangle(px, py, width, line_height, clanker_gruber.bg);
             continue;
@@ -1213,10 +1285,8 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
         if (g.style & MARKDOWN_LINK) DrawRectangle(px, py + text_size, cell_width, 1, color);
         if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, py + text_size / 2, cell_width, 1, color);
     }
+    draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
 }
-
-static int text_width(const char *text, int size);
-static void fitted_label(const char *text, int x, int cy, int width, int size, Color color);
 
 static bool tool_is_open(uint64_t serial) {
     return all_tools_open != (tool_override == serial);
