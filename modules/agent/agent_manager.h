@@ -26,7 +26,6 @@
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
 #define AGENT_STATUS_COMPACTING "Compacting"
-#define AGENT_STATUS_COMPACTED "Context compacted."
 #define AGENT_COMPACT_COMMAND "/compact"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
 #define AGENT_STATUS_REDIRECTING "Redirecting..."

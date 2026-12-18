@@ -583,10 +583,10 @@ static void done(Agent_Protocol *p, bool cancelled)
     p->io.done(p->io.context, cancelled);
 }
 
-static void compact_done(Agent_Protocol *p, const char *error)
+static void compact_done(Agent_Protocol *p, bool confirmed, const char *detail)
 {
     p->phase = IDLE;
-    p->io.compacted(p->io.context, error ? safe_error(p, error) : NULL);
+    p->io.compacted(p->io.context, confirmed, detail ? safe_error(p, detail) : NULL);
 }
 
 static void control_error(Agent_Protocol *p, bool cancel_rejected, const char *message)
@@ -928,7 +928,7 @@ static void claude_context(Agent_Protocol *p, Json *frame, const char *type)
                          read_count(usage, CLAUDE_KEY_MAX_TOKENS, &capacity) && capacity;
         if (available) p->io.usage(p->io.context, used, capacity);
         if (p->phase == COMPACT_CONTEXT) {
-            compact_done(p, available ? NULL : "Context compacted, but Claude did not report its size.");
+            compact_done(p, true, available ? NULL : "Claude did not report the compacted context size.");
         } else if (available) ready(p);
         else fail(p, error_text(field(response, KEY_ERROR), NULL, "Claude did not report context usage."));
     }
@@ -957,9 +957,9 @@ static void claude_line(Agent_Protocol *p, Json *frame)
             if (success && p->compact_confirmed) {
                 p->phase = COMPACT_CONTEXT;
                 claude_control(p, CLAUDE_SUBTYPE_GET_CONTEXT_USAGE);
-            } else if (!success) compact_done(p, claude_result_error(frame));
-            else if (result && strncmp(result, "Error:", sizeof "Error:" - 1) == 0) compact_done(p, result);
-            else compact_done(p, "Claude did not confirm compaction.");
+            } else if (!success) compact_done(p, false, claude_result_error(frame));
+            else if (result && strncmp(result, "Error:", sizeof "Error:" - 1) == 0) compact_done(p, false, result);
+            else compact_done(p, false, "Claude did not confirm compaction.");
         }
         return;
     }
@@ -1053,11 +1053,11 @@ static void pi_line(Agent_Protocol *p, Json *frame)
                 if (!read_count(usage, PI_KEY_TOKENS, &used)) used = p->compact_used;
                 if (read_count(usage, KEY_CONTEXT_WINDOW, &capacity) && capacity) {
                     p->io.usage(p->io.context, used, capacity);
-                    compact_done(p, used == AGENT_CONTEXT_UNKNOWN ?
-                                 "Context compacted, but Pi did not report its size." : NULL);
+                    compact_done(p, true, used == AGENT_CONTEXT_UNKNOWN ?
+                                 "Pi did not report the compacted context size." : NULL);
                 } else {
                     p->io.usage(p->io.context, 0, 0);
-                    compact_done(p, "Context compacted, but Pi did not report its size.");
+                    compact_done(p, true, "Pi did not report the compacted context size.");
                 }
             } else {
                 context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
@@ -1073,7 +1073,7 @@ static void pi_line(Agent_Protocol *p, Json *frame)
         format_request_id(p, id);
         if (!eq(field(frame, KEY_ID), id)) return;
         if (!json_object_get_boolean(get(frame, PI_KEY_SUCCESS))) {
-            compact_done(p, error_text(field(frame, KEY_ERROR), NULL, "Pi compaction failed."));
+            compact_done(p, false, error_text(field(frame, KEY_ERROR), NULL, "Pi compaction failed."));
         } else {
             if (!read_count(get(frame, PI_KEY_DATA), PI_KEY_ESTIMATED_TOKENS_AFTER, &p->compact_used))
                 p->compact_used = AGENT_CONTEXT_UNKNOWN;
@@ -1239,10 +1239,10 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     Json *result = get(frame, JSONRPC_KEY_RESULT);
     Json *error = get(frame, KEY_ERROR);
     if (p->phase == COMPACT) {
-        if (error) compact_done(p, error_text(field(error, KEY_MESSAGE), NULL, "AGY compaction failed."));
+        if (error) compact_done(p, false, error_text(field(error, KEY_MESSAGE), NULL, "AGY compaction failed."));
         else if (eq(field(result, ACP_KEY_STOP_REASON), ACP_STOP_END_TURN) && p->compact_confirmed)
-            compact_done(p, NULL);
-        else compact_done(p, "AGY did not confirm a reduction in context usage.");
+            compact_done(p, true, NULL);
+        else compact_done(p, false, "AGY did not confirm a reduction in context usage.");
         return;
     }
     if (error || !json_object_is_type(result, json_type_object)) {

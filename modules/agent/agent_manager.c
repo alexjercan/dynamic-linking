@@ -587,7 +587,7 @@ static void steer_removed(void *context, int64_t request_id) {
 static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
     size_t start = a->transcript.items.count;
-    if (!append_live(&a->transcript, a, false) || (!a->turn_has_reply &&
+    if (!append_live(&a->transcript, a, false) || (a->info.busy != AGENT_COMPACTING && !a->turn_has_reply &&
         !append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT, aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT)))) {
         history_error(a);
     }
@@ -669,10 +669,20 @@ static void done(void *context, bool cancelled) {
     a->redirect = NULL;
 }
 
-static void compacted(void *context, const char *error) {
+#define COMPACTION_TOOL_ID "clanker:compact"
+#define COMPACTION_TOOL_NAME "Compact context"
+
+static void finish_compaction(Agent *a, Agent_Tool_State state, const char *detail) {
+    Json *output = detail ? json_object_new_string(detail) : NULL;
+    record_tool(a, COMPACTION_TOOL_ID, NULL, state, detail, NULL, output, NULL, -1);
+    json_object_put(output);
+    finish_turn(a);
+}
+
+static void compacted(void *context, bool confirmed, const char *detail) {
     Agent *a = context;
-    a->info.busy = AGENT_IDLE;
-    status(a, error ? error : AGENT_STATUS_COMPACTED);
+    finish_compaction(a, confirmed ? AGENT_TOOL_COMPLETE : AGENT_TOOL_FAILED, detail);
+    if (!a->failed) status(a, AGENT_STATUS_READY);
 }
 
 static const char *compact_agent(Agent *a, const char *instructions) {
@@ -688,6 +698,9 @@ static const char *compact_agent(Agent *a, const char *instructions) {
         a->auto_compact_attempted = true;
     }
     a->info.busy = AGENT_COMPACTING;
+    Json *input = instructions && *instructions ? json_object_new_string(instructions) : NULL;
+    record_tool(a, COMPACTION_TOOL_ID, COMPACTION_TOOL_NAME, AGENT_TOOL_RUNNING, NULL, input, NULL, NULL, -1);
+    json_object_put(input);
     a->last_output = now_ms();
     status(a, AGENT_STATUS_COMPACTING);
     return NULL;
@@ -732,8 +745,12 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 static void stop_agent(Agent *a) {
     if (!a->question.id) drop_peer_queue(a);
     finish_handoff(a, AGENT_TOOL_FAILED);
-    if (a->info.busy == AGENT_COMPACTING) a->info.busy = AGENT_IDLE;
-    else if (a->info.busy) {
+    if (a->info.busy == AGENT_COMPACTING) {
+        char detail[AGENT_STATUS_CAP];
+        snprintf(detail, sizeof detail, "%s", a->status);
+        finish_compaction(a, a->failed ? AGENT_TOOL_FAILED : AGENT_TOOL_UNFINISHED,
+                          a->failed ? detail : NULL);
+    } else if (a->info.busy) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
     }

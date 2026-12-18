@@ -151,9 +151,10 @@ are unchanged.
 ### Compact a conversation
 
 Type `/compact` in a running, idle agent's prompt field. Clanker runs the
-harness's compaction command without adding a chat message. While the status
-is **Compacting**, incoming agent messages wait. The visible transcript stays
-intact. Pi and Claude Code also accept one line of optional instructions, for
+harness's compaction command and adds a **Compact context** tool row to the
+chat. The row runs while the status is **Compacting** and incoming agent
+messages wait. Expand the row for details, including any error. Pi and Claude
+Code also accept one line of optional instructions, for
 example `/compact Keep decisions and open tasks`. Pi reports an estimate after
 compaction. If you reopen that session before another reply and Pi no longer
 has a count, Clanker shows the window capacity with `n/a` for the count.

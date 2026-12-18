@@ -12,6 +12,7 @@ import subprocess
 from test_chat import (
     ADD_FOLDER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
     context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
+    wait_for_compaction,
 )
 from test_mcp import ATTACH_FILES, LIST_AGENTS, Mcp, PREVIEW_FILE, SEND
 from test_reload import send, wait_for
@@ -135,8 +136,9 @@ def test_workspace(work, display, state_home):
         assert extra.ok and extra.selected == 4 and request(build, DELETE, 4).ok
 
         assert request(build, COMPACT, 1).ok
-        until(lambda: request(build, GET, 1).status == b"Context compacted.", "Pi compaction")
-        assert context_of(request(build, GET, 1), 1) == (100, 300000)
+        compacted = wait_for_compaction(build, 1, 0)
+        assert context_of(compacted, 1) == (100, 300000)
+        old_history[1] = compacted.transcript
         assert request(build, PROMPT, 1, prompt=b"Wait for steering").ok
         until(lambda: b"Partial answer" in request(build, GET, 1).transcript, "live Pi reply")
         assert request(build, PROMPT, 1, prompt=b"Queue without finishing").ok

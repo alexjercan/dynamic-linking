@@ -112,6 +112,21 @@ def prompt(path, id, text, answer):
     until(lambda: completed(path, id, answer), answer)
 
 
+COMPACTION_RUNNING = b" Compact context [Running]\n"
+COMPACTION_DONE = b" Compact context [Done]\n"
+COMPACTION_FAILED = b" Compact context [Failed]\n"
+
+
+def wait_for_compaction(path, id, previous_count):
+    def finished():
+        reply = request(path, GET, id)
+        return reply if not reply.agent(id).busy and reply.transcript.count(COMPACTION_DONE) == previous_count + 1 else None
+
+    reply = until(finished, f"agent {id} completed compaction")
+    assert reply.status == b"Ready"
+    return reply
+
+
 def context_of(reply, id):
     summary = reply.agent(id)
     return summary.context_used, summary.context_capacity
@@ -206,9 +221,11 @@ def test_chat(work, display, state_home):
                 until(lambda: request(path, GET, id).status == b"Ready", f"ready agent {id}")
                 if id == 1:
                     assert request(path, COMPACT, id).ok
-                    until(lambda: b"No messages to compact" in request(path, GET, id).status,
+                    until(lambda: completed(path, id, COMPACTION_FAILED),
                           "Claude local command failure without a compaction boundary")
-                    assert not request(path, GET, id).transcript
+                    failed = request(path, GET, id)
+                    assert failed.status == b"Ready" and b"No messages to compact" in failed.transcript
+                    assert failed.transcript.count(b"\x1e") == 1
                 prompt(path, id, b"First message", config["provider"] + b" turn 1: First message")
             for id, title, preview, output in (
                 (1, b"Read [Done]", b"notes.txt", b"Claude tool output"),
@@ -217,6 +234,7 @@ def test_chat(work, display, state_home):
                 (4, b"bash [Done]", b"head notes.txt", b"Pi tool output"),
             ):
                 transcript = request(path, GET, id).transcript
+                transcript = transcript[transcript.index(b"\x1eYou: First message"):]
                 assert transcript.count(b"\x1eTool: ") == 1
                 assert title + b"\n" + preview + b"\n@tool\n" in transcript
                 assert output in transcript
@@ -370,24 +388,30 @@ def test_chat(work, display, state_home):
                 before = request(path, GET, id)
                 result = request(path, COMPACT, id, prompt=instructions)
                 assert result.ok and result.status == b"Compacting" and result.agent(id).busy, (id, result.status)
-                assert result.transcript == before.transcript
-                until(lambda: request(path, GET, id).status == b"Context compacted.", "confirmed compaction")
-                assert request(path, GET, id).transcript == before.transcript
+                assert result.transcript.startswith(before.transcript)
+                assert COMPACTION_RUNNING in result.transcript[len(before.transcript):]
+                done = wait_for_compaction(path, id, before.transcript.count(COMPACTION_DONE))
+                row = done.transcript[len(before.transcript):]
+                assert row.startswith(b"\x1eTool: ") and row.count(b"\x1e") == 1
+                assert not instructions or instructions in row
             assert context_of(request(path, GET, 1), 1) == (100, 200000)
             assert context_of(request(path, GET, 4), 4) == (100, 100000)
             assert context_of(request(path, GET, 3), 3) == (100, 1048576)
             for id, config in ((1, claude), (3, agy)):
                 before = launches(path)
                 assert request(path, EDIT, id, name=b"Auto compact", compact_threshold=200, **config).ok
+                count = request(path, GET, id).transcript.count(COMPACTION_DONE)
                 prompt(path, id, b"Cross the threshold", b": Cross the threshold")
-                until(lambda: request(path, GET, id).status == b"Context compacted.", "automatic compaction")
+                wait_for_compaction(path, id, count)
                 assert launches(path) == before
                 assert context_of(request(path, GET, id), id)[0] == 100
             assert not request(path, COMPACT, 3, prompt=b"Focus on tests").ok
             (path / "agy-compact-unconfirmed").touch()
             assert request(path, COMPACT, 3).ok
-            until(lambda: b"did not confirm" in request(path, GET, 3).status, "unconfirmed AGY compaction")
-            assert request(path, GET, 3).agent(3).running
+            until(lambda: completed(path, 3, COMPACTION_FAILED), "unconfirmed AGY compaction")
+            unconfirmed = request(path, GET, 3)
+            assert b"did not confirm" in unconfirmed.transcript
+            assert unconfirmed.agent(3).running and unconfirmed.status == b"Ready"
             unavailable = request(path, COMPACT, 3)
             assert not unavailable.ok and b"did not advertise" in unavailable.status
             assert request(path, EDIT, 3, name=b"AGY threshold", compact_threshold=50, **agy).ok
@@ -431,11 +455,11 @@ def test_chat(work, display, state_home):
             for n in (2, 3):
                 message = f"Pi crosses threshold {n}".encode()
                 prompt(path, 5, message, message)
-                until(lambda: request(path, GET, 5).status == b"Context compacted.", "Pi automatic compaction")
+                wait_for_compaction(path, 5, n - 2)
                 assert context_of(request(path, GET, 5), 5)[0] == 100
             (path / "pi-compact-high-estimate").touch()
             prompt(path, 5, b"Compaction stays above threshold", b"pi turn 4:")
-            until(lambda: request(path, GET, 5).status == b"Context compacted.", "Pi high compaction estimate")
+            wait_for_compaction(path, 5, 2)
             assert context_of(request(path, GET, 5), 5)[0] == 999
             prompt(path, 5, b"Do not loop", b"pi turn 5: Do not loop")
             assert request(path, GET, 5).status == b"Ready"

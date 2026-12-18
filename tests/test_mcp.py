@@ -11,7 +11,8 @@ import subprocess
 from urllib.parse import urlsplit
 
 from test_chat import (
-    ANSWER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, DISMISS_QUESTION, GET, LIST, PROMPT, STATE_VERSION,
+    ANSWER, CHAT_FIXTURE, COMPACT, COMPACTION_DONE, COMPACTION_RUNNING, CREATE, DELETE, DISMISS_QUESTION,
+    GET, LIST, PROMPT, STATE_VERSION,
     QuestionAnswer, chat_window,
     completed, launches, publish, register_chat, request, until,
 )
@@ -430,13 +431,16 @@ def test_mcp(work, display, state_home):
             wait_for(app, path / "pi-compact-held", "ready")
             queued = queue(claude, pi_id, "After compaction")
             message = peer_prompt(queued, claude_id, "Claude", "After compaction").encode()
-            assert request(path, GET, pi_id).transcript == before_compact
+            pending = request(path, GET, pi_id).transcript
+            assert pending.startswith(before_compact) and COMPACTION_RUNNING in pending[len(before_compact):]
+            assert b"After compaction" not in pending[len(before_compact):]
             assert not request(path, PROMPT, pi_id, prompt=b"Do not start this prompt").ok
             assert not request(path, COMPACT, pi_id).ok
             (path / "pi-compact-release").touch()
             until(lambda: completed(path, pi_id, message), "queued peer message after compaction")
             transcript = request(path, GET, pi_id).transcript
             assert transcript.startswith(before_compact) and b"/compact" not in transcript
+            assert transcript.index(COMPACTION_DONE, len(before_compact)) < transcript.index(b"After compaction", len(before_compact))
 
             assert request(path, PROMPT, agy_id, prompt=b"Wait for cancellation").agent(agy_id).busy
             queue(pi, agy_id, "Discard on deletion")

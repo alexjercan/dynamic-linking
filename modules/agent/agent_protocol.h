@@ -44,7 +44,7 @@ typedef struct {
     void (*steer_removed)(void *, int64_t request_id); // Zero removes all queued steering.
     bool (*session)(void *, const char *id);
     void (*done)(void *, bool cancelled);
-    void (*compacted)(void *, const char *error); // NULL on confirmed compaction.
+    void (*compacted)(void *, bool confirmed, const char *detail);
     void (*control_error)(void *, bool cancel_rejected, const char *message);
     void (*error)(void *, const char *message);
     void (*usage)(void *, uint64_t used, uint64_t capacity);
