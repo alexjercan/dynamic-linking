@@ -1353,13 +1353,15 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
             DrawRectangle(px, py, cell_width, line_height, clanker_gruber.bg);
         }
         Vector2 pos = {px, py};
+        // Split the line's leading above and below the ink instead of leaving it below.
+        pos.y += (line_height - CHAT_TEXT_SIZE) / 2;
         DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         if (g.style & MARKDOWN_STRONG) {
             pos.x += 1;
             DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         }
-        if (g.style & MARKDOWN_LINK) DrawRectangle(px, py + CHAT_TEXT_SIZE, cell_width, 1, color);
-        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, py + CHAT_TEXT_SIZE / 2, cell_width, 1, color);
+        if (g.style & MARKDOWN_LINK) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE, cell_width, 1, color);
+        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE / 2, cell_width, 1, color);
     }
     draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
 }
