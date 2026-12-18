@@ -28,6 +28,7 @@ MCP_EXTENSION = Path(__file__).resolve().parents[1] / "modules/agent/agent-mcp.t
 MCP_HOLD = "Hold for MCP steering"
 MCP_EXIT = "Exit for MCP revocation"
 MCP_RELEASE = BUILD / "mcp-release"
+RELOAD_HOLD_SECONDS = 45
 SESSIONS = BUILD / "fake-provider-sessions"
 SESSIONS.mkdir(exist_ok=True)
 session = None
@@ -114,8 +115,9 @@ if name in ("pi", "claude"):
         sys.exit(1)
 
 
-def wait_for_file(path):
-    for _ in range(500):
+def wait_for_file(path, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if Path(path).exists():
             return
         time.sleep(0.02)
@@ -184,7 +186,8 @@ for line in sys.stdin:
             split = len(line) // 2
             print(line[:split], end="", flush=True)
             Path("build/chat-held").write_text("ready")
-            wait_for_file("build/chat-release")
+            # The test compiles both a rejected and an accepted module before releasing this turn.
+            wait_for_file("build/chat-release", RELOAD_HOLD_SECONDS)
             print(line[split:], flush=True)
         else:
             send(**tool_result)

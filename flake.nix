@@ -29,7 +29,11 @@
         pkgs,
         system,
         ...
-      }: {
+      }: let
+        clankerShell = pkgs.mkShell.override {stdenv = pkgs.llvmPackages.stdenv;};
+        clankerTools = [pkgs.pkg-config pkgs.xdotool];
+        clankerLibraries = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib];
+      in {
         # Per-system attributes can be defined here. The self' and inputs'
         # module parameters provide easy access to attributes of the same
         # system.
@@ -47,20 +51,20 @@
         };
 
         devShells = {
-          default =
-            (pkgs.mkShell.override {
-              stdenv = pkgs.llvmPackages.stdenv;
-            }) {
-              nativeBuildInputs = [
-                pkgs.pkg-config
-                pkgs.xdotool
-                pkgs.llm-agents.codex
-                pkgs.llm-agents.claude-code
-                pkgs.llm-agents.antigravity-cli
-                pkgs.llm-agents.pi
-              ];
-              buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib];
-            };
+          default = clankerShell {
+            nativeBuildInputs = clankerTools ++ [
+              pkgs.llm-agents.codex
+              pkgs.llm-agents.claude-code
+              pkgs.llm-agents.antigravity-cli
+              pkgs.llm-agents.pi
+            ];
+            buildInputs = clankerLibraries;
+          };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          ci = clankerShell {
+            nativeBuildInputs = clankerTools ++ [pkgs.python3 pkgs.xorg-server];
+            buildInputs = clankerLibraries;
+          };
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           windows = pkgs.mkShell {
             packages = [pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3];

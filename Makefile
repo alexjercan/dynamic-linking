@@ -36,7 +36,10 @@ CHAT_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS)
 
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
-.PHONY: all run chat-register test-chat-editor clanker-app clanker-appimage install-clanker
+LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
+              test_connections test_voice test_agent_tree test_folder_menu
+
+.PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker
 all: build/clanker
 
 run: all
@@ -45,6 +48,9 @@ run: all
 
 chat-register:
 	@printf '%s\n' '$(CHAT_REGISTER)'
+
+test-linux: test-chat-editor
+	@set -e; for test in $(LINUX_TESTS); do python3 tests/$$test.py; done
 
 test-chat-editor: build/test-chat-editor
 	python3 -c 'import subprocess, tempfile; \

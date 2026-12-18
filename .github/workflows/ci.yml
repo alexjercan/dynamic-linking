@@ -1,0 +1,57 @@
+name: Clanker CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86-64 app and AppImage
+    # The AppImage launcher uses unprivileged user namespaces.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
+      - name: Run offline Linux regressions
+        run: nix develop .#ci --command env TMPDIR=/tmp make test-linux
+      - name: Build and smoke-test the Nix app
+        run: |
+          nix build .#clanker
+          nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_clanker_app.py result/bin/clanker
+      - name: Build and smoke-test the AppImage
+        run: |
+          make clanker-appimage
+          nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
+      - name: Archive the tested AppImage
+        run: tar -C build -cf build/clanker-linux-x86_64.tar Clanker.AppImage
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: clanker-linux-x86_64
+          path: build/clanker-linux-x86_64.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows-backends:
+    name: Windows x86-64 backend tests (Wine)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
+      - name: Cross-compile and run the Windows backend fixture
+        run: nix develop .#windows --command env -u DISPLAY -u WAYLAND_DISPLAY TMPDIR=/tmp python3 tests/test_windows_platform.py

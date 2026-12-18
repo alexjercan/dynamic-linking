@@ -42,11 +42,26 @@ Install and sign in to the harness CLIs you use (Pi, Claude Code, or AGY)
 separately. They must be on `PATH`. The AppImage uses its own `/nix` mount, so
 use the regular Nix package if your harness CLIs are installed through Nix.
 
+## GitHub Actions
+
+[Clanker CI](../.github/workflows/ci.yml) runs on branch pushes, pull requests,
+and manual runs. The Linux job runs offline regressions and smoke-tests the
+Nix app and AppImage. Download the `clanker-linux-x86_64` artifact from a
+successful run. Extract its tar archive to retain the AppImage's executable
+permission. The Windows job tests the process and socket backends under Wine;
+it does not produce a Windows app. CI does not publish GitHub Releases.
+
+Run the Linux regressions locally without installing agent CLIs:
+
+```fish
+nix develop .#ci --command env TMPDIR=/tmp make test-linux
+```
+
 ## Smoke tests
 
 These tests open the app in Xvfb from a working directory with no app resources:
 
 ```fish
-nix develop --command env TMPDIR=/tmp python3 tests/test_clanker_app.py result/bin/clanker
-nix develop --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_clanker_app.py result/bin/clanker
+nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
 ```
