@@ -6,6 +6,7 @@ from itertools import count
 import json
 import os
 import re
+import shutil
 import subprocess
 from urllib.parse import urlsplit
 
@@ -14,7 +15,7 @@ from test_chat import (
     QuestionAnswer, chat_window,
     completed, launches, publish, register_chat, request, until,
 )
-from test_reload import send, wait_for
+from test_reload import FIXTURES, send, wait_for
 
 
 LIST_AGENTS = "list_agents"
@@ -31,6 +32,9 @@ QUEUE_LIMIT = 16
 HTTP_HEADER_LIMIT = 8 * 1024
 HTTP_BODY_LIMIT = 128 * 1024
 MCP_VERSION_HEADER = "MCP-Protocol-Version"
+HOLD_BUILD = "hold-chat-build"
+BUILD_HELD = "chat-build-held"
+BUILD_GATE = "hold-chat-build.sh"
 PI_HOLD = "Hold for MCP steering"
 PI_EXIT = "Exit for MCP revocation"
 CLAUDE_HOLD = "Hold while UI reloads"
@@ -259,17 +263,25 @@ def check_reload(app, log, work, active, pi, pi_id, claude, claude_id):
              "params": {"name": LIST_AGENTS, "arguments": {}}}
     payload = json.dumps(frame).encode()
     headers = {"Content-Type": "application/json", "Authorization": pi.authorization}
-    with pi.open_post(len(payload), headers) as connection:
-        connection.send(payload[:-1])
-        request(path, LIST)  # The old module pumps HTTP before answering the mailbox.
+    # Hold the compiler after linking. A slow build must not consume the HTTP request deadline.
+    gate = path / HOLD_BUILD
+    gate.touch()
+    try:
         publish(header, original)
-        wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 3", start=rejected_at)
-        connection.send(payload[-1:])
-        response = connection.getresponse()
-        assert response.status == 200
-        result = json.loads(response.read())
-        assert result["id"] == frame["id"]
-        assert result["result"]["structuredContent"]["self_id"] == pi_id
+        wait_for(app, path / BUILD_HELD, "ready")
+        with pi.open_post(len(payload), headers) as connection:
+            connection.send(payload[:-1])
+            request(path, LIST)  # The old module pumps HTTP before answering the mailbox.
+            gate.unlink()
+            wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 3", start=rejected_at)
+            connection.send(payload[-1:])
+            response = connection.getresponse()
+            assert response.status == 200
+            result = json.loads(response.read())
+            assert result["id"] == frame["id"]
+            assert result["result"]["structuredContent"]["self_id"] == pi_id
+    finally:
+        gate.unlink(missing_ok=True)
     assert claude.agents(claude_id)[claude_id]["state"] == "active"
     assert pi.agents(pi_id)[pi_id]["state"] == "idle"
     before = pi.agents(pi_id)[claude_id]
@@ -376,7 +388,8 @@ def test_mcp(work, display, state_home):
     ) as app:
         try:
             wait_for(app, log, "Ready:")
-            register_chat(app, work, CHAT_FIXTURE)
+            shutil.copyfile(FIXTURES / BUILD_GATE, work / BUILD_GATE)
+            register_chat(app, work, CHAT_FIXTURE, compiler_prefix=("sh", BUILD_GATE))
             active = wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 1")
             result = request(path, CREATE, name=b"Pi", provider=b"pi", model=b"test/gpt", thinking=b"minimal")
             assert result.ok

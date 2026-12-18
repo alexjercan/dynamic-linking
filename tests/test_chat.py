@@ -127,7 +127,7 @@ def package_flags(work, *packages):
     ).split()
 
 
-def register_chat(app, work, source):
+def register_chat(app, work, source, compiler_prefix=()):
     runtime = [AGENT_MODULE / name for name in (
         "agent_manager.c", "agent_protocol.c", "agent_mcp.c", "agent_mcp_http.c",
         "agent_workspace.c", "platform_process_linux.c", "platform_file_linux.c", "platform_socket_linux.c",
@@ -140,7 +140,7 @@ def register_chat(app, work, source):
     if source == CHAT_FIXTURE:
         watch += (AGENT_MODULE / "chat.c",)
     flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp", "md4c", "stb", "libwebp", "gio-2.0") + ["-lm"]
-    command = ("register", source, *watch, "--", "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
+    command = ("register", source, *watch, "--", *compiler_prefix, "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
                "-fPIC", "-shared", "-Wl,-z,defs", "{source}", *runtime, "-o", "{output}", "-pthread", *flags)
     send(app, " ".join(map(str, command)) + "\n")
 
