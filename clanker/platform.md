@@ -19,11 +19,21 @@ the Windows port.
   limits, authorization, and MCP dispatch stay in the shared code.
 
 Linux uses POSIX processes, private XDG state, and POSIX sockets. The Windows
-backend is not implemented yet. It needs Win32 process handles and Job
-Objects, UTF-16 paths and private state under Local AppData, and Winsock. Also
-check the standalone host's resource lookup, Raylib and DLL packaging, and the
-actual Windows harness commands. Start with a fake harness under Wine, then
-verify process-tree cleanup and real harness launch on Windows before release.
+process backend uses Win32 process handles, overlapped input, and Job Objects.
+Closing stdin requests a graceful stop; terminating the job stops the process
+tree. The launcher accepts native `.exe` programs, not batch files or `.cmd`
+shims. The loopback socket backend uses Winsock.
+
+On x86-64 Linux, cross-compile and test both Windows backends with MinGW and Wine:
+
+```fish
+nix develop .#windows --command env TMPDIR=/tmp python3 tests/test_windows_platform.py
+```
+
+This test runs a fake harness, not a Windows Clanker app. The remaining work is
+Windows file and state support under Local AppData, Windows resource lookup,
+Raylib and DLL packaging, and launch support for real Windows harnesses. Test
+the finished app and real harnesses on native Windows before release.
 
 The extraction changes the in-memory state layout but not the saved JSON.
 Restart a running Linux loader to load the new module. Subsequent reloads with

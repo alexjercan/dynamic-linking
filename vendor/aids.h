@@ -112,6 +112,9 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 #ifndef NULL
 #define NULL ((void *)0)
@@ -1466,6 +1469,14 @@ AIDSHDEF Aids_Result aids_io_basename(const Aids_String_Slice *filepath, Aids_St
     return AIDS_OK;
 }
 
+static int aids__mkdir(const char *path) {
+#ifdef _WIN32
+    return _mkdir(path);
+#else
+    return mkdir(path, 0755);
+#endif
+}
+
 AIDSHDEF Aids_Result aids_io_mkdir(const Aids_String_Slice *path, boolean recursive) {
     Aids_Result result = AIDS_OK;
 
@@ -1490,7 +1501,7 @@ AIDSHDEF Aids_Result aids_io_mkdir(const Aids_String_Slice *path, boolean recurs
             strcat(current_path, "/");
             strncat(current_path, (const char *)token.str, token.len);
 
-            if (mkdir(current_path, 0755) != 0 && errno != EEXIST) {
+            if (aids__mkdir(current_path) != 0 && errno != EEXIST) {
                 aids__g_failure_reason = aids_temp_sprintf("Failed to create directory '" SS_Fmt "': %s", SS_Arg(token), strerror(errno));
                 return_defer(AIDS_ERR);
             }
@@ -1498,7 +1509,7 @@ AIDSHDEF Aids_Result aids_io_mkdir(const Aids_String_Slice *path, boolean recurs
 
         AIDS_FREE(current_path);
     } else {
-        if (mkdir(temp_path, 0755) != 0 && errno != EEXIST) {
+        if (aids__mkdir(temp_path) != 0 && errno != EEXIST) {
             aids__g_failure_reason = aids_temp_sprintf("Failed to create directory '" SS_Fmt "': %s", SS_Arg(*path), strerror(errno));
             return_defer(AIDS_ERR);
         }

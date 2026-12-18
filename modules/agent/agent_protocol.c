@@ -392,8 +392,8 @@ static bool pi_mcp_env(Agent_Launch *launch, Agent_Mcp mcp, char *const envp[])
     if (!launch->child_env || !launch->url_env || !launch->authorization_env) return false;
     size_t out = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (strncmp(envp[i], PI_ENV_MCP_URL, sizeof PI_ENV_MCP_URL - 1) != 0 &&
-            strncmp(envp[i], PI_ENV_MCP_AUTH, sizeof PI_ENV_MCP_AUTH - 1) != 0)
+        if (!platform_environment_has(envp[i], PI_ENV_MCP_URL) &&
+            !platform_environment_has(envp[i], PI_ENV_MCP_AUTH))
             launch->child_env[out++] = envp[i];
     }
     launch->child_env[out++] = launch->url_env;

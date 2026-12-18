@@ -18,9 +18,14 @@ typedef struct {
     Platform_Stderr error;
 } Platform_Launch;
 
+/* Copy the current environment as UTF-8 assignments. */
 char **platform_environment(void);
+void platform_environment_free(char **environment);
+/* prefix is an ASCII variable name followed by '='. */
+bool platform_environment_has(const char *entry, const char *prefix);
 Platform_Process *platform_process_start(Platform_Launch launch);
 ptrdiff_t platform_process_read(Platform_Process *process, void *bytes, size_t count);
+/* After EAGAIN, retry from the same unconsumed bytes. The buffer may move. */
 ptrdiff_t platform_process_write(Platform_Process *process, const void *bytes, size_t count);
 void platform_process_close_output(Platform_Process *process);
 void platform_process_close_streams(Platform_Process *process);

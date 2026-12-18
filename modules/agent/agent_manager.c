@@ -813,8 +813,10 @@ static bool start_agent(Agent *a) {
     }
     Agent_Mcp mcp = {agent_mcp_http_url(a->manager->mcp), a->authorization};
     Agent_Launch launch = {0};
+    char **environment = platform_environment();
     if (!agent_protocol_prepare_launch(&launch, a->info.provider, a->info.model, a->info.thinking,
-                                       a->manager->resources, a->session_id, a->resume, mcp, platform_environment())) {
+                                       a->manager->resources, a->session_id, a->resume, mcp, environment)) {
+        platform_environment_free(environment);
         status(a, "Could not prepare CLI launch and MCP registration");
         stop_agent(a);
         return false;
@@ -826,6 +828,7 @@ static bool start_agent(Agent *a) {
     });
     int err = !child ? ENOMEM : child->process ? 0 : errno;
     agent_protocol_free_launch(&launch);
+    platform_environment_free(environment);
     if (err != 0) {
         free(child);
         snprintf(a->status, sizeof a->status, "Cannot start %s: %s", a->info.provider, strerror(err));

@@ -46,20 +46,26 @@
           default = clanker;
         };
 
-        devShells.default =
-          (pkgs.mkShell.override {
-            stdenv = pkgs.llvmPackages.stdenv;
-          }) {
-            nativeBuildInputs = [
-              pkgs.pkg-config
-              pkgs.xdotool
-              pkgs.llm-agents.codex
-              pkgs.llm-agents.claude-code
-              pkgs.llm-agents.antigravity-cli
-              pkgs.llm-agents.pi
-            ];
-            buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib];
+        devShells = {
+          default =
+            (pkgs.mkShell.override {
+              stdenv = pkgs.llvmPackages.stdenv;
+            }) {
+              nativeBuildInputs = [
+                pkgs.pkg-config
+                pkgs.xdotool
+                pkgs.llm-agents.codex
+                pkgs.llm-agents.claude-code
+                pkgs.llm-agents.antigravity-cli
+                pkgs.llm-agents.pi
+              ];
+              buildInputs = [pkgs.raylib pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib];
+            };
+        } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          windows = pkgs.mkShell {
+            packages = [pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3];
           };
+        };
       };
     };
 }

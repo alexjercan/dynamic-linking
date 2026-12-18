@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,7 +21,30 @@ struct Platform_Process {
     int input, output;
 };
 
-char **platform_environment(void) { return environ; }
+void platform_environment_free(char **environment) {
+    if (!environment) return;
+    for (size_t i = 0; environment[i]; ++i) free(environment[i]);
+    free(environment);
+}
+
+char **platform_environment(void) {
+    size_t count = 0;
+    while (environ[count]) ++count;
+    char **copy = calloc(count + 1, sizeof *copy);
+    if (!copy) return NULL;
+    for (size_t i = 0; i < count; ++i) {
+        copy[i] = strdup(environ[i]);
+        if (!copy[i]) {
+            platform_environment_free(copy);
+            return NULL;
+        }
+    }
+    return copy;
+}
+
+bool platform_environment_has(const char *entry, const char *prefix) {
+    return strncmp(entry, prefix, strlen(prefix)) == 0;
+}
 
 static void close_pipe(int *fd) {
     if (*fd >= 0) close(*fd);
