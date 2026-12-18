@@ -35,6 +35,13 @@ resume = False
 credential = None
 
 
+def clanker_call(tool, arguments):
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    headers = {AUTHORIZATION: credential, "Content-Type": "application/json"}
+    with urlopen(Request(os.environ[MCP_URL], json.dumps(payload).encode(), headers), timeout=5) as response:
+        return json.load(response)["result"]
+
+
 def option(flag):
     assert sys.argv.count(flag) == 1
     return sys.argv[sys.argv.index(flag) + 1]
@@ -285,11 +292,23 @@ for line in sys.stdin:
             send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": "Before file"}]})
             send(type="tool_execution_start", toolCallId="pi-prepare", toolName="bash", args={"command": "Prepare artifact"})
             send(type="tool_execution_end", toolCallId="pi-prepare", toolName="bash", result={"content": []}, isError=False)
-            payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": "attach_files", "arguments": {"paths": ["notes.txt"]}}}
-            headers = {AUTHORIZATION: credential, "Content-Type": "application/json"}
-            with urlopen(Request(os.environ[MCP_URL], json.dumps(payload).encode(), headers), timeout=5) as reply_file:
-                assert json.load(reply_file)["result"]["structuredContent"] == {"state": "presented"}
+            assert clanker_call("attach_files", {"paths": ["notes.txt"]})["structuredContent"] == {"state": "presented"}
+        if request["message"] == "Exercise peer tools":
+            for i, (tool, target, content, early) in enumerate((
+                ("mcp__clanker__send_message", 2, "**First handoff**\nA second line", True),
+                ("clanker_send_message", 2, "Second handoff", False),
+                ("send_message", 999, "Rejected handoff", True),
+                ("mcp__clanker__send_message", 2, "Transport failure", True),
+            )):
+                args = {"agent_id": target, "message": content}
+                call_id = f"peer-{i}"
+                if early:
+                    send(type="tool_execution_start", toolCallId=call_id, toolName=tool, args=args)
+                report = clanker_call("send_message", args) if i < 3 else {"isError": True}
+                if not early:
+                    send(type="tool_execution_start", toolCallId=call_id, toolName=tool, args=args)
+                send(type="tool_execution_end", toolCallId=call_id, toolName=tool, result=report,
+                     isError=report.get("isError", False))
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
              args={"command": "head notes.txt\nprintf 'done\\n'"})
         send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",

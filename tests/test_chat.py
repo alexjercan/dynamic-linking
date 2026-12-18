@@ -46,7 +46,7 @@ class Request(Structure):
                 ("prompt", c_char_p), ("name", c_char * NAME_CAP),
                 ("history_id", c_uint32), ("history_at", c_uint64),
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
-                ("namespace_id", c_uint32), ("history_namespace", c_uint32)]
+                ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64)]
 
 
 class Summary(Structure):
@@ -61,7 +61,7 @@ class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
                  *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question),
-                 ("namespace_id", c_uint32)]
+                 ("namespace_id", c_uint32), ("history_revision", c_uint64)]
 
 
     def agent(self, id):

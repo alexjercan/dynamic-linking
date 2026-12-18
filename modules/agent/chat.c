@@ -139,7 +139,7 @@ static Aids_String_Builder history_delta = {.items.item_size = 1};
 static size_t transcript_dirty_at;
 typedef struct {
     uint64_t serial;
-    size_t latest, count, timed;
+    size_t latest, latest_running, count, timed;
     long double seconds;
     Agent_Tool_State state;
     bool expanded, observed;
@@ -528,6 +528,7 @@ static void refresh_registry(Agent_Request request, double now) {
     request.history_id = view.id;
     request.history_namespace = view.namespace_id;
     request.history_at = view.history_end;
+    request.history_revision = view.history_revision;
     next_refresh = now + REFRESH_SECONDS;
     if (!agent_namespaces_request(manager, &request, &reply, &history_delta)) {
         registry_notice = "Could not read agent history.";
@@ -1062,7 +1063,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
-    bool user, queued, files, inline_preview;
+    bool user, queued, files, inline_preview, peer, peer_out;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -1073,7 +1074,10 @@ static Chat_Message next_message(const char **cursor) {
     result.queued = strncmp(start, AGENT_TRANSCRIPT_QUEUED, sizeof AGENT_TRANSCRIPT_QUEUED - 1) == 0;
     result.inline_preview = strncmp(start, AGENT_TRANSCRIPT_PREVIEW, sizeof AGENT_TRANSCRIPT_PREVIEW - 1) == 0;
     result.files = result.inline_preview || strncmp(start, AGENT_TRANSCRIPT_ATTACH, sizeof AGENT_TRANSCRIPT_ATTACH - 1) == 0;
+    result.peer_out = strncmp(start, AGENT_TRANSCRIPT_PEER_OUT, sizeof AGENT_TRANSCRIPT_PEER_OUT - 1) == 0;
+    result.peer = result.peer_out || strncmp(start, AGENT_TRANSCRIPT_PEER_IN, sizeof AGENT_TRANSCRIPT_PEER_IN - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
+    else if (result.peer) start += result.peer_out ? sizeof AGENT_TRANSCRIPT_PEER_OUT - 1 : sizeof AGENT_TRANSCRIPT_PEER_IN - 1;
     else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
     else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
@@ -1085,7 +1089,15 @@ static Chat_Message next_message(const char **cursor) {
     const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
     if (!end) end = start + strlen(start);
     *cursor = end;
-    if (is_tool) {
+    if (result.peer) {
+        char *state;
+        uint64_t serial = strtoull(start, &state, 10);
+        if (!serial || end - state < 3 || state[0] != ' ' || state[2] != '\n' ||
+            state[1] < '0' || state[1] > '0' + AGENT_TOOL_UNFINISHED) return result;
+        result.tool_serial = serial;
+        result.tool_state = (Agent_Tool_State)(state[1] - '0');
+        start = state + 3;
+    } else if (is_tool) {
         char *heading;
         uint64_t serial = strtoull(start, &heading, 10);
         const char *nl = memchr(heading, '\n', (size_t)(end - heading));
@@ -1113,6 +1125,30 @@ static Chat_Message next_message(const char **cursor) {
     }
     result.text = aids_string_slice_from_parts((const unsigned char *)start, (size_t)(end - start));
     return result;
+}
+
+typedef struct {
+    struct json_object *payload;
+    const char *from, *to;
+    Aids_String_Slice body;
+} Peer_Display;
+
+static const char *peer_field(struct json_object *payload, const char *key) {
+    struct json_object *field = json_object_object_get(payload, key);
+    return json_object_is_type(field, json_type_string) ? json_object_get_string(field) : NULL;
+}
+
+static Peer_Display peer_display(Chat_Message event) {
+    Peer_Display peer = {0};
+    char *text;
+    if (aids_string_slice_to_cstr(&event.text, &text) != AIDS_OK) return peer;
+    peer.payload = json_tokener_parse(text);
+    free(text);
+    peer.from = peer_field(peer.payload, AGENT_PEER_SENDER);
+    peer.to = peer_field(peer.payload, AGENT_PEER_RECIPIENT);
+    const char *body = peer_field(peer.payload, AGENT_PEER_TEXT);
+    if (body) peer.body = aids_string_slice_from_cstr(body);
+    return peer;
 }
 
 static size_t bubble_row(const char *text, size_t pos, size_t end, int columns) {
@@ -1816,6 +1852,19 @@ static void draw_tool_icon(Tool_Icon icon, int x, int y) {
         DrawLine(x - 3, y, x + 3, y, c);
         DrawLine(x, y - 3, x, y + 3, c);
         break;
+    case TOOL_MAIL:
+        DrawRectangleLines(x - 8, y - 6, 17, 13, c);
+        DrawLine(x - 7, y - 4, x, y + 1, c);
+        DrawLine(x, y + 1, x + 7, y - 4, c);
+        break;
+    case TOOL_MCP:
+        DrawLine(x - 7, y, x + 7, y, c);
+        DrawLine(x, y, x, y - 6, c);
+        DrawCircle(x - 7, y, 2, c);
+        DrawCircle(x + 7, y, 2, c);
+        DrawCircle(x, y - 6, 2, c);
+        DrawCircleLines(x, y, 3, c);
+        break;
     case TOOL_GENERIC:
         DrawRectangleLines(x - 5, y - 5, 11, 11, c);
         break;
@@ -1915,6 +1964,71 @@ static int draw_tool_meta(const Tool_Display *info, int right, int cy, int max_w
     return width + TOOL_ROW_PAD;
 }
 
+static bool tool_row_hover(Rectangle box, int top, int bottom) {
+    Vector2 mouse = GetMousePosition();
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
+    return !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
+           mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+}
+
+static void toggle_tool_details(uint64_t serial) {
+    tool_override = tool_override == serial ? 0 : serial;
+    transcript_dirty_at = 0;
+}
+
+static void draw_tool_border(int y, int height, bool last) {
+    int right = chat_margin + chat_width;
+    DrawRectangle(chat_margin, y, 1, height, tool_rule);
+    DrawRectangle(right - 1, y, 1, height, tool_rule);
+    DrawRectangle(chat_margin + (last ? 0 : 1), y + height - 1, chat_width - (last ? 0 : 2), 1, tool_rule);
+}
+
+static void draw_peer_route(Peer_Display peer, int x, int cy, int width) {
+    const char *from = peer.from ? peer.from : "Unknown agent";
+    const char *to = peer.to ? peer.to : "Unknown agent";
+    int arrow_width = 2 * TOOL_ROW_PAD + 12;
+    int available = width - arrow_width;
+    if (available < 2 * cell_width) return;
+    int from_width = text_width(from, CHAT_TEXT_SIZE), to_width = text_width(to, CHAT_TEXT_SIZE);
+    int from_max = clamp(available - to_width, available / 2, available - cell_width);
+    int used = clamp(from_width, 1, from_max);
+    fitted_label(from, x, cy, used, CHAT_TEXT_SIZE, clanker_gruber.text);
+    int arrow = x + used + TOOL_ROW_PAD;
+    DrawLine(arrow, cy, arrow + 11, cy, clanker_gruber.muted);
+    DrawLine(arrow + 7, cy - 4, arrow + 11, cy, clanker_gruber.muted);
+    DrawLine(arrow + 11, cy, arrow + 7, cy + 4, clanker_gruber.muted);
+    fitted_label(to, x + used + arrow_width, cy, available - used, CHAT_TEXT_SIZE, clanker_gruber.text);
+}
+
+static void draw_peer_row(Chat_Message event, const Transcript_Row *row, int y, int top, int bottom, bool first, bool last) {
+    if (y + row->height <= top || y >= bottom) return;
+    int header = ui(TOOL_ROW_HEIGHT), cy = y + header / 2;
+    Rectangle box = {chat_margin, y, chat_width, header};
+    bool expanded = tool_is_open(event.tool_serial);
+    bool hover = tool_row_hover(box, top, bottom);
+    Peer_Display peer = peer_display(event);
+    bool expandable = peer.body.len != 0;
+    if (hover && expandable) {
+        over_control = true;
+        if (click(true)) toggle_tool_details(event.tool_serial);
+    }
+    if (hover || (expanded && expandable)) DrawRectangleRec(box, tool_hover);
+    if (first) DrawRectangle(chat_margin, y, chat_width, 1, tool_rule);
+    int left = chat_margin + TOOL_ROW_PAD;
+    int state = chat_margin + chat_width - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2;
+    int target = left + 2 * TOOL_ICON_SLOT;
+    if (expandable) draw_tool_chevron(left + TOOL_ICON_SLOT / 2, cy, expanded);
+    draw_tool_icon(TOOL_MAIL, left + TOOL_ICON_SLOT * 3 / 2, cy);
+    draw_peer_route(peer, target, cy, state - TOOL_ICON_SLOT - target);
+    draw_tool_state(event.tool_state, state, cy);
+    if (expanded && row->markdown_rows) {
+        draw_markdown_bubble((Chat_Message){.text = peer.body}, row, y + header, top, bottom);
+        DrawRectangle(chat_margin, y + header, chat_width, 1, tool_rule);
+    }
+    draw_tool_border(y, row->height, last);
+    json_object_put(peer.payload);
+}
+
 static int layout_tool_row(Chat_Message message, Aids_String_Slice details, const Tool_Display *info,
                            int y, int top, int bottom, bool draw, bool first, bool last) {
     int height = ui(TOOL_ROW_HEIGHT);
@@ -1922,15 +2036,10 @@ static int layout_tool_row(Chat_Message message, Aids_String_Slice details, cons
     if (!draw) return height + (expanded ? layout_tool_details(details, info->diff, 0, top, bottom, false) : 0);
     Rectangle box = {chat_margin, y, chat_width, height};
     Vector2 mouse = GetMousePosition();
-    bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
-    bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
-                 mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
+    bool hover = tool_row_hover(box, top, bottom);
     if (hover && expandable) {
         over_message = true;
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            tool_override = tool_override == message.tool_serial ? 0 : message.tool_serial;
-            transcript_dirty_at = 0;
-        }
+        if (click(true)) toggle_tool_details(message.tool_serial);
     }
     int left = chat_margin, right = chat_margin + chat_width;
     if (y + height > top && y < bottom) {
@@ -1954,9 +2063,7 @@ static int layout_tool_row(Chat_Message message, Aids_String_Slice details, cons
         if (expandable) draw_tool_chevron(arrow, cy, expanded);
     }
     if (expanded) height += layout_tool_details(details, info->diff, y + height, top, bottom, true);
-    DrawRectangle(left, y, 1, height, tool_rule);
-    DrawRectangle(right - 1, y, 1, height, tool_rule);
-    DrawRectangle(left + (last ? 0 : 1), y + height - 1, chat_width - (last ? 0 : 2), 1, tool_rule);
+    draw_tool_border(y, height, last);
     return height;
 }
 
@@ -1992,13 +2099,21 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     if (group->state == AGENT_TOOL_UNFINISHED) DrawLine(state_x - 4, cy, state_x + 4, cy, clanker_gruber.accent);
     else draw_tool_state(group->state, state_x, cy);
     if (active) {
-        const char *latest = transcript_text + group->latest;
+        size_t active_byte = group->latest_running == SIZE_MAX ? group->latest : group->latest_running;
+        const char *latest = transcript_text + active_byte;
         Chat_Message call = next_message(&latest);
-        Tool_Icon icon = chat_tool_icon(call.tool_name);
-        draw_tool_icon(icon, x + TOOL_ICON_SLOT * 3 / 2, cy);
-        Aids_String_Slice title = call.preview.len ? call.preview : call.tool_name;
-        fitted_label(TextFormat("%.*s", (int)title.len, title.str), target_x, cy, target_right - target_x,
-                     CHAT_TEXT_SIZE, clanker_gruber.text);
+        if (call.peer) {
+            Peer_Display peer = peer_display(call);
+            draw_tool_icon(TOOL_MAIL, x + TOOL_ICON_SLOT * 3 / 2, cy);
+            draw_peer_route(peer, target_x, cy, target_right - target_x);
+            json_object_put(peer.payload);
+        } else {
+            Tool_Icon icon = chat_tool_icon(call.tool_name);
+            draw_tool_icon(icon, x + TOOL_ICON_SLOT * 3 / 2, cy);
+            Aids_String_Slice title = call.preview.len ? call.preview : call.tool_name;
+            fitted_label(TextFormat("%.*s", (int)title.len, title.str), target_x, cy, target_right - target_x,
+                         CHAT_TEXT_SIZE, clanker_gruber.text);
+        }
     } else {
         draw_tool_wrench(x + TOOL_ICON_SLOT * 3 / 2, cy);
         const char *title = TextFormat("%zu tool %s", group->count, group->count == 1 ? "call" : "calls");
@@ -2091,23 +2206,24 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
                                int top, int bottom) {
     head.kind = TRANSCRIPT_GROUP;
     head.height = ui(TOOL_ROW_HEIGHT);
-    Tool_Group group = {.serial = message.tool_serial, .expanded = group_is_open(message.tool_serial)};
+    Tool_Group group = {.serial = message.tool_serial, .latest_running = SIZE_MAX, .expanded = group_is_open(message.tool_serial)};
     size_t index = transcript_rows.count, byte = head.byte;
     bool live = view.live_size != 0 && byte >= view.history_end;
-    bool failed = false, running = false, unfinished = false, trailing;
+    bool failed = false, running = false, pending_peer = false, unfinished = false, trailing;
     if (!append_transcript_row(&head)) return false;
     for (;;) {
         group.latest = byte;
         ++group.count;
         failed |= message.tool_state == AGENT_TOOL_FAILED;
-        running |= message.tool_state == AGENT_TOOL_RUNNING;
+        if (message.tool_state == AGENT_TOOL_RUNNING) { running = true; group.latest_running = byte; }
+        pending_peer |= message.peer && message.tool_state == AGENT_TOOL_RUNNING;
         unfinished |= message.tool_state == AGENT_TOOL_UNFINISHED;
         Transcript_Row call = {.kind = TRANSCRIPT_TOOL, .byte = byte, .end = (size_t)(*cursor - text),
             .y = transcript_height, .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count,
             .call.header = index};
         Tool_Display *info = &call.call.display;
-        if (!chat_tool_display(message.text, chat_tool_icon(message.tool_name), message.tool_state == AGENT_TOOL_FAILED,
-                               info, group.expanded ? &transcript_tool_text : NULL)) return false;
+        if (!message.peer && !chat_tool_display(message.text, chat_tool_icon(message.tool_name), message.tool_state == AGENT_TOOL_FAILED,
+                                                info, group.expanded ? &transcript_tool_text : NULL)) return false;
         if (info->timed) {
             ++group.timed;
             group.seconds += info->seconds;
@@ -2117,7 +2233,18 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
             call.tool_len = transcript_tool_text.items.count - call.tool_at;
             Aids_String_Slice details = call.tool_len ? aids_string_slice_from_parts(
                 transcript_tool_text.items.items + call.tool_at, call.tool_len) : (Aids_String_Slice){0};
-            call.height = layout_tool_row(message, details, info, 0, top, bottom, false, false, false);
+            if (message.peer) {
+                call.height = ui(TOOL_ROW_HEIGHT);
+                if (tool_is_open(message.tool_serial)) {
+                    Peer_Display peer = peer_display(message);
+                    call.markdown_rows = chat_markdown_layout(peer.body, bubble_columns(), &transcript_glyphs);
+                    json_object_put(peer.payload);
+                    int padding = 2 * ui(BUBBLE_PADDING);
+                    if (call.markdown_rows < 0 || call.markdown_rows > (INT_MAX - call.height - padding) / line_height) return false;
+                    if (call.markdown_rows) call.height += call.markdown_rows * line_height + padding;
+                    call.glyph_count = transcript_glyphs.count - call.glyph_at;
+                }
+            } else call.height = layout_tool_row(message, details, info, 0, top, bottom, false, false, false);
             if (!append_transcript_row(&call)) return false;
         }
         // A queue preview is not a delivered message and does not close a live group.
@@ -2125,11 +2252,13 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
         Chat_Message following = next_message(&next);
         trailing = !**cursor || following.queued;
         byte = (size_t)(*cursor - text);
-        if (!following.tool_serial || (view.live_size && live != (byte >= view.history_end))) break;
+        bool next_live = view.live_size != 0 && byte >= view.history_end;
+        if (!following.tool_serial || (view.live_size && live != next_live && !message.peer && !following.peer)) break;
+        live |= next_live;
         message = following;
         *cursor = next;
     }
-    group.state = live && (trailing || running) ? AGENT_TOOL_RUNNING : failed ? AGENT_TOOL_FAILED :
+    group.state = pending_peer || (live && (trailing || running)) ? AGENT_TOOL_RUNNING : failed ? AGENT_TOOL_FAILED :
                   unfinished || running ? AGENT_TOOL_UNFINISHED : AGENT_TOOL_COMPLETE;
     head.group = group;
     // Expanded headers precede their children in the layout cache. Keep row ends sorted.
@@ -2258,7 +2387,8 @@ static void draw_transcript(int top, int bottom) {
             bool last_tool = i + 1 == transcript_rows.count || rows[i + 1].kind != TRANSCRIPT_TOOL;
             Aids_String_Slice details = row->tool_len ? aids_string_slice_from_parts(
                 transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
-            layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
+            if (message.peer) draw_peer_row(message, row, y, top, bottom, first_tool, last_tool);
+            else layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
         } else if (row->kind == TRANSCRIPT_FILES) {
             if (!enlarged_file[0] && y + row->height > top) layout_file_row(message, row->byte, y, top, bottom, true);
         } else draw_markdown_bubble(message, row, y, top, bottom);

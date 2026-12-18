@@ -65,13 +65,14 @@ typedef struct {
     Json *input, *output, *extra;
     int64_t started_ms, duration_ms, elapsed_ms;
     char name[AGENT_TOOL_NAME_CAP], preview[AGENT_TOOL_PREVIEW_CAP];
+    uint64_t peer_serial;
+    bool peer_tool;
 } Tool_Call;
 
-typedef enum { ROW_ASSISTANT, ROW_USER, ROW_PEER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW } History_Kind;
+typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
-    [ROW_PEER] = AGENT_TRANSCRIPT_PEER,
     [ROW_ATTACH] = AGENT_TRANSCRIPT_ATTACH,
     [ROW_PREVIEW] = AGENT_TRANSCRIPT_PREVIEW,
 };
@@ -79,6 +80,11 @@ static const char *const history_prefix[] = {
 typedef struct {
     History_Kind kind;
     size_t tool;
+    uint64_t serial, sender_serial;
+    uint32_t sender, target, reply_to;
+    char *peer_key;
+    Agent_Tool_State peer_state;
+    bool invoked, dispatched;
     int64_t request_id; // Pi steer request while queued.
     Aids_String_Builder text;
 } History_Row;
@@ -91,6 +97,7 @@ typedef struct Child {
 
 typedef struct {
     uint32_t id, sender, reply_to;
+    uint64_t sender_serial;
     char name[AGENT_NAME_CAP], text[AGENT_MESSAGE_CAP];
 } Agent_Message;
 
@@ -137,7 +144,8 @@ typedef struct {
     Agent_Question question;
     int64_t question_interrupt_at;
     bool history_failed;
-    uint64_t tool_serial;
+    uint64_t tool_serial, history_revision, history_patch_at;
+    struct { uint32_t sender; uint64_t outgoing, incoming; } handoff;
     Agent_Manager *manager;
     Agent_Protocol protocol;
     Child *child;
@@ -287,6 +295,15 @@ static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, 
     return true;
 }
 
+static bool append_peer_record(Aids_String_Builder *dst, const History_Row *row) {
+    size_t start = dst->items.count;
+    const char *prefix = row->kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN;
+    if (aids_string_builder_append(dst, "%s%" PRIu64 " %u\n", prefix, row->serial, (unsigned)row->peer_state) == AIDS_OK &&
+        append_slice(dst, aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return true;
+    dst->items.count = start;
+    return false;
+}
+
 static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
     const History_Row *rows = (const History_Row *)a->live.items;
     const Tool_Call *tools = (const Tool_Call *)a->tools.items;
@@ -294,11 +311,29 @@ static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
         const History_Row *row = &rows[i];
         if (row->kind == ROW_TOOL) {
             if (!append_tool(dst, &tools[row->tool], busy, a->info.provider)) return false;
+        } else if (row->kind == ROW_PEER_OUT || row->kind == ROW_PEER_IN) {
+            History_Row event = *row;
+            if (!busy && row->kind == ROW_PEER_OUT && !row->dispatched && row->peer_state == AGENT_TOOL_RUNNING)
+                event.peer_state = AGENT_TOOL_UNFINISHED;
+            if (!append_peer_record(dst, &event)) return false;
         } else if (!append_record(dst, history_prefix[row->kind],
                                  aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return false;
     }
     return true;
 }
+
+static bool send_tool_name(const char *name) {
+    static const char *const names[] = {AGENT_MCP_SEND_TOOL,
+        "mcp__" AGENT_MCP_NAME "__" AGENT_MCP_SEND_TOOL, "mcp_" AGENT_MCP_NAME "_" AGENT_MCP_SEND_TOOL,
+        AGENT_MCP_NAME "__" AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "_" AGENT_MCP_SEND_TOOL,
+        AGENT_MCP_NAME "." AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "/" AGENT_MCP_SEND_TOOL,
+    };
+    if (!name) return false;
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) if (!strcmp(name, names[i])) return true;
+    return false;
+}
+
+static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state);
 
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
                         const char *preview, Json *input, Json *output, Json *extra, int64_t duration_ms) {
@@ -307,6 +342,10 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
     Tool_Call *tools = (Tool_Call *)a->tools.items;
     size_t index = 0;
     while (index < a->tools.count && strcmp(tools[index].id, id)) ++index;
+    if ((index < a->tools.count && tools[index].peer_tool) || send_tool_name(name)) {
+        observe_peer_tool(a, index, id, input, state);
+        return;
+    }
     if (index == a->tools.count) {
         if (!name || !*name) return;
         Tool_Call entry = {.serial = ++a->tool_serial, .id = strdup(id),
@@ -385,6 +424,124 @@ static void redact_history(const Agent *a, Aids_String_Builder *history, size_t 
     }
 }
 
+static Agent *find_agent(const Aids_Array *agents, uint32_t id);
+
+static bool make_peer_row(Agent *owner, History_Row *row, History_Kind kind, Agent_Tool_State state,
+                          const char *from, const char *to, const char *body) {
+    *row = (History_Row){.kind = kind, .peer_state = state, .serial = ++owner->tool_serial, .text.items.item_size = 1};
+    Json *payload = json_object_new_object();
+    bool ok = payload && put(payload, AGENT_PEER_SENDER, json_object_new_string(from)) &&
+              put(payload, AGENT_PEER_RECIPIENT, json_object_new_string(to)) &&
+              put(payload, AGENT_PEER_TEXT, json_object_new_string(body));
+    if (ok) ok = append_text(&row->text, json_object_to_json_string_ext(payload, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+    json_object_put(payload);
+    if (ok) redact_history(owner, &row->text, 0);
+    else aids_string_builder_free(&row->text);
+    return ok;
+}
+
+static void free_history_row(History_Row *row) {
+    aids_string_builder_free(&row->text);
+    free(row->peer_key);
+}
+
+static History_Row *live_peer(Agent *a, uint64_t serial) {
+    History_Row *rows = (History_Row *)a->live.items;
+    for (size_t i = 0; serial && i < a->live.count; ++i)
+        if (rows[i].kind == ROW_PEER_OUT && rows[i].serial == serial) return &rows[i];
+    return NULL;
+}
+
+static History_Row *match_live_peer(Agent *a, uint32_t target, const char *text, uint32_t reply_to, bool dispatched) {
+    History_Row *rows = (History_Row *)a->live.items;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        History_Row *row = &rows[i];
+        if (row->kind != ROW_PEER_OUT || row->dispatched != dispatched || row->invoked == dispatched ||
+            (!dispatched && row->peer_state == AGENT_TOOL_FAILED) ||
+            !row->peer_key || row->target != target || row->reply_to != reply_to) continue;
+        if (!strcmp(text, row->peer_key)) return row;
+    }
+    return NULL;
+}
+
+static History_Row *new_outgoing_peer(Agent *a, const Agent *to, uint32_t target, const char *text, uint32_t reply_to,
+                                       bool invoked, bool dispatched, Agent_Tool_State state) {
+    History_Row row;
+    if (!make_peer_row(a, &row, ROW_PEER_OUT, state, a->info.name, to ? to->info.name : "Unknown agent", text)) return NULL;
+    row.target = target;
+    row.reply_to = reply_to;
+    row.invoked = invoked;
+    row.dispatched = dispatched;
+    row.peer_key = strdup(text);
+    if (row.peer_key && aids_array_append(&a->live, &row) == AIDS_OK)
+        return (History_Row *)a->live.items + a->live.count - 1;
+    free_history_row(&row);
+    return NULL;
+}
+
+static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state) {
+    if (index == a->tools.count) {
+        Tool_Call entry = {.id = strdup(id), .peer_tool = true};
+        if (!entry.id || aids_array_append(&a->tools, &entry) != AIDS_OK) { free(entry.id); return; }
+    }
+    Tool_Call *call = (Tool_Call *)a->tools.items + index;
+    History_Row *row = live_peer(a, call->peer_serial);
+    if (!row && input) {
+        Json *target_arg = json_object_object_get(input, AGENT_MCP_TARGET_ARG);
+        Json *reply_arg = json_object_object_get(input, AGENT_MCP_REPLY_ARG);
+        Json *text_arg = json_object_object_get(input, AGENT_MCP_MESSAGE_ARG);
+        if (!json_object_is_type(target_arg, json_type_int) || !json_object_is_type(text_arg, json_type_string) ||
+            (reply_arg && !json_object_is_type(reply_arg, json_type_int))) return;
+        int64_t target = json_object_get_int64(target_arg), reply = json_object_get_int64(reply_arg);
+        const char *text = json_object_get_string(text_arg);
+        size_t len = (size_t)json_object_get_string_len(text_arg);
+        if (target <= 0 || target > UINT32_MAX || reply < 0 || reply > UINT32_MAX ||
+            !len || len >= AGENT_MESSAGE_CAP || strlen(text) != len) return;
+        row = match_live_peer(a, (uint32_t)target, text, (uint32_t)reply, true);
+        if (!row) row = new_outgoing_peer(a, find_agent(&a->manager->agents, (uint32_t)target), (uint32_t)target,
+                                          text, (uint32_t)reply, true, false, AGENT_TOOL_RUNNING);
+        if (row) { row->invoked = true; call->peer_serial = row->serial; }
+    }
+    if (row && !row->dispatched && state == AGENT_TOOL_FAILED) row->peer_state = AGENT_TOOL_FAILED;
+}
+
+static void set_peer_state(Agent *a, History_Kind kind, uint64_t serial, Agent_Tool_State state) {
+    if (!a || !serial) return;
+    History_Row *rows = (History_Row *)a->live.items;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        if (rows[i].kind != kind || rows[i].serial != serial) continue;
+        rows[i].peer_state = state;
+        return;
+    }
+    char prefix[64];
+    int n = snprintf(prefix, sizeof prefix, "%s%" PRIu64 " ",
+                     kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN, serial);
+    if (!a->transcript.items.count) return;
+    char *body = memmem(a->transcript.items.items, a->transcript.items.count, prefix, (size_t)n);
+    if (!body || body[n] == (char)('0' + state)) return;
+    body[n] = (char)('0' + state);
+    a->history_patch_at = (size_t)(body - (char *)a->transcript.items.items);
+    ++a->history_revision;
+}
+
+static void settle_peer_send(Agent *recipient, uint32_t sender, uint64_t serial, Agent_Tool_State state) {
+    set_peer_state(find_agent(&recipient->manager->agents, sender), ROW_PEER_OUT, serial, state);
+}
+
+static void finish_handoff(Agent *a, Agent_Tool_State state) {
+    if (!a->handoff.incoming) return;
+    set_peer_state(a, ROW_PEER_IN, a->handoff.incoming, state);
+    settle_peer_send(a, a->handoff.sender, a->handoff.outgoing, state);
+    a->handoff.incoming = 0;
+}
+
+static void drop_peer_queue(Agent *a) {
+    const Agent_Message *messages = (const Agent_Message *)a->messages.items;
+    for (size_t i = 0; i < a->messages.count; ++i)
+        settle_peer_send(a, messages[i].sender, messages[i].sender_serial, AGENT_TOOL_FAILED);
+    a->messages.count = 0;
+}
+
 static void remove_steering_row(Agent *a, size_t index) {
     History_Row *rows = (History_Row *)a->steering.items;
     --a->steering.count;
@@ -395,24 +552,31 @@ static void steer_delivered(void *context) {
     Agent *a = context;
     if (!a->steering.count) return;
     History_Row *head = (History_Row *)a->steering.items;
+    if (head->kind == ROW_PEER_IN) head->peer_state = AGENT_TOOL_COMPLETE;
     if (aids_array_append(&a->live, head) != AIDS_OK) {
         history_error(a);
         return;
     }
+    if (head->kind == ROW_PEER_IN) settle_peer_send(a, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
     remove_steering_row(a, 0);
+}
+
+static void free_steering_row(Agent *a, History_Row *row) {
+    if (row->kind == ROW_PEER_IN) settle_peer_send(a, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
+    aids_string_builder_free(&row->text);
 }
 
 static void steer_removed(void *context, int64_t request_id) {
     Agent *a = context;
     History_Row *rows = (History_Row *)a->steering.items;
     if (!request_id) {
-        for (size_t i = 0; i < a->steering.count; ++i) aids_string_builder_free(&rows[i].text);
+        for (size_t i = 0; i < a->steering.count; ++i) free_steering_row(a, &rows[i]);
         a->steering.count = 0;
         return;
     }
     for (size_t i = 0; i < a->steering.count; ++i) {
         if (rows[i].request_id != request_id) continue;
-        aids_string_builder_free(&rows[i].text);
+        free_steering_row(a, &rows[i]);
         remove_steering_row(a, i);
         return;
     }
@@ -426,7 +590,7 @@ static void finish_turn(Agent *a) {
         history_error(a);
     }
     History_Row *rows = (History_Row *)a->live.items;
-    for (size_t i = 0; i < a->live.count; ++i) aids_string_builder_free(&rows[i].text);
+    for (size_t i = 0; i < a->live.count; ++i) free_history_row(&rows[i]);
     a->live.count = 0;
     Tool_Call *tools = (Tool_Call *)a->tools.items;
     for (size_t i = 0; i < a->tools.count; ++i) {
@@ -450,9 +614,14 @@ static int64_t now_ms(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin) {
+static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer, History_Kind origin, History_Row *peer) {
     size_t start = a->transcript.items.count;
-    bool recorded = steer ? add_text_row(&a->steering, origin, prompt) :
+    bool recorded;
+    if (peer && steer) {
+        recorded = aids_array_append(&a->steering, peer) == AIDS_OK;
+        if (recorded) peer->text = (Aids_String_Builder){0};
+    } else if (peer) recorded = append_peer_record(&a->transcript, peer);
+    else recorded = steer ? add_text_row(&a->steering, origin, prompt) :
                     append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt));
     if (!recorded) {
         history_error(a);
@@ -475,6 +644,10 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, Histo
     a->last_output = now_ms();
     status(a, AGENT_STATUS_WORKING);
     return NULL;
+}
+
+static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin) {
+    return submit_prompt_record(a, prompt, steer, origin, NULL);
 }
 
 static void done(void *context, bool cancelled) {
@@ -557,7 +730,8 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 }
 
 static void stop_agent(Agent *a) {
-    if (!a->question.id) a->messages.count = 0;
+    if (!a->question.id) drop_peer_queue(a);
+    finish_handoff(a, AGENT_TOOL_FAILED);
     if (a->info.busy == AGENT_COMPACTING) a->info.busy = AGENT_IDLE;
     else if (a->info.busy) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
@@ -792,8 +966,10 @@ static void poll_agent(Agent *a, int64_t now) {
     if (!a->failed && a->pending_at < a->pending.items.count) {
         ssize_t n = write_pipe(a->input, a->pending.items.items + a->pending_at,
                                a->pending.items.count - a->pending_at);
-        if (n > 0) a->pending_at += (size_t)n;
-        else if (n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, "CLI input closed");
+        if (n > 0) {
+            a->pending_at += (size_t)n;
+            if (a->pending_at == a->pending.items.count) finish_handoff(a, AGENT_TOOL_COMPLETE);
+        } else if (n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, "CLI input closed");
     }
     char bytes[IO_CHUNK];
     ssize_t n = a->failed ? -1 : read(a->output, bytes, sizeof bytes);
@@ -844,9 +1020,24 @@ static void deliver_message(Agent *a) {
     int n = snprintf(prompt, sizeof prompt, PEER_HEADER, m->id, m->sender);
     if (m->reply_to) n += snprintf(prompt + n, sizeof prompt - (size_t)n, PEER_REPLY, m->reply_to);
     snprintf(prompt + n, sizeof prompt - (size_t)n, "\nSender name: %s\n\n%s", m->name, m->text);
-    a->protocol.io = protocol_io(a);
-    const char *error = submit_prompt(a, prompt, steer, ROW_PEER);
-    a->protocol.io = (Agent_Protocol_IO){0};
+    History_Row peer;
+    const char *error = HISTORY_ERROR;
+    if (make_peer_row(a, &peer, ROW_PEER_IN, AGENT_TOOL_RUNNING, m->name, a->info.name, m->text)) {
+        peer.sender = m->sender;
+        peer.sender_serial = m->sender_serial;
+        Agent *sender = find_agent(&a->manager->agents, m->sender);
+        if (sender) redact_history(sender, &peer.text, 0);
+        a->protocol.io = protocol_io(a);
+        error = submit_prompt_record(a, prompt, steer, ROW_PEER_IN, &peer);
+        a->protocol.io = (Agent_Protocol_IO){0};
+        aids_string_builder_free(&peer.text);
+        if (!error && !steer) {
+            a->handoff.sender = m->sender;
+            a->handoff.outgoing = m->sender_serial;
+            a->handoff.incoming = peer.serial;
+        }
+    }
+    if (error) settle_peer_send(a, m->sender, m->sender_serial, AGENT_TOOL_FAILED);
     // Never re-send a message if the CLI may already have received it.
     if (error && error != a->status) status(a, error);
     if (steer) a->peer_steered = true;
@@ -964,6 +1155,7 @@ static void remove_agent(Agent_Manager *manager, Agent *a) {
         manager->selected = manager->agents.count ? items[0]->info.id : AGENT_SELECTED_ID;
     }
     stop_agent(a);
+    drop_peer_queue(a);
     free_agent(a);
 }
 
@@ -1004,18 +1196,40 @@ void agent_mcp_list(Agent_Manager *manager, Agent_Reply *reply) {
 const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id) {
     Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
-    if (!from || !to) return UNKNOWN_AGENT;
-    if (from == to) return "Send messages to another agent";
-    if (!to->info.running && !to->question.id) return "Destination agent is not running";
-    if (reply_to > manager->last_message) return "Unknown reply_to message ID";
-    if (manager->last_message == UINT32_MAX) return "Message ID limit reached";
-    if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) return "Destination message queue is full";
-    Agent_Message message = {.id = manager->last_message + 1, .sender = sender, .reply_to = reply_to};
-    memcpy(message.name, from->info.name, sizeof message.name);
-    snprintf(message.text, sizeof message.text, "%s", text);
-    if (aids_array_append(&to->messages, &message) != AIDS_OK) return "Could not queue message";
-    *message_id = manager->last_message = message.id;
-    return NULL;
+    if (!from) return UNKNOWN_AGENT;
+    const char *error = NULL;
+    if (!to) error = UNKNOWN_AGENT;
+    else if (from == to) error = "Send messages to another agent";
+    else if (!to->info.running && !to->question.id) error = "Destination agent is not running";
+    else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
+    else if (manager->last_message == UINT32_MAX) error = "Message ID limit reached";
+    else if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) error = "Destination message queue is full";
+
+    bool live = from->info.busy && from->info.busy != AGENT_COMPACTING;
+    Agent_Tool_State state = error ? AGENT_TOOL_FAILED : AGENT_TOOL_RUNNING;
+    History_Row detached = {0};
+    History_Row *event = NULL;
+    if (live) {
+        event = match_live_peer(from, target, text, reply_to, false);
+        if (!event) event = new_outgoing_peer(from, to, target, text, reply_to, false, true, state);
+    } else if (make_peer_row(from, &detached, ROW_PEER_OUT, state, from->info.name, to ? to->info.name : "Unknown agent", text)) {
+        event = &detached;
+    }
+    if (event) { event->dispatched = true; event->peer_state = state; }
+    uint64_t serial = event ? event->serial : 0;
+    if (!error) {
+        Agent_Message message = {.id = manager->last_message + 1, .sender = sender, .reply_to = reply_to, .sender_serial = serial};
+        memcpy(message.name, from->info.name, sizeof message.name);
+        snprintf(message.text, sizeof message.text, "%s", text);
+        if (aids_array_append(&to->messages, &message) != AIDS_OK) {
+            error = "Could not queue message";
+            if (event) event->peer_state = AGENT_TOOL_FAILED;
+        } else *message_id = manager->last_message = message.id;
+    }
+    if (!event || (!live && !append_peer_record(&from->transcript, &detached)))
+        aids_log(AIDS_ERROR, "Agents: Could not record an outgoing message");
+    free_history_row(&detached);
+    return error;
 }
 
 const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, bool inline_preview,
@@ -1276,7 +1490,12 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else memcpy(reply->status, a->status, sizeof reply->status);
         reply->question = a->question;
         reply->history_end = a->transcript.items.count;
-        if (r->history_id == id && r->history_at <= reply->history_end) reply->history_at = r->history_at;
+        reply->history_revision = a->history_revision;
+        if (r->history_id == id && r->history_at <= reply->history_end) {
+            if (r->history_revision == a->history_revision) reply->history_at = r->history_at;
+            else if (a->history_revision && r->history_revision == a->history_revision - 1)
+                reply->history_at = r->history_at < a->history_patch_at ? r->history_at : a->history_patch_at;
+        }
     }
     for (size_t i = 0; i < agents->count; ++i) {
         // Reloadable code addresses must not persist between manager calls.
@@ -1578,6 +1797,7 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
     if (!append_live(history, a, true)) goto failed;
     const History_Row *steering = (const History_Row *)a->steering.items;
     for (size_t i = 0; i < a->steering.count; ++i) {
+        if (steering[i].kind == ROW_PEER_IN) continue;
         const Aids_Array *text = &steering[i].text.items;
         if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_parts(text->items, text->count))) goto failed;
     }
@@ -1608,6 +1828,11 @@ static bool agent_manager_stop(Agent_Manager *manager) {
     return manager->retired != NULL;
 }
 
+static void drop_namespace_peer_queues(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) drop_peer_queue(items[i]);
+}
+
 static void wait_for_provider_shutdown(void) {
     // Give the provider processes time to flush their sessions in parallel.
     struct timespec grace = {.tv_nsec = SHUTDOWN_GRACE_MS * 1000000L};
@@ -1629,6 +1854,7 @@ static void reap_stopped_agents(Agent_Manager *manager) {
 static void agent_manager_finish(Agent_Manager *manager) {
     if (!manager) return;
     reap_stopped_agents(manager);
+    drop_namespace_peer_queues(manager);
     save_state(manager);
     free_manager(manager);
 }
@@ -1903,6 +2129,7 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
             wait_for_provider_shutdown();
             reap_stopped_agents(manager);
         }
+        drop_namespace_peer_queues(manager);
         if (!save_state(manager)) return "Could not save agent state. The folder remains open.";
     }
     bool clear_selection = spaces->active == id;
@@ -1982,7 +2209,8 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     } else if (!reply->ok && id != spaces->active && request->command == AGENT_CREATE) {
         // A failed create must not replace the visible conversation.
         memcpy(error_text, reply->status, sizeof error_text);
-        scoped = (Agent_Request){.command = AGENT_GET, .history_id = request->history_id, .history_at = request->history_at};
+        scoped = (Agent_Request){.command = AGENT_GET, .history_id = request->history_id, .history_at = request->history_at,
+                                 .history_revision = request->history_revision};
         if (request->history_namespace != spaces->active) scoped.history_id = AGENT_SELECTED_ID;
         Namespace *current = namespace_at(spaces, spaces->active);
         if (current && current->manager) ok = agent_manager_request(current->manager, &scoped, reply, history);

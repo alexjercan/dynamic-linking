@@ -1,5 +1,6 @@
 #include "chat_tool.h"
 #include "agent_manager.h"
+#include "agent_mcp.h"
 
 #include <inttypes.h>
 #include <json-c/json.h>
@@ -73,6 +74,14 @@ static Aids_String_Slice line_at(Aids_String_Slice text, size_t *at) {
 }
 
 Tool_Icon chat_tool_icon(Aids_String_Slice name) {
+    static const char *const clanker_tools[] = {
+        AGENT_MCP_LIST_TOOL, AGENT_MCP_SEND_TOOL, AGENT_MCP_CREATE_TOOL, AGENT_MCP_EDIT_TOOL,
+        AGENT_MCP_DELETE_TOOL, AGENT_MCP_ASK_TOOL, AGENT_MCP_ATTACH_TOOL, AGENT_MCP_PREVIEW_TOOL,
+    };
+    if (starts(name, "mcp_") || starts(name, "MCP ") || starts(name, AGENT_MCP_NAME "_") ||
+        starts(name, AGENT_MCP_NAME ".") || starts(name, AGENT_MCP_NAME "/")) return TOOL_MCP;
+    for (size_t i = 0; i < sizeof clanker_tools / sizeof *clanker_tools; ++i)
+        if (name.len == strlen(clanker_tools[i]) && starts(name, clanker_tools[i])) return TOOL_MCP;
     static const struct { const char *word; Tool_Icon icon; } words[] = {
         {"read", TOOL_READ}, {"view", TOOL_READ}, {"open", TOOL_READ}, {"edit", TOOL_EDIT},
         {"apply", TOOL_EDIT}, {"patch", TOOL_EDIT}, {"multiedit", TOOL_EDIT}, {"replace", TOOL_EDIT},

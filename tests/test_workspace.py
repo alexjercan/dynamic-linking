@@ -161,10 +161,15 @@ def test_workspace(work, display, state_home):
     assert stat.S_IMODE(state_path.parent.parent.stat().st_mode) == 0o700
     assert not (work / ".clanker").exists()
     assert claude.authorization.split()[1].encode() not in saved
-    assert b"Do not send" not in saved
+    assert b"Do not send this redirect" not in saved
     assert not (state_path.parent / "agents.tmp").exists()
     entries = json.loads(saved)["agents"]
     assert [entry["id"] for entry in entries] == [1, 2, 3]
+    # The sender history records the failed handoff, but the recipient never received it.
+    sent = entries[1]["transcript"].split("\x1ePeer out: ")[-1].split("\x1e", 1)[0]
+    heading, payload = sent.split("\n", 1)
+    assert heading.endswith(" 2") and json.loads(payload)["text"] == "Do not send this peer message"
+    assert "Do not send this peer message" not in entries[2]["transcript"]
     for i, entry in enumerate(entries):
         assert session_open(build, i) == {"session": entry["session"], "resume": False}
     for pid in (line.split()[1] for line in launches(build)):

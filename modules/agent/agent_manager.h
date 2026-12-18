@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 16u
+#define AGENT_MANAGER_STATE_VERSION 17u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -36,6 +36,12 @@
 #define AGENT_TRANSCRIPT_USER AGENT_RECORD_PREFIX "You: "
 #define AGENT_TRANSCRIPT_ASSISTANT AGENT_RECORD_PREFIX "Agent: "
 #define AGENT_TRANSCRIPT_PEER AGENT_RECORD_PREFIX "Peer: "
+/* Communication record: serial, one state digit, newline, JSON payload. */
+#define AGENT_TRANSCRIPT_PEER_OUT AGENT_RECORD_PREFIX "Peer out: "
+#define AGENT_TRANSCRIPT_PEER_IN AGENT_RECORD_PREFIX "Peer in: "
+#define AGENT_PEER_SENDER "sender"
+#define AGENT_PEER_RECIPIENT "recipient"
+#define AGENT_PEER_TEXT "text"
 #define AGENT_TRANSCRIPT_QUEUED AGENT_RECORD_PREFIX "Queued: "
 /* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
@@ -142,6 +148,7 @@ typedef struct {
     Agent_Question_Answer answers[AGENT_QUESTION_LIMIT];
     uint32_t compact_threshold; // CREATE/EDIT: token count; zero disables Clanker's threshold.
     uint32_t namespace_id, history_namespace; // Zero targets the active folder.
+    uint64_t history_revision; // Rewind the snapshot if a committed event changed.
 } Agent_Request;
 
 typedef struct {
@@ -163,6 +170,7 @@ typedef struct {
     uint64_t history_at, history_end, live_size;
     Agent_Question question;
     uint32_t namespace_id;
+    uint64_t history_revision;
 } Agent_Reply;
 
 typedef struct Agent_Manager Agent_Manager;

@@ -130,6 +130,12 @@ are unchanged.
   use only the tool's reported patch or before-and-after text. Clanker does not
   reread files or check the worktree to guess a diff. Saved tool rows are
   converted on workspace reopen. Ctrl+O toggles all groups and details.
+- New inter-agent messages appear as envelope rows with the sender and
+  recipient. They can share a tool group with other calls. Expand a row to
+  read the Markdown or copy the original text. A spinner means delivery is
+  pending. A checkmark means Clanker handed the message to the recipient's
+  harness, not that the recipient read it. An X means delivery failed. Older
+  message rows keep their saved format. Other MCP tools use a connector icon.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
   Use the wheel over the sidebar to scroll its list.

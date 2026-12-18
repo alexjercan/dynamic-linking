@@ -542,6 +542,62 @@ static void test_markdown_transcript(void) {
     aids_array_free(&transcript_rows);
 }
 
+static void test_peer_transcript(void) {
+    const char text[] =
+        AGENT_TRANSCRIPT_PEER "Clanker message #4\nLegacy envelope"
+        AGENT_TRANSCRIPT_PEER_IN "5 1\n{\"sender\":\"Worker\",\"recipient\":\"Clanker\",\"text\":\"**Ready**\\nDetails\"}"
+        AGENT_TRANSCRIPT_TOOL "6 bash [Done]\nmake test\n"
+        AGENT_TRANSCRIPT_PEER_OUT "7 0\n{\"sender\":\"Clanker\",\"recipient\":\"Worker\",\"text\":\"Please check\"}";
+    transcript_dirty_at = 0;
+    chat_width = 300;
+    view.live_size = 0;
+    tool_override = 0;
+    all_tools_open = false;
+    const char *cursor = text;
+    Chat_Message legacy = next_message(&cursor);
+    assert(!legacy.peer && !legacy.tool_serial && strstr((const char *)legacy.text.str, "Legacy envelope"));
+    size_t incoming_byte = (size_t)(cursor - text);
+    Chat_Message incoming = next_message(&cursor);
+    assert(incoming.peer && !incoming.peer_out && incoming.tool_state == AGENT_TOOL_COMPLETE);
+    Peer_Display peer = peer_display(incoming);
+    assert(!strcmp(peer.from, "Worker") && !strcmp(peer.to, "Clanker"));
+    assert(peer.body.len == strlen("**Ready**\nDetails"));
+    Rectangle button = message_copy_button(20);
+    mouse = (Vector2){button.x + 2, button.y + 2};
+    mouse_pressed = true;
+    assert(message_copy_input(peer.body, incoming_byte, button, 0, 200));
+    assert(!strcmp(clipboard, "**Ready**\nDetails"));
+    mouse_pressed = false;
+    copied_message.until = 0;
+    json_object_put(peer.payload);
+    assert(next_message(&cursor).tool_serial == 6);
+    size_t outgoing_byte = (size_t)(cursor - text);
+    Chat_Message outgoing = next_message(&cursor);
+    assert(outgoing.peer_out && outgoing.tool_serial == 7 && outgoing.tool_state == AGENT_TOOL_RUNNING);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("mcp__clanker__list_agents")) == TOOL_MCP);
+    assert(chat_tool_icon(aids_string_slice_from_cstr("attach_files")) == TOOL_MCP);
+
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 2);
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[1].group.count == 3 && rows[1].group.latest == outgoing_byte && rows[1].group.state == AGENT_TOOL_RUNNING);
+    toggle_group(5, incoming_byte);
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 5);
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].markdown_rows == 0 && rows[2].height == ui(TOOL_ROW_HEIGHT));
+    toggle_tool_details(5);
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].markdown_rows > 0 && rows[2].height > ui(TOOL_ROW_HEIGHT));
+    assert(has_glyph(&transcript_glyphs, 'R', MARKDOWN_STRONG));
+    toggle_tool_details(5);
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].markdown_rows == 0);
+    group_overrides.count = 0;
+    aids_array_free(&transcript_glyphs);
+    aids_array_free(&transcript_rows);
+}
+
 static void test_file_transcript(void) {
     const char text[] =
         AGENT_TRANSCRIPT_ASSISTANT "Two files"
@@ -798,6 +854,7 @@ int main(int argc, char **argv) {
     test_markdown();
     test_markdown_transcript();
     test_chat_cell_spacing();
+    test_peer_transcript();
     test_file_transcript();
     test_file_loading(argv[1]);
     test_compact_tool_group();
