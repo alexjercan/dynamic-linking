@@ -341,7 +341,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         put_id(data, OUT_MESSAGE_ID, serial);
         put_string(data, OUT_STATE, OUT_QUEUED);
     } else if (strcmp(name, MCP_CREATE) == 0) {
-        Agent_Request r = {0};
+        Agent_Request r = {.compact_threshold = AGENT_AUTO_COMPACT_DEFAULT};
         if (!read_creation(args, count, &r)) goto invalid;
         uint32_t created = 0;
         error = agent_mcp_create(manager, caller, &r, &created);

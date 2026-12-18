@@ -32,7 +32,7 @@ full path. Agents run in their folder, not in the Clanker launch directory.
 1. Open the Agents menu on the right and click **+** on the folder header.
 2. Enter a name, then select Pi, Claude Code, or AGY under **Harness**.
 3. Select a model from that harness's list and choose a thinking level.
-4. Optionally enter an **Auto-compact at** threshold, such as `250K`.
+4. Keep the default **Auto-compact at** threshold of `250K`, or change it.
 5. Click **Create Agent**.
 
 Click the three dots on a card to open **Edit Agent**. Name changes keep the
@@ -122,11 +122,11 @@ compaction completion event, so Clanker checks for a decrease in reported
 context usage. If that cannot be confirmed, Clanker reports it. Clanker does
 not run offline compaction or send an ordinary model prompt as a substitute.
 
-Set **Auto-compact at** in New Agent or Edit Agent to compact sooner. Enter a
-whole token count or use `K` for thousands or `M` for millions. For example,
-`250K` means 250,000 tokens. That value is the limit shown in the context meter,
-not a change to the model's context window. Leave the field blank or enter `0`
-to leave compaction timing to the harness.
+All harnesses default to **Auto-compact at** `250K` (250,000 tokens), including
+agents with no saved threshold. To change it, enter a whole token count or use
+`K` for thousands or `M` for millions. The context meter shows this threshold
+as its limit. It does not change the model's context window. Leave the field
+blank or enter `0` to leave compaction timing to the harness.
 
 Clanker checks the reported usage when the agent is idle and not waiting for an
 answer. It tries once when usage reaches or exceeds the threshold, before

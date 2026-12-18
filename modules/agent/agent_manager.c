@@ -1324,7 +1324,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         !json_object_is_type(agents, json_type_array) || json_object_array_length(agents) > AGENT_LIMIT) return false;
     for (size_t i = 0; i < json_object_array_length(agents); ++i) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
-        Agent_Request r = {0};
+        Agent_Request r = {.compact_threshold = AGENT_AUTO_COMPACT_DEFAULT};
         uint64_t id, serial;
         const char *transcript;
         size_t length;
@@ -1385,7 +1385,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
         put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&
         put(entry, STATE_THINKING, json_object_new_string(a->info.thinking)) &&
-        (!a->info.compact_threshold || put(entry, STATE_COMPACT_THRESHOLD, json_object_new_uint64(a->info.compact_threshold))) &&
+        put(entry, STATE_COMPACT_THRESHOLD, json_object_new_uint64(a->info.compact_threshold)) &&
         put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :

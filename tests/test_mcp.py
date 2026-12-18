@@ -207,6 +207,7 @@ def create_claude(path, pi, pi_id, agy_id):
     result = pi.tool(CREATE_AGENT, config)
     claude_id = result["agent_id"]
     assert result == {"agent_id": claude_id, "state": "created"}
+    assert request(path, LIST).agent(claude_id).compact_threshold == 250_000
     assert pi.agents(pi_id).keys() == {pi_id, agy_id, claude_id}
     claude = Mcp(path, len(initial_launches), "claude")
     claude.initialize()
@@ -379,6 +380,7 @@ def test_mcp(work, display, state_home):
             result = pi.tool(CREATE_AGENT, {"name": "AGY", **AGY})
             agy_id = result["agent_id"]
             assert result == {"agent_id": agy_id, "state": "created"}
+            assert request(path, LIST).agent(agy_id).compact_threshold == 250_000
             agy = Mcp(path, 1, "agy")
             agy.initialize()
             check_schema(pi, pi_id, agy_id)
@@ -428,6 +430,7 @@ def test_mcp(work, display, state_home):
                 result = claude.tool(CREATE_AGENT, {"name": name, **config})
                 created_id = result["agent_id"]
                 assert result == {"agent_id": created_id, "state": "created"}
+                assert request(path, LIST).agent(created_id).compact_threshold == 250_000
                 created = Mcp(path, index, "pi")
                 created.initialize()
                 assert created.url == pi.url and created.authorization != pi.authorization

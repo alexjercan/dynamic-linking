@@ -306,6 +306,9 @@ static void test_transcript_scroll(void) {
 }
 
 static void test_auto_compact_threshold(void) {
+    open_editor(0, NULL);
+    assert(strcmp(agent_editor.compact_threshold, "250K") == 0);
+    close_editor();
     uint32_t value;
     assert(read_compact_threshold("", &value) && value == 0);
     assert(read_compact_threshold("0", &value) && value == 0);

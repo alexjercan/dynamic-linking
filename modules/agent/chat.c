@@ -1920,21 +1920,21 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.name[0] = '\0';
     agent_editor.compact_threshold[0] = '\0';
     agent_editor.threshold_edit = (Editor){0};
+    uint32_t threshold = agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT;
+    if (threshold) {
+        uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
+                        threshold % TOKENS_PER_K == 0 ? TOKENS_PER_K : 1;
+        const char *suffix = unit == TOKENS_PER_M ? "M" : unit == TOKENS_PER_K ? "K" : "";
+        snprintf(agent_editor.compact_threshold, sizeof agent_editor.compact_threshold,
+                 "%" PRIu32 "%s", threshold / unit, suffix);
+        agent_editor.threshold_edit.caret = agent_editor.threshold_edit.anchor = strlen(agent_editor.compact_threshold);
+    }
     agent_editor.thinking = thinking_index(agent_editor.harness, AGENT_THINKING_MEDIUM);
     if (agent) {
         size_t h = harness_index(agent->provider);
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
-        uint32_t threshold = agent->compact_threshold;
-        if (threshold) {
-            uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
-                            threshold % TOKENS_PER_K == 0 ? TOKENS_PER_K : 1;
-            const char *suffix = unit == TOKENS_PER_M ? "M" : unit == TOKENS_PER_K ? "K" : "";
-            snprintf(agent_editor.compact_threshold, sizeof agent_editor.compact_threshold,
-                     "%" PRIu32 "%s", threshold / unit, suffix);
-            agent_editor.threshold_edit.caret = agent_editor.threshold_edit.anchor = strlen(agent_editor.compact_threshold);
-        }
         if (h < COUNT_OF(harnesses)) {
             size_t i = 0;
             while (i < harnesses[h].model_count && strcmp(agent->model, harnesses[h].models[i].id)) ++i;

@@ -172,6 +172,8 @@ def test_workspace(work, display, state_home):
     # An existing workspace can contain tool rows saved as Input/Output text.
     legacy_state = json.loads(saved)
     legacy_agent = legacy_state["agents"][0]
+    assert legacy_state["agents"][2]["compactThreshold"] == 0  # Explicit Off survives restart.
+    legacy_state["agents"][1].pop("compactThreshold")  # Old state without a threshold gets the default.
     legacy_agent["toolSerial"] += 1
     legacy_agent["transcript"] += (
         f'\x1eTool: {legacy_agent["toolSerial"]} edit [Done]\nnotes.txt\nInput:\n{{"path":"notes.txt"}}\nOutput:\n'
@@ -200,7 +202,7 @@ def test_workspace(work, display, state_home):
             view = request(build, GET, id)
             agent = view.agent(id)
             assert agent.running and not agent.busy and not view.live_size
-            assert agent.compact_threshold == (250_000 if provider == "pi" else 0)
+            assert agent.compact_threshold == (0 if provider == "agy" else 250_000)
             assert agent.name == provider.upper().encode()
             assert all(getattr(agent, key) == value for key, value in CONFIGS[provider].items())
             assert view.transcript.startswith(old_history[id])
