@@ -19,8 +19,9 @@ MARKDOWN_CFLAGS = $(shell pkg-config --cflags md4c)
 MARKDOWN_LIBS = $(shell pkg-config --libs md4c)
 FILE_CFLAGS = $(shell pkg-config --cflags stb libwebp gio-2.0)
 FILE_LIBS = $(shell pkg-config --libs libwebp gio-2.0)
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h
+AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/platform.h
 PI_EXTENSION = modules/agent/agent-mcp.ts
 LOADER_HDR = src/module.h src/command.h src/ui.h
 

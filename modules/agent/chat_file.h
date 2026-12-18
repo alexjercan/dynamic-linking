@@ -5,7 +5,7 @@
 #include <limits.h>
 #include <raylib.h>
 #include <stdint.h>
-#include <sys/stat.h>
+#include "platform.h"
 
 #define CHAT_FILE_CACHE_LIMIT 16
 #define CHAT_FILE_TEXT_LIMIT (64u * 1024u)
@@ -17,14 +17,14 @@ typedef enum { FILE_OTHER, FILE_IMAGE, FILE_SOURCE, FILE_TEXT, FILE_MARKDOWN } C
 typedef struct {
     char path[PATH_MAX];
     const char *status;
-    int64_t size;
+    uint64_t size;
     int width, height;
     bool truncated, available;
     Chat_File_Type type;
     char *text;
     Texture2D texture;
     uint64_t used;
-    struct stat identity;
+    Platform_File_Info identity;
     double checked;
     Aids_Array glyphs;
     int columns, text_rows;

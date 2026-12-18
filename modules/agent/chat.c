@@ -172,7 +172,7 @@ static const char text_memory_notice[] = "Could not allocate text field memory."
 static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
-static Voice_Capture voice = {.capture = -1};
+static Voice_Capture voice;
 static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
@@ -1463,7 +1463,7 @@ static const char *file_reference(struct json_object *paths, size_t i) {
     if (!json_object_is_type(entry, json_type_string)) return NULL;
     const char *path = json_object_get_string(entry);
     size_t len = (size_t)json_object_get_string_len(entry);
-    return path[0] == '/' && len < PATH_MAX && strlen(path) == len ? path : NULL;
+    return platform_path_is_absolute(path) && len < PATH_MAX && strlen(path) == len ? path : NULL;
 }
 
 static bool file_hover(Rectangle r, int top, int bottom, bool enabled) {
@@ -1718,8 +1718,8 @@ static int layout_file_preview(const char *path, int x, int y, int width, int ma
         copy_transcript_text(aids_string_slice_from_cstr(path))) notice = "File path copied.";
     if (file && file->available) {
         char meta[96];
-        if (file->width) snprintf(meta, sizeof meta, "%d x %d | %" PRId64 " B", file->width, file->height, file->size);
-        else snprintf(meta, sizeof meta, "%" PRId64 " B%s", file->size, file->truncated ? " | Truncated" : "");
+        if (file->width) snprintf(meta, sizeof meta, "%d x %d | %" PRIu64 " B", file->width, file->height, file->size);
+        else snprintf(meta, sizeof meta, "%" PRIu64 " B%s", file->size, file->truncated ? " | Truncated" : "");
         int mw = text_width(meta, SMALL_TEXT_SIZE);
         if (right - left > mw + ui(112)) {
             right -= mw + pad;

@@ -2,6 +2,7 @@
 
 #include "agent_protocol.h"
 #include "agent_mcp.h"
+#include "platform.h"
 
 #include <json-c/json.h>
 #include <inttypes.h>
@@ -9,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
@@ -434,12 +434,15 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                  CLAUDE_ARG_STRICT_MCP_CONFIG, CLAUDE_ARG_MCP_CONFIG, launch->config_or_extension);
         return true;
     case PI: {
-        if (!resources || resources[0] != '/') break;
+        if (!resources || !platform_path_is_absolute(resources)) break;
         char *separator = strchr(m, AGENT_PI_MODEL_SEPARATOR);
         launch->pi_provider = strndup(m, (size_t)(separator - m));
         launch->config_or_extension = join_strings(resources, PI_MCP_EXTENSION_PATH);
-        if (!launch->pi_provider || !launch->config_or_extension ||
-            access(launch->config_or_extension, R_OK) != 0 || !pi_mcp_env(launch, mcp, envp)) break;
+        if (!launch->pi_provider || !launch->config_or_extension) break;
+        Platform_File *extension = platform_file_open(launch->config_or_extension, NULL);
+        if (!extension) break;
+        platform_file_close(extension);
+        if (!pi_mcp_env(launch, mcp, envp)) break;
         SET_ARGV(launch->argv, PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
                  resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,
                  PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,

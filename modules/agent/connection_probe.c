@@ -1,26 +1,20 @@
 #define _GNU_SOURCE
 
 #include "connections.h"
+#include "platform.h"
 #include "../../vendor/aids.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <json-c/json.h>
 #include <math.h>
-#include <pthread.h>
-#include <signal.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
 
 #define CONNECTION_CODEX "codex"
 #define CONNECTION_CLAUDE "claude"
 #define CONNECTION_AGY "agy"
-#define CONNECTION_DEV_NULL "/dev/null"
 #define CODEX_APP_SERVER "app-server"
 #define CODEX_LISTEN "--listen"
 #define CODEX_STDIO "stdio://"
@@ -103,8 +97,8 @@ enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_INPUT_CAP = 1024, PROBE_READ_CAP = 16
 typedef enum { CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE, STOPPED } ProbePhase;
 
 struct ConnectionProbe {
-    pid_t pid; // Also owns this process group until waitpid reaps its leader.
-    int input, output;
+    Platform_Process *process;
+    bool output_open;
     int64_t deadline_ms;
     ProbePhase phase;
     size_t sent, queued, head, end;
@@ -113,75 +107,14 @@ struct ConnectionProbe {
 
 typedef struct ConnectionProbe Probe;
 
-static int64_t probe_now_ms(void)
-{
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
-static void probe_close(int *fd)
-{
-    if (*fd >= 0) close(*fd);
-    *fd = -1;
-}
-
-static bool probe_pipe(int fds[2], unsigned int parent_end)
-{
-    if (pipe2(fds, O_CLOEXEC) < 0) return false;
-    // File actions must also work if the host started with stdio closed.
-    for (unsigned int i = 0; i < 2; i++) {
-        if (fds[i] > STDERR_FILENO) continue;
-        int fd = fcntl(fds[i], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
-        if (fd < 0) goto fail;
-        close(fds[i]);
-        fds[i] = fd;
-    }
-    if (fcntl(fds[parent_end], F_SETFL, O_NONBLOCK) == 0) return true;
-fail:
-    probe_close(&fds[0]);
-    probe_close(&fds[1]);
-    return false;
-}
-
 static bool probe_spawn(Probe *probe, char *const argv[], bool wants_input)
 {
-    int input[2] = {-1, -1}, output[2];
-    if (!probe_pipe(output, 0)) return false;
-    int result = 0;
-    if (wants_input && !probe_pipe(input, 1)) result = -1;
-    posix_spawn_file_actions_t actions;
-    pid_t child;
-    if (result == 0) result = posix_spawn_file_actions_init(&actions);
-    if (result == 0) {
-        if (wants_input) result = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
-        else result = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, CONNECTION_DEV_NULL, O_RDONLY, 0);
-        if (result == 0) result = posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
-        if (result == 0 && probe->phase == AGY_USAGE_PROBE)
-            result = posix_spawn_file_actions_adddup2(&actions, output[1], STDERR_FILENO);
-        else if (result == 0) result = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO,
-                                                                       CONNECTION_DEV_NULL, O_WRONLY, 0);
-        posix_spawnattr_t attrs;
-        if (result == 0) result = posix_spawnattr_init(&attrs);
-        if (result == 0) {
-            result = posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP);
-            if (result == 0) result = posix_spawnattr_setpgroup(&attrs, 0);
-            if (result == 0) result = posix_spawnp(&child, argv[0], &actions, &attrs, argv, environ);
-            posix_spawnattr_destroy(&attrs);
-        }
-        posix_spawn_file_actions_destroy(&actions);
-    }
-    probe_close(&input[0]);
-    probe_close(&output[1]);
-    if (result != 0) {
-        probe_close(&input[1]);
-        probe_close(&output[0]);
-        return false;
-    }
-    probe->pid = child;
-    probe->input = input[1];
-    probe->output = output[0];
-    return true;
+    probe->process = platform_process_start((Platform_Launch){
+        .argv = argv, .input = wants_input ? PLATFORM_STDIN_PIPE : PLATFORM_STDIN_NULL,
+        .error = probe->phase == AGY_USAGE_PROBE ? PLATFORM_STDERR_MERGE : PLATFORM_STDERR_NULL,
+    });
+    probe->output_open = probe->process != NULL;
+    return probe->output_open;
 }
 
 static bool would_retry(void)
@@ -191,7 +124,7 @@ static bool would_retry(void)
 
 static bool probe_read(Probe *probe)
 {
-    if (probe->output < 0) return true;
+    if (!probe->output_open) return true;
     if (probe->head > 0) {
         probe->end -= probe->head;
         memmove(probe->data, probe->data + probe->head, probe->end);
@@ -199,35 +132,14 @@ static bool probe_read(Probe *probe)
     }
     size_t room = sizeof(probe->data) - probe->end;
     if (!room) return true; // Consume buffered lines before reading more.
-    ssize_t n = read(probe->output, probe->data + probe->end, room < PROBE_READ_CAP ? room : PROBE_READ_CAP);
+    ptrdiff_t n = platform_process_read(probe->process, probe->data + probe->end,
+                                         room < PROBE_READ_CAP ? room : PROBE_READ_CAP);
     if (n > 0) probe->end += (size_t)n;
-    if (n == 0) probe_close(&probe->output);
-    return n >= 0 || would_retry();
-}
-
-// A child can close its input at any time. Do not change the host's SIGPIPE policy.
-static ssize_t probe_write(int fd, const void *bytes, size_t count)
-{
-    sigset_t pipe_signal, previous, pending;
-    sigemptyset(&pipe_signal);
-    sigaddset(&pipe_signal, SIGPIPE);
-    int error = pthread_sigmask(SIG_BLOCK, &pipe_signal, &previous);
-    if (error != 0) {
-        errno = error;
-        return -1;
+    if (n == 0) {
+        probe->output_open = false;
+        platform_process_close_output(probe->process);
     }
-    ssize_t n = -1;
-    if (sigpending(&pending) == 0) {
-        n = write(fd, bytes, count);
-        error = errno;
-        if (n < 0 && error == EPIPE && !sigismember(&pending, SIGPIPE)) {
-            struct timespec no_wait = {0};
-            while (sigtimedwait(&pipe_signal, NULL, &no_wait) < 0 && errno == EINTR) {}
-        }
-    } else error = errno;
-    pthread_sigmask(SIG_SETMASK, &previous, NULL);
-    errno = error;
-    return n;
+    return n >= 0 || would_retry();
 }
 
 static json_object *probe_json(Aids_String_Slice text)
@@ -448,18 +360,9 @@ static bool claude_auth_start(Probe *probe)
 
 static void probe_kill(Probe *probe)
 {
-    if (probe->pid > 0) kill(-probe->pid, SIGKILL);
-    probe_close(&probe->input);
-    probe_close(&probe->output);
-}
-
-static bool probe_reap(Probe *probe, int flags)
-{
-    if (probe->pid <= 0) return true;
-    pid_t finished = waitpid(probe->pid, NULL, flags);
-    if (finished <= 0 && !(finished < 0 && errno == ECHILD)) return false;
-    probe->pid = 0;
-    return true;
+    platform_process_stop(probe->process, true);
+    if (probe->process) platform_process_close_streams(probe->process);
+    probe->output_open = false;
 }
 
 static void agy_window(ConnectionAccount *account, json_object *groups, const char *id, int64_t period)
@@ -512,29 +415,30 @@ static void agy_usage_document(ConnectionAccount *account, Aids_String_Slice tex
 static bool probe_document(Probe *probe, ConnectionAccount *account)
 {
     if (probe->end == sizeof(probe->data)) return false;
-    if (probe->output >= 0) return true;
-    // One-shot commands write a whole document. Require EOF and inspect the exit code.
-    // Inspect the exit without reaping so the group ID stays ours until we kill it.
-    siginfo_t info = {0};
-    if (waitid(P_PID, (id_t)probe->pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
-        if (errno == ECHILD) probe->pid = 0;
-        return errno == EINTR;
+    if (probe->output_open) return true;
+    // Require EOF and inspect the exit before stopping any remaining descendants.
+    int code;
+    int exited = platform_process_exit(probe->process, &code);
+    if (exited < 0) {
+        int error = errno;
+        if (error == ECHILD) platform_process_reap(&probe->process, false);
+        return error == EINTR;
     }
-    if (info.si_pid == 0) return true;
+    if (!exited) return true;
     probe_kill(probe);
-    if (!probe_reap(probe, WNOHANG)) return true;
-    if (info.si_code != CLD_EXITED) return false;
+    if (!platform_process_reap(&probe->process, false)) return true;
+    if (code < 0) return false;
     Aids_String_Slice text = aids_string_slice_from_parts((const unsigned char *)probe->data, probe->end);
     if (probe->phase == AGY_USAGE_PROBE) {
-        agy_usage_document(account, text, info.si_status);
+        agy_usage_document(account, text, code);
         return false;
     }
     json_object *result = probe_json(text);
     json_object *logged_in = probe_field(result, CLAUDE_LOGGED_IN, json_type_boolean);
     if (logged_in) {
         bool connected = json_object_get_boolean(logged_in);
-        if (connected && info.si_status == 0) account->status = CONNECTION_CONNECTED;
-        if (!connected && info.si_status == CLAUDE_SIGNED_OUT_EXIT) account->status = CONNECTION_SIGNED_OUT;
+        if (connected && code == 0) account->status = CONNECTION_CONNECTED;
+        if (!connected && code == CLAUDE_SIGNED_OUT_EXIT) account->status = CONNECTION_SIGNED_OUT;
     }
     json_object_put(result);
     return account->status == CONNECTION_CONNECTED && claude_usage_start(probe);
@@ -544,18 +448,18 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
 {
     if (now < 0 || now >= probe->deadline_ms) return false;
     if (probe->queued > 0) {
-        ssize_t n = probe_write(probe->input, probe->pending + probe->sent, probe->queued - probe->sent);
+        ptrdiff_t n = platform_process_write(probe->process, probe->pending + probe->sent, probe->queued - probe->sent);
         if (n < 0 && !would_retry()) return false;
         if (n > 0) probe->sent += (size_t)n;
         if (probe->sent == probe->queued) probe->sent = probe->queued = 0;
     }
     if (!probe_read(probe)) return false;
     if (probe->phase == CLAUDE_AUTH_PROBE || probe->phase == AGY_USAGE_PROBE) return probe_document(probe, account);
-    if (probe->queued > 0) return probe->output >= 0;
+    if (probe->queued > 0) return probe->output_open;
     for (unsigned int i = 0; i < PROBE_LINES_PER_FRAME; i++) {
         Aids_String_Slice line;
         if (!probe_line(probe, &line)) {
-            return probe->output >= 0 && probe->end - probe->head < sizeof(probe->data);
+            return probe->output_open && probe->end - probe->head < sizeof(probe->data);
         }
         json_object *message = probe_json(line);
         bool keep = probe->phase == CLAUDE_USAGE_PROBE ? claude_usage_message(account, message) :
@@ -574,7 +478,6 @@ static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase pha
     if (now < 0) return;
     Probe *probe = calloc(1, sizeof(*probe));
     if (!probe) return;
-    probe->input = probe->output = -1;
     probe->deadline_ms = now + CONNECTION_TIMEOUT_MS;
     probe->phase = phase;
     if (!(phase == CODEX_INIT ? codex_start(probe) : phase == AGY_USAGE_PROBE ? agy_start(probe) : claude_auth_start(probe))) {
@@ -594,7 +497,7 @@ static void probe_pump(Probe **slot, ConnectionAccount *account, int64_t now)
         probe->phase = STOPPED;
         if (account->status == CONNECTION_CHECKING) account->status = CONNECTION_UNAVAILABLE;
     }
-    if (probe->phase == STOPPED && probe_reap(probe, WNOHANG)) {
+    if (probe->phase == STOPPED && platform_process_reap(&probe->process, false)) {
         free(probe);
         *slot = NULL;
     }
@@ -602,7 +505,7 @@ static void probe_pump(Probe **slot, ConnectionAccount *account, int64_t now)
 
 void connections_start(Connections *state)
 {
-    int64_t now = probe_now_ms();
+    int64_t now = platform_monotonic_ms();
     probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now);
     probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now);
     probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now);
@@ -611,7 +514,7 @@ void connections_start(Connections *state)
 void connections_pump(Connections *state)
 {
     if (!state->codex_probe && !state->claude_probe && !state->agy_probe) return;
-    int64_t now = probe_now_ms();
+    int64_t now = platform_monotonic_ms();
     probe_pump(&state->codex_probe, &state->codex, now);
     probe_pump(&state->claude_probe, &state->claude, now);
     probe_pump(&state->agy_probe, &state->agy, now);
@@ -631,7 +534,7 @@ void connections_destroy(Connections *state)
     // The groups have been killed. This waits only for reaping at unload.
     for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
         if (!probes[i]) continue;
-        while (!probe_reap(probes[i], 0) && errno == EINTR) {}
+        platform_process_reap(&probes[i]->process, true);
         free(probes[i]);
     }
     *state = (Connections){0};

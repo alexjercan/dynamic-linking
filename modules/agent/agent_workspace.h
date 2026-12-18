@@ -3,12 +3,11 @@
 
 #include <stdbool.h>
 #include <json-c/json.h>
-#include <sys/stat.h>
+#include "platform.h"
 
-/* The directory descriptor owns the state path; the separate lock survives
- * atomic replacement of the state file. Keep both open across module reloads. */
+/* Keep the directory and its exclusive lock across module reloads. */
 typedef struct {
-    int directory, lock;
+    Platform_State *state;
     bool catalog;
 } Agent_Workspace;
 
@@ -19,7 +18,5 @@ bool agent_namespace_catalog_open(Agent_Workspace *workspace);
 bool agent_workspace_read(Agent_Workspace workspace, struct json_object **state);
 bool agent_workspace_write(Agent_Workspace workspace, struct json_object *state);
 void agent_workspace_close(Agent_Workspace workspace);
-/* Open a readable regular file without activating special files. Caller closes it. */
-int agent_open_regular_file(const char *path, struct stat *info);
 
 #endif

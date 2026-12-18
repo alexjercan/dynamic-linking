@@ -1,19 +1,18 @@
 #define _GNU_SOURCE
 #include "agent_mcp_http.h"
 #include "agent_mcp.h"
+#include "platform.h"
 
 #include <errno.h>
 #include <json-c/json.h>
 #include <llhttp.h>
-#include <netinet/in.h>
+#include <openssl/crypto.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
-#define LOOPBACK_HOST "127.0.0.1"
+#define LOOPBACK_HOST PLATFORM_LOOPBACK_HOST
 #define MCP_PATH "/mcp"
 #define JSON_TYPE "application/json"
 #define UTF8_PARAMETER "charset=utf-8"
@@ -43,7 +42,7 @@ enum {
 };
 
 typedef struct {
-    int fd;
+    Platform_Socket *socket;
     int64_t started_ms;
     size_t used, header_len, body_len, auth_offset;
     size_t response_len, sent;
@@ -56,7 +55,7 @@ _Static_assert(HEADER_LIMIT + BODY_LIMIT + IO_LIMIT <= RESPONSE_LIMIT + RESPONSE
                "request must fit in the client buffer");
 
 struct Agent_Mcp_Http {
-    int listener;
+    Platform_Socket *listener;
     char host[sizeof(LOOPBACK_HOST ":65535")];
     char url[sizeof("http://" LOOPBACK_HOST ":65535" MCP_PATH)];
     Client clients[CLIENT_LIMIT];
@@ -66,22 +65,10 @@ Agent_Mcp_Http *agent_mcp_http_open(void)
 {
     Agent_Mcp_Http *http = calloc(1, sizeof(*http));
     if (!http) return NULL;
-    for (size_t i = 0; i < CLIENT_LIMIT; ++i) http->clients[i].fd = -1;
-
-    http->listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    struct sockaddr_in address = {.sin_family = AF_INET,
-                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t address_len = sizeof(address);
-    if (http->listener < 0 ||
-        bind(http->listener, (struct sockaddr *)&address, sizeof(address)) < 0 ||
-        listen(http->listener, CLIENT_LIMIT) < 0 ||
-        getsockname(http->listener, (struct sockaddr *)&address, &address_len) < 0) {
-        int error = errno;
-        agent_mcp_http_close(http);
-        errno = error;
-        return NULL;
-    }
-    snprintf(http->host, sizeof(http->host), HOST_FORMAT, (unsigned)ntohs(address.sin_port));
+    unsigned port;
+    http->listener = platform_listen_loopback(CLIENT_LIMIT, &port);
+    if (!http->listener) { free(http); return NULL; }
+    snprintf(http->host, sizeof(http->host), HOST_FORMAT, port);
     snprintf(http->url, sizeof(http->url), URL_FORMAT, http->host);
     return http;
 }
@@ -96,24 +83,24 @@ static void wipe_request_headers(Client *client)
     // Before parsing succeeds, reads are capped at HEADER_LIMIT. Wipe even
     // partial or rejected headers, where no reliable auth offset may exist.
     size_t length = client->header_len ? client->header_len : client->used;
-    if (length) explicit_bzero(client->buffer, length);
+    if (length) OPENSSL_cleanse(client->buffer, length);
     client->header_len = client->used = client->auth_offset = 0;
 }
 
 static void drop_client(Client *client)
 {
     wipe_request_headers(client);
-    close(client->fd);
-    client->fd = -1;
+    platform_socket_close(client->socket);
+    client->socket = NULL;
 }
 
 void agent_mcp_http_close(Agent_Mcp_Http *http)
 {
     if (!http) return;
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
-        if (http->clients[i].fd >= 0) drop_client(&http->clients[i]);
+        if (http->clients[i].socket) drop_client(&http->clients[i]);
     }
-    if (http->listener >= 0) close(http->listener);
+    platform_socket_close(http->listener);
     free(http);
 }
 
@@ -330,7 +317,7 @@ static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
                          Agent_Mcp_Dispatch dispatch, void *context)
 {
     size_t budget = client->header_len ? IO_LIMIT : HEADER_LIMIT - client->used;
-    ssize_t n = recv(client->fd, client->buffer + client->used, budget, 0);
+    ptrdiff_t n = platform_socket_receive(client->socket, client->buffer + client->used, budget, false);
     if (n <= 0) {
         if (!n || (!would_block() && errno != EINTR)) drop_client(client);
         return;
@@ -349,7 +336,7 @@ static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
     // Also check queued bytes if the last read ended exactly at the boundary.
     // Future bytes cannot be ruled out; this connection will never dispatch again.
     char extra;
-    n = recv(client->fd, &extra, 1, MSG_PEEK);
+    n = platform_socket_receive(client->socket, &extra, 1, true);
     if (client->used > end || n > 0) {
         queue_response(client, now_ms, 400, NULL);
         return;
@@ -373,7 +360,7 @@ static void poll_response(Client *client)
 {
     size_t left = client->response_len - client->sent;
     size_t budget = left < IO_LIMIT ? left : IO_LIMIT;
-    ssize_t n = send(client->fd, client->buffer + client->sent, budget, MSG_NOSIGNAL);
+    ptrdiff_t n = platform_socket_send(client->socket, client->buffer + client->sent, budget);
     if (n > 0) {
         client->sent += (size_t)n;
         if (client->sent == client->response_len) drop_client(client);
@@ -388,7 +375,7 @@ void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms,
     if (!http) return;
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
         Client *client = &http->clients[i];
-        if (client->fd < 0) continue;
+        if (!client->socket) continue;
         unsigned budget = client->response_len ? RESPONSE_MS : REQUEST_MS;
         if (now_ms < client->started_ms ||
             (uint64_t)now_ms - (uint64_t)client->started_ms >= budget) {
@@ -401,11 +388,11 @@ void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms,
     }
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
         Client *client = &http->clients[i];
-        if (client->fd >= 0) continue;
-        int fd = accept4(http->listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        if (fd < 0) break;
+        if (client->socket) continue;
+        Platform_Socket *socket = platform_socket_accept(http->listener);
+        if (!socket) break;
         memset(client, 0, offsetof(Client, buffer));
-        client->fd = fd;
+        client->socket = socket;
         client->started_ms = now_ms;
     }
 }

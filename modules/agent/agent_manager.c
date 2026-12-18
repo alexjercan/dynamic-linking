@@ -8,22 +8,16 @@
 #include "agent_mcp_http.h"
 #include "agent_workspace.h"
 #include "chat_tool.h"
+#include "platform.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <pthread.h>
-#include <signal.h>
-#include <spawn.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
 #define IO_CHUNK 8192
 #define LINE_LIMIT (8u * 1024u * 1024u)
@@ -51,8 +45,6 @@
 #define AGENT_LIMIT_REACHED "Agent limit reached"
 #define AGENT_ALLOCATION_FAILED "Could not allocate agent"
 #define UNKNOWN_AGENT "Unknown agent"
-
-extern char **environ;
 
 typedef struct json_object Json;
 static int64_t now_ms(void);
@@ -91,7 +83,7 @@ typedef struct {
 
 typedef struct Child {
     struct Child *next;
-    pid_t pid;
+    Platform_Process *process;
     int64_t kill_at;
 } Child;
 
@@ -149,7 +141,6 @@ typedef struct {
     Agent_Manager *manager;
     Agent_Protocol protocol;
     Child *child;
-    int input, output;
     bool failed;
     bool starting;
     bool resume, resuming;
@@ -609,9 +600,7 @@ static void finish_turn(Agent *a) {
 }
 
 static int64_t now_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    return platform_monotonic_ms();
 }
 
 static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer, History_Kind origin, History_Row *peer) {
@@ -737,12 +726,11 @@ static void stop_agent(Agent *a) {
         answer(a, TRANSCRIPT_INTERRUPTED, true);
         finish_turn(a);
     }
-    explicit_bzero(a->authorization, sizeof a->authorization);
+    OPENSSL_cleanse(a->authorization, sizeof a->authorization);
     if (a->child) {
-        close(a->input);
-        close(a->output);
         Child *child = a->child;
-        kill(-child->pid, SIGTERM);
+        platform_process_close_streams(child->process);
+        platform_process_stop(child->process, false);
         child->kill_at = now_ms() + SHUTDOWN_GRACE_MS;
         child->next = a->manager->retired;
         a->manager->retired = child;
@@ -776,57 +764,10 @@ static void free_agent(Agent *a) {
     free(a);
 }
 
-static int spawn_backend(Agent *a, const Agent_Launch *launch, pid_t *pid) {
-    int input[2], output[2];
-    if (pipe2(input, O_CLOEXEC) != 0) return errno;
-    if (pipe2(output, O_CLOEXEC) != 0) {
-        int err = errno;
-        close(input[0]);
-        close(input[1]);
-        return err;
-    }
-    posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attrs;
-    int err = 0;
-    if (fcntl(input[1], F_SETFL, O_NONBLOCK) < 0 || fcntl(output[0], F_SETFL, O_NONBLOCK) < 0) {
-        err = errno;
-    } else {
-        err = posix_spawn_file_actions_init(&actions);
-    }
-    if (err == 0) {
-        err = posix_spawnattr_init(&attrs);
-        if (err == 0) {
-            sigset_t defaults;
-            sigemptyset(&defaults);
-            sigaddset(&defaults, SIGPIPE);
-            sigaddset(&defaults, SIGINT);
-            err = posix_spawnattr_setsigdefault(&attrs, &defaults);
-            if (err == 0) err = posix_spawnattr_setpgroup(&attrs, 0);
-            if (err == 0) err = posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-            if (err == 0) err = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
-            if (err == 0) err = posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
-            if (err == 0) err = posix_spawn_file_actions_addchdir_np(&actions, a->manager->cwd);
-            if (err == 0) err = posix_spawnp(pid, launch->argv[0], &actions, &attrs, launch->argv, launch->envp);
-            posix_spawnattr_destroy(&attrs);
-        }
-        posix_spawn_file_actions_destroy(&actions);
-    }
-    close(input[0]);
-    close(output[1]);
-    if (err != 0) {
-        close(input[1]);
-        close(output[0]);
-    } else {
-        a->input = input[1];
-        a->output = output[0];
-    }
-    return err;
-}
-
 static bool issue_credential(Agent *a) {
     static const char hex[] = "0123456789abcdef";
     unsigned char secret[AGENT_MCP_SECRET_BYTES];
-    bool ok = getrandom(secret, sizeof secret, GRND_NONBLOCK) == (ssize_t)sizeof secret;
+    bool ok = RAND_bytes(secret, sizeof secret) == 1;
     if (ok) {
         memcpy(a->authorization, AGENT_MCP_BEARER, sizeof AGENT_MCP_BEARER - 1);
         char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
@@ -836,14 +777,14 @@ static bool issue_credential(Agent *a) {
         }
         token[2 * sizeof secret] = '\0';
     }
-    explicit_bzero(secret, sizeof secret);
+    OPENSSL_cleanse(secret, sizeof secret);
     return ok;
 }
 
 static bool new_session_uuid(char id[AGENT_SESSION_CAP]) {
     static const char hex[] = "0123456789abcdef";
     unsigned char bytes[16];
-    if (getrandom(bytes, sizeof bytes, GRND_NONBLOCK) != (ssize_t)sizeof bytes) return false;
+    if (RAND_bytes(bytes, sizeof bytes) != 1) return false;
     bytes[6] = (bytes[6] & 15) | 0x40; // UUID version 4.
     bytes[8] = (bytes[8] & 63) | 0x80; // RFC variant.
     size_t at = 0;
@@ -873,13 +814,17 @@ static bool start_agent(Agent *a) {
     Agent_Mcp mcp = {agent_mcp_http_url(a->manager->mcp), a->authorization};
     Agent_Launch launch = {0};
     if (!agent_protocol_prepare_launch(&launch, a->info.provider, a->info.model, a->info.thinking,
-                                       a->manager->resources, a->session_id, a->resume, mcp, environ)) {
+                                       a->manager->resources, a->session_id, a->resume, mcp, platform_environment())) {
         status(a, "Could not prepare CLI launch and MCP registration");
         stop_agent(a);
         return false;
     }
     Child *child = calloc(1, sizeof *child);
-    int err = child ? spawn_backend(a, &launch, &child->pid) : ENOMEM;
+    if (child) child->process = platform_process_start((Platform_Launch){
+        .argv = launch.argv, .environment = launch.envp, .directory = a->manager->cwd,
+        .input = PLATFORM_STDIN_PIPE, .error = PLATFORM_STDERR_INHERIT,
+    });
+    int err = !child ? ENOMEM : child->process ? 0 : errno;
     agent_protocol_free_launch(&launch);
     if (err != 0) {
         free(child);
@@ -921,37 +866,8 @@ static void dispatch_line(Agent *a) {
     aids_string_builder_clear(&a->line);
 }
 
-/* A failed write must not raise SIGPIPE in the host or change its signal policy. */
-static ssize_t write_pipe(int fd, const void *bytes, size_t count) {
-    sigset_t pipe_signal, previous, pending;
-    sigemptyset(&pipe_signal);
-    sigaddset(&pipe_signal, SIGPIPE);
-    int error = pthread_sigmask(SIG_BLOCK, &pipe_signal, &previous);
-    if (error != 0) {
-        errno = error;
-        return -1;
-    }
-    if (sigpending(&pending) < 0) {
-        error = errno;
-        pthread_sigmask(SIG_SETMASK, &previous, NULL);
-        errno = error;
-        return -1;
-    }
-    ssize_t n = write(fd, bytes, count);
-    error = errno;
-    if (n < 0 && error == EPIPE && !sigismember(&pending, SIGPIPE)) {
-        struct timespec no_wait = {0};
-        while (sigtimedwait(&pipe_signal, NULL, &no_wait) < 0 && errno == EINTR) {}
-    }
-    pthread_sigmask(SIG_SETMASK, &previous, NULL);
-    errno = error;
-    return n;
-}
-
 static bool child_exited(const Child *child) {
-    // Keep the leader unreaped so stop_agent retains the process group ID.
-    siginfo_t exited = {0};
-    return waitid(P_PID, (id_t)child->pid, &exited, WEXITED | WNOWAIT | WNOHANG) == 0 && exited.si_pid != 0;
+    return platform_process_exit(child->process, NULL) == 1;
 }
 
 static void poll_agent(Agent *a, int64_t now) {
@@ -964,15 +880,15 @@ static void poll_agent(Agent *a, int64_t now) {
     }
     a->protocol.io = protocol_io(a);
     if (!a->failed && a->pending_at < a->pending.items.count) {
-        ssize_t n = write_pipe(a->input, a->pending.items.items + a->pending_at,
-                               a->pending.items.count - a->pending_at);
+        ptrdiff_t n = platform_process_write(a->child->process, a->pending.items.items + a->pending_at,
+                                             a->pending.items.count - a->pending_at);
         if (n > 0) {
             a->pending_at += (size_t)n;
             if (a->pending_at == a->pending.items.count) finish_handoff(a, AGENT_TOOL_COMPLETE);
         } else if (n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, "CLI input closed");
     }
     char bytes[IO_CHUNK];
-    ssize_t n = a->failed ? -1 : read(a->output, bytes, sizeof bytes);
+    ptrdiff_t n = a->failed ? -1 : platform_process_read(a->child->process, bytes, sizeof bytes);
     if (!a->failed && n == 0) protocol_error(a, "CLI exited; check the terminal");
     if (!a->failed && n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, strerror(errno));
     if (n > 0) a->last_output = now;
@@ -1242,19 +1158,18 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
     if (!files) return AGENT_ALLOCATION_FAILED;
     for (size_t i = 0; i < count; ++i) {
         char path[PATH_MAX], resolved[PATH_MAX];
-        int len = paths[i][0] == '/' ? snprintf(path, sizeof path, "%s", paths[i]) :
+        int len = platform_path_is_absolute(paths[i]) ? snprintf(path, sizeof path, "%s", paths[i]) :
                   snprintf(path, sizeof path, "%s/%s", manager->cwd, paths[i]);
-        if (len <= 0 || (size_t)len >= sizeof path || !realpath(path, resolved)) {
+        if (len <= 0 || (size_t)len >= sizeof path || !platform_path_resolve(path, resolved, sizeof resolved)) {
             error = "A file path could not be resolved.";
             break;
         }
-        struct stat info;
-        int fd = agent_open_regular_file(resolved, &info);
-        if (fd < 0) {
+        Platform_File *file = platform_file_open(resolved, NULL);
+        if (!file) {
             error = "A path is not a readable regular file.";
             break;
         }
-        close(fd);
+        platform_file_close(file);
         Json *entry = json_object_new_string(resolved);
         if (!entry || json_object_array_add(files, entry) != 0) {
             json_object_put(entry);
@@ -1774,9 +1689,8 @@ static void agent_manager_tick(Agent_Manager *manager) {
             link = &child->next;
             continue;
         }
-        kill(-child->pid, SIGKILL);
-        pid_t result = waitpid(child->pid, NULL, WNOHANG);
-        if (result > 0 || (result < 0 && errno == ECHILD)) {
+        platform_process_stop(child->process, true);
+        if (platform_process_reap(&child->process, false)) {
             *link = child->next;
             free(child);
         } else {
@@ -1835,18 +1749,17 @@ static void drop_namespace_peer_queues(Agent_Manager *manager) {
 
 static void wait_for_provider_shutdown(void) {
     // Give the provider processes time to flush their sessions in parallel.
-    struct timespec grace = {.tv_nsec = SHUTDOWN_GRACE_MS * 1000000L};
-    while (nanosleep(&grace, &grace) != 0 && errno == EINTR) {}
+    platform_sleep_ms(SHUTDOWN_GRACE_MS);
 }
 
 static void reap_stopped_agents(Agent_Manager *manager) {
     for (Child *child = manager->retired; child; child = child->next) {
-        kill(-child->pid, SIGKILL);
+        platform_process_stop(child->process, true);
     }
     while (manager->retired) {
         Child *child = manager->retired;
         manager->retired = child->next;
-        while (waitpid(child->pid, NULL, 0) < 0 && errno == EINTR) {}
+        platform_process_reap(&child->process, true);
         free(child);
     }
 }
@@ -1898,11 +1811,7 @@ static uint32_t namespace_append(Agent_Namespaces *spaces, const char *path, boo
 }
 
 static bool canonical_folder(const char *path, char canonical[PATH_MAX]) {
-    struct stat info;
-    if (!path || !*path || !realpath(path, canonical) || stat(canonical, &info) != 0) return false;
-    if (S_ISDIR(info.st_mode)) return true;
-    errno = ENOTDIR;
-    return false;
+    return path && *path && platform_path_resolve(path, canonical, PATH_MAX) && platform_path_is_directory(canonical);
 }
 
 static bool catalog_read(Agent_Workspace *store, Json **document, Json **folders) {
@@ -1960,7 +1869,8 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
     Agent_Namespaces *spaces = calloc(1, sizeof *spaces);
     if (!spaces) return NULL;
     char cwd[PATH_MAX];
-    if (!getcwd(cwd, sizeof cwd) || !realpath(resources, spaces->resources)) {
+    if (!platform_current_directory(cwd, sizeof cwd) ||
+        !platform_path_resolve(resources, spaces->resources, sizeof spaces->resources)) {
         free(spaces);
         return NULL;
     }
@@ -1976,7 +1886,7 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         size_t length;
         Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED), *closed = NULL;
         bool has_closed = json_object_object_get_ex(entry, NAMESPACE_CLOSED, &closed);
-        if (!read_string(json_object_object_get(entry, NAMESPACE_PATH), &path, &length) || path[0] != '/' ||
+        if (!read_string(json_object_object_get(entry, NAMESPACE_PATH), &path, &length) || !platform_path_is_absolute(path) ||
             length >= PATH_MAX || namespace_find(spaces, path) || !json_object_is_type(expanded, json_type_boolean) ||
             (has_closed && !json_object_is_type(closed, json_type_boolean))) {
             ok = false;

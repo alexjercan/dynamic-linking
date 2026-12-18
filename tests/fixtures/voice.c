@@ -13,7 +13,7 @@ pid_t test_voice_start(void) {
     view.id = 1;
     view.question = (Agent_Question){0};
     voice_question_id = 0;
-    return voice_start(&voice) == 0 ? voice.recorder : 0;
+    return voice_start(&voice) == 0 ? (int)platform_process_id(voice.recorder) : 0;
 }
 
 pid_t test_voice_question_start(void) {
@@ -29,7 +29,7 @@ pid_t test_voice_question_start(void) {
     shortcut = false;
     // Change pages while recording. The answer must go to the original page.
     focus_question_page(1);
-    return voice.recording ? voice.recorder : 0;
+    return voice.recording ? (int)platform_process_id(voice.recorder) : 0;
 }
 
 void test_voice_question_stop(void) {

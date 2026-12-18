@@ -147,7 +147,7 @@ def build(work):
     flags = ["-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", f"-DCONNECTION_TIMEOUT_MS={TIMEOUT_MS}"]
     harness = work / "test-connections"
     subprocess.run([*cc, *flags, ROOT / "tests/fixtures/connections.c", ROOT / "modules/agent/connection_probe.c",
-                    "-o", harness, "-pthread", *json_flags], check=True)
+                    ROOT / "modules/agent/platform_process_linux.c", "-o", harness, "-pthread", *json_flags], check=True)
     return harness
 
 

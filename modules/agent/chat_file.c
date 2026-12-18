@@ -1,17 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include "chat_file.h"
-#include "agent_workspace.h"
 
 #include <errno.h>
-#include <gio/gio.h>
-#include <pthread.h>
+#include <glib.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
 #include <webp/decode.h>
 
 #define STBI_NO_STDIO
@@ -23,25 +17,22 @@
 
 #define FILE_RECHECK_SECONDS 3.0
 #define FILE_TEXTURE_BUDGET (96u * 1024u * 1024u)
-#define DESKTOP_TMPDIR_ENV "TMPDIR"
-#define DESKTOP_SHORT_TMPDIR "/tmp"
-#define DESKTOP_SOCKET_SUFFIX "/org.chromium.Chromium.XXXXXX/SingletonSocket"
 
 static Chat_File cache[CHAT_FILE_CACHE_LIMIT];
 static uint64_t clock_used;
 static struct {
     Chat_File file;
     unsigned char *pixels;
-    pthread_t thread;
-    bool active, webp, unchanged, had_identity;
-    struct stat identity;
+    GThread *thread;
+    bool webp, unchanged, had_identity;
+    Platform_File_Info identity;
     atomic_bool done;
 } load;
 
-static size_t read_file_bytes(int fd, unsigned char *bytes, size_t limit, bool *ok) {
+static size_t read_file_bytes(Platform_File *file, unsigned char *bytes, size_t limit, bool *ok) {
     size_t read_count = 0;
     while (read_count < limit) {
-        ssize_t got = read(fd, bytes + read_count, limit - read_count);
+        ptrdiff_t got = platform_file_read(file, bytes + read_count, limit - read_count);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0) *ok = false;
         if (got <= 0) break;
@@ -56,8 +47,7 @@ static const char *extension(const char *path) {
 }
 
 const char *chat_file_name(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
+    return platform_path_name(path);
 }
 
 Chat_File_Type chat_file_type(const char *path) {
@@ -71,12 +61,12 @@ Chat_File_Type chat_file_type(const char *path) {
     static const char *const text_names[] = {"README", "LICENSE", "COPYING", "CHANGELOG", "AUTHORS"};
     static const char *const source_names[] = {"Makefile", "Dockerfile", "Containerfile", ".gitignore", ".editorconfig"};
     for (size_t i = 0; i < sizeof text_names / sizeof *text_names; ++i)
-        if (!strcasecmp(name, text_names[i])) return FILE_TEXT;
+        if (!g_ascii_strcasecmp(name, text_names[i])) return FILE_TEXT;
     for (size_t i = 0; i < sizeof source_names / sizeof *source_names; ++i)
-        if (!strcasecmp(name, source_names[i])) return FILE_SOURCE;
+        if (!g_ascii_strcasecmp(name, source_names[i])) return FILE_SOURCE;
     for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i)
         for (size_t j = 0; formats[i].ext[j]; ++j)
-            if (!strcasecmp(ext, formats[i].ext[j])) return formats[i].type;
+            if (!g_ascii_strcasecmp(ext, formats[i].ext[j])) return formats[i].type;
     return FILE_OTHER;
 }
 
@@ -96,40 +86,37 @@ static void decode_image(Chat_File *file, unsigned char *bytes, size_t n) {
 }
 
 static void load_file(Chat_File *file) {
-    struct stat info;
-    int fd = agent_open_regular_file(file->path, &info);
-    if (fd < 0) {
+    Platform_File_Info info;
+    Platform_File *opened = platform_file_open(file->path, &info);
+    if (!opened) {
         file->status = "File missing or inaccessible.";
         return;
     }
-    struct stat *old = &load.identity;
-    if (load.had_identity && old->st_dev == info.st_dev && old->st_ino == info.st_ino && old->st_size == info.st_size &&
-        old->st_mtim.tv_sec == info.st_mtim.tv_sec && old->st_mtim.tv_nsec == info.st_mtim.tv_nsec &&
-        old->st_ctim.tv_sec == info.st_ctim.tv_sec && old->st_ctim.tv_nsec == info.st_ctim.tv_nsec) {
+    if (load.had_identity && platform_file_same(load.identity, info)) {
         load.unchanged = true;
-        close(fd);
+        platform_file_close(opened);
         return;
     }
     file->available = true;
     file->identity = info;
-    file->size = info.st_size;
+    file->size = info.size;
     file->type = chat_file_type(file->path);
     if (file->type == FILE_OTHER) {
-        close(fd);
+        platform_file_close(opened);
         file->status = "No preview available for this file type.";
         return;
     }
     bool image = file->type == FILE_IMAGE;
     size_t limit = image ? CHAT_FILE_IMAGE_LIMIT : CHAT_FILE_TEXT_LIMIT;
-    if (image && (uint64_t)info.st_size > limit) {
-        close(fd);
+    if (image && info.size > limit) {
+        platform_file_close(opened);
         file->status = "Image exceeds the preview size limit.";
         return;
     }
     unsigned char *bytes = malloc(limit + 1);
     bool ok = bytes != NULL;
-    size_t n = ok ? read_file_bytes(fd, bytes, limit + 1, &ok) : 0;
-    close(fd);
+    size_t n = ok ? read_file_bytes(opened, bytes, limit + 1, &ok) : 0;
+    platform_file_close(opened);
     if (!ok) file->status = "Could not read file.";
     else if (image) {
         if (n > limit) file->status = "Image exceeds the preview size limit.";
@@ -187,14 +174,14 @@ void chat_file_request(const char *path) {
         file->used = ++clock_used;
         if (now - file->checked < FILE_RECHECK_SECONDS) return;
     }
-    if (load.active || !path[0] || strlen(path) >= sizeof load.file.path) return;
+    if (load.thread || !path[0] || strlen(path) >= sizeof load.file.path) return;
     load.had_identity = file && file->available && file->size > 0;
     if (load.had_identity) load.identity = file->identity;
     load.unchanged = false;
     strcpy(load.file.path, path);
     atomic_store_explicit(&load.done, false, memory_order_relaxed);
-    load.active = pthread_create(&load.thread, NULL, load_worker, NULL) == 0;
-    if (!load.active) {
+    load.thread = g_thread_try_new(NULL, load_worker, NULL, NULL);
+    if (!load.thread) {
         Chat_File *slot = file ? file : cache_slot();
         if (!file) *slot = load.file;
         slot->status = "Could not start file preview.";
@@ -229,13 +216,13 @@ static void reserve_texture_budget(size_t bytes) {
 }
 
 bool chat_file_poll(void) {
-    if (!load.active || !atomic_load_explicit(&load.done, memory_order_acquire)) return false;
-    pthread_join(load.thread, NULL);
+    if (!load.thread || !atomic_load_explicit(&load.done, memory_order_acquire)) return false;
+    g_thread_join(load.thread);
+    load.thread = NULL;
     Chat_File *slot = chat_file_find(load.file.path);
     if (load.unchanged) {
         if (slot) slot->checked = GetTime();
         load.file = (Chat_File){0};
-        load.active = false;
         return false;
     }
     if (slot) discard(slot);
@@ -252,7 +239,6 @@ bool chat_file_poll(void) {
     slot->checked = GetTime();
     slot->used = ++clock_used;
     load.file = (Chat_File){0};
-    load.active = false;
     return true;
 }
 
@@ -261,38 +247,21 @@ void chat_file_invalidate(void) {
 }
 
 void chat_file_clear(void) {
-    if (load.active) pthread_join(load.thread, NULL);
-    load.active = false;
+    if (load.thread) g_thread_join(load.thread);
+    load.thread = NULL;
     discard(&load.file);
     free_pixels();
     chat_file_invalidate();
 }
 
-static bool open_external_path(const char *path) {
-    GFile *file = g_file_new_for_path(path);
-    char *uri = g_file_get_uri(file);
-    GAppLaunchContext *launch = g_app_launch_context_new();
-    const char *tmp = g_getenv(DESKTOP_TMPDIR_ENV);
-    // Leave room for the default app's Unix socket without changing Clanker's environment.
-    if (tmp && strlen(tmp) > sizeof(((struct sockaddr_un *)0)->sun_path) - sizeof DESKTOP_SOCKET_SUFFIX)
-        g_app_launch_context_setenv(launch, DESKTOP_TMPDIR_ENV, DESKTOP_SHORT_TMPDIR);
-    bool ok = g_app_info_launch_default_for_uri(uri, launch, NULL);
-    g_object_unref(launch);
-    g_free(uri);
-    g_object_unref(file);
-    return ok;
-}
-
 bool chat_file_open_external(const char *path) {
-    if (path[0] != '/') return false;
-    struct stat info;
-    int fd = agent_open_regular_file(path, &info);
-    if (fd < 0) return false;
-    close(fd);
-    return open_external_path(path);
+    if (!platform_path_is_absolute(path)) return false;
+    Platform_File *file = platform_file_open(path, NULL);
+    if (!file) return false;
+    platform_file_close(file);
+    return platform_desktop_open(path);
 }
 
 bool chat_folder_open_external(const char *path) {
-    struct stat info;
-    return path[0] == '/' && stat(path, &info) == 0 && S_ISDIR(info.st_mode) && open_external_path(path);
+    return platform_path_is_absolute(path) && platform_path_is_directory(path) && platform_desktop_open(path);
 }

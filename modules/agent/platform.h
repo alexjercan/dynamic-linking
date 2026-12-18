@@ -1,0 +1,74 @@
+#ifndef CLANKER_PLATFORM_H
+#define CLANKER_PLATFORM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Failed operations set errno. Stream I/O is nonblocking: -1 with EAGAIN
+ * means retry on a later frame; a zero-byte read means end of stream. */
+typedef struct Platform_Process Platform_Process;
+typedef enum { PLATFORM_STDIN_INHERIT, PLATFORM_STDIN_NULL, PLATFORM_STDIN_PIPE } Platform_Stdin;
+typedef enum { PLATFORM_STDERR_INHERIT, PLATFORM_STDERR_NULL, PLATFORM_STDERR_MERGE } Platform_Stderr;
+typedef struct {
+    char *const *argv;
+    char *const *environment; /* NULL inherits the current environment. */
+    const char *directory;   /* NULL keeps the current directory. */
+    Platform_Stdin input;
+    Platform_Stderr error;
+} Platform_Launch;
+
+char **platform_environment(void);
+Platform_Process *platform_process_start(Platform_Launch launch);
+ptrdiff_t platform_process_read(Platform_Process *process, void *bytes, size_t count);
+ptrdiff_t platform_process_write(Platform_Process *process, const void *bytes, size_t count);
+void platform_process_close_output(Platform_Process *process);
+void platform_process_close_streams(Platform_Process *process);
+void platform_process_stop(Platform_Process *process, bool force);
+/* Inspect the leader without releasing the process tree. Returns -1 on error,
+ * 0 while running, or 1 after exit. A signal exit has code -1. */
+int platform_process_exit(Platform_Process *process, int *code);
+/* Free after exit. Wait only when requested. A NULL process is already reaped. */
+bool platform_process_reap(Platform_Process **process, bool wait);
+uint64_t platform_process_id(const Platform_Process *process);
+int64_t platform_monotonic_ms(void);
+void platform_sleep_ms(unsigned milliseconds);
+
+/* Paths at the interface are UTF-8. Platform-specific paths and handles stay here. */
+bool platform_path_is_absolute(const char *path);
+bool platform_path_resolve(const char *path, char *out, size_t capacity);
+bool platform_current_directory(char *out, size_t capacity);
+bool platform_path_is_directory(const char *path);
+const char *platform_path_name(const char *path);
+bool platform_desktop_open(const char *absolute_path);
+
+typedef struct Platform_File Platform_File;
+typedef struct {
+    uint64_t volume, index, size;
+    int64_t modified, changed;
+    uint32_t modified_fraction, changed_fraction;
+} Platform_File_Info;
+/* Reject special files without activating them. */
+Platform_File *platform_file_open(const char *path, Platform_File_Info *info);
+ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size);
+void platform_file_close(Platform_File *file);
+bool platform_file_same(Platform_File_Info a, Platform_File_Info b);
+
+typedef struct Platform_State Platform_State;
+/* Own a private state directory and its exclusive lock. key may be NULL. */
+Platform_State *platform_state_open(const char *app, const char *key, const char *lock);
+/* Missing files return success with NULL data. Otherwise the caller frees data. */
+bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit);
+bool platform_state_replace(Platform_State *state, const char *name, const char *temporary,
+                            const char *data, size_t size);
+void platform_state_close(Platform_State *state);
+
+#define PLATFORM_LOOPBACK_HOST "127.0.0.1"
+typedef struct Platform_Socket Platform_Socket;
+Platform_Socket *platform_listen_loopback(int backlog, unsigned *port);
+Platform_Socket *platform_socket_accept(Platform_Socket *listener);
+ptrdiff_t platform_socket_receive(Platform_Socket *socket, void *data, size_t size, bool peek);
+ptrdiff_t platform_socket_send(Platform_Socket *socket, const void *data, size_t size);
+void platform_socket_close(Platform_Socket *socket);
+
+#endif
