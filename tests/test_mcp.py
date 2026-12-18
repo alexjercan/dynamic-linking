@@ -8,10 +8,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
 from test_chat import (
-    ANSWER, CHAT_FIXTURE, COMPACT, COMPACTION_DONE, COMPACTION_RUNNING, CREATE, DELETE, DISMISS_QUESTION,
+    ANSWER, CANCEL, CHAT_FIXTURE, COMPACT, COMPACTION_DONE, COMPACTION_RUNNING, CREATE, DELETE, DISMISS_QUESTION,
     GET, LIST, PROMPT, STATE_VERSION,
     QuestionAnswer, chat_window,
     completed, launches, publish, register_chat, request, until,
@@ -27,6 +28,10 @@ EDIT_AGENT = "edit_agent"
 ASK_USER = "ask_user"
 ATTACH_FILES = "attach_files"
 PREVIEW_FILE = "preview_file"
+BACKGROUND_START = "background_start"
+BACKGROUND_LIST = "background_list"
+BACKGROUND_OUTPUT = "background_output"
+BACKGROUND_STOP = "background_stop"
 VERSION = "2025-03-26"
 UNSET = object()
 QUEUE_LIMIT = 16
@@ -148,6 +153,10 @@ def check_schema(client, pi_id, target):
         ASK_USER: ({"questions": "array"}, {"questions"}),
         ATTACH_FILES: ({"paths": "array"}, {"paths"}),
         PREVIEW_FILE: ({"path": "string"}, {"path"}),
+        BACKGROUND_START: ({"argv": "array", "timeout_seconds": "integer"}, {"argv"}),
+        BACKGROUND_LIST: ({}, set()),
+        BACKGROUND_OUTPUT: ({"job_id": "integer"}, {"job_id"}),
+        BACKGROUND_STOP: ({"job_id": "integer"}, {"job_id"}),
     }
     fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
@@ -191,6 +200,13 @@ def check_schema(client, pi_id, target):
         (PREVIEW_FILE, {"path": "."}),
         (PREVIEW_FILE, {"path": "does-not-exist.txt"}),
         (PREVIEW_FILE, {"path": "notes.txt", "agent_id": target}),
+        (BACKGROUND_START, {"argv": []}),
+        (BACKGROUND_START, {"argv": [" "]}),
+        (BACKGROUND_START, {"argv": ["tool", "a\0b"]}),
+        (BACKGROUND_START, {"argv": ["tool"], "timeout_seconds": 21601}),
+        (BACKGROUND_START, {"argv": ["tool"], "agent_id": target}),
+        (BACKGROUND_LIST, {"agent_id": target}),
+        (BACKGROUND_OUTPUT, {"job_id": 0}),
         (ASK_USER, {"questions": []}),
         (ASK_USER, {"questions": [{"question": "No input", "allowFreeform": False}]}),
         (ASK_USER, {"questions": [{"question": "Idle agent cannot ask"}]}),
@@ -374,6 +390,80 @@ def check_questions(app, log, path, pi, pi_id, child, child_id):
     until(lambda: completed(path, pi_id, b": " + long_prompt), "long prompt reaches agent")
 
 
+def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
+    def start(program, *args, **options):
+        return pi.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", program, *args], **options})
+
+    def output(job):
+        return pi.tool(BACKGROUND_OUTPUT, {"job_id": job})
+
+    def notice(job, result):
+        return f"Clanker background job #{job} {result}".encode()
+
+    def woke(job, result):
+        message = notice(job, result)
+        title = f"Background job #{job}: ".encode()
+        until(lambda: completed(path, pi_id, title), message)
+        transcript = request(path, GET, pi_id).transcript
+        assert transcript.count(title) == 1
+        assert b"\x1eBackground: " + message not in transcript
+        assert b": " + message in transcript  # The fake harness replied to the follow-up.
+        return transcript
+
+    assert pi.tool(BACKGROUND_LIST, {}) == {"jobs": []}
+    program = ("import os, sys, time; from pathlib import Path\n"
+               "print(os.getcwd(), repr(sys.argv[1:]), flush=True)\n"
+               "while not Path('bg-release').exists(): time.sleep(0.01)\n"
+               "print('private command output', file=sys.stderr); sys.exit(7)")
+    result = start(program, "", "spaces and ; literal", timeout_seconds=30)
+    job = result["job_id"]
+    assert result["state"] == "running"
+    until(lambda: str(work) in output(job)["output"], "working directory and live output")
+    assert "['', 'spaces and ; literal']" in output(job)["output"]
+    assert claude.tool(BACKGROUND_LIST, {}) == {"jobs": []}
+    claude.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
+    claude.tool(BACKGROUND_STOP, {"job_id": job}, error=True)
+    assert request(path, PROMPT, pi_id, prompt=b"Wait for cancellation").ok
+    until(lambda: b"Partial answer" in request(path, GET, pi_id).transcript, "held foreground turn")
+    (work / "bg-release").touch()
+    until(lambda: output(job)["state"] == "exited", "nonzero exit")
+    assert output(job)["exit_code"] == 7 and "private command output" in output(job)["output"]
+    assert notice(job, "exited") not in request(path, GET, pi_id).transcript
+    assert request(path, CANCEL, pi_id).ok
+    transcript = woke(job, "exited (exit code 7)")
+    assert b"Background job [Failed]" in transcript and b'"output":"Exit code 7"' in transcript
+    assert b"private command output" not in transcript
+
+    timeout = start("import time; time.sleep(60)", timeout_seconds=1)["job_id"]
+    woke(timeout, "timed_out")
+    assert output(timeout)["state"] == "timed_out"
+    cancelled = start("import time; time.sleep(60)")["job_id"]
+    assert pi.tool(BACKGROUND_STOP, {"job_id": cancelled})["state"] in ("cancelling", "cancelled")
+    woke(cancelled, "cancelled")
+    assert output(cancelled)["state"] == "cancelled"
+
+    large = start("import sys; sys.stdout.buffer.write(b'x' * 32768 + b'\\xffTail\\n')")["job_id"]
+    woke(large, "exited (exit code 0)")
+    assert output(large)["truncated"] and output(large)["output"].endswith("\ufffdTail\n")
+    failed = pi.tool(BACKGROUND_START, {"argv": [str(work / "not-an-executable")]})
+    assert failed["state"] == "failed" and "Could not start" in output(failed["job_id"])["error"]
+    assert notice(failed["job_id"], "failed") not in request(path, GET, pi_id).transcript
+
+    sleeping = [start("import time; time.sleep(60)")["job_id"] for _ in range(4)]
+    start_args = {"argv": [sys.executable, "-c", "print('other pool')"]}
+    pi.tool(BACKGROUND_START, start_args, error=True)
+    for other, owner in ((claude, claude_id), (agy, agy_id)):
+        result = other.tool(BACKGROUND_START, start_args)
+        assert result["job_id"] == 1
+        until(lambda: completed(path, owner, b"Background job #1: "),
+              f"agent {owner} wakes with its own job ID")
+        assert other.tool(BACKGROUND_OUTPUT, {"job_id": 1})["output"] == "other pool\n"
+    for job in sleeping:
+        pi.tool(BACKGROUND_STOP, {"job_id": job})
+    for job in sleeping:
+        woke(job, "cancelled")
+
+
 def test_mcp(work, display, state_home):
     env = os.environ | {
         "XDG_STATE_HOME": str(state_home),
@@ -442,12 +532,23 @@ def test_mcp(work, display, state_home):
             assert transcript.startswith(before_compact) and b"/compact" not in transcript
             assert transcript.index(COMPACTION_DONE, len(before_compact)) < transcript.index(b"After compaction", len(before_compact))
 
+            check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id)
+
+            job = agy.tool(BACKGROUND_START, {"argv": [sys.executable, "-c",
+                "import os, time; print(os.getpid(), flush=True); time.sleep(60)"]})["job_id"]
+            job_pid = int(until(lambda: agy.tool(BACKGROUND_OUTPUT, {"job_id": job})["output"], "job PID"))
             assert request(path, PROMPT, agy_id, prompt=b"Wait for cancellation").agent(agy_id).busy
             queue(pi, agy_id, "Discard on deletion")
             assert not request(path, DELETE, agy_id).ok
             assert agy.agents(agy_id)[agy_id]["state"] == "active"
             assert pi.tool(DELETE_AGENT, {"agent_id": agy_id}) == {"agent_id": agy_id, "state": "deleted"}
             agy.revoked()
+            try:
+                os.kill(job_pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError("Deleted agent's background process was not reaped")
             assert request(path, PROMPT, pi_id, prompt=PI_EXIT.encode()).ok
             until(lambda: claude.agents(claude_id)[pi_id]["state"] == "stopped", "Pi process exit")
             pi.revoked()
@@ -516,7 +617,7 @@ def test_mcp(work, display, state_home):
 def main():
     with chat_window() as (work, display, state_home):
         test_mcp(work, display, state_home)
-    print("PASS: offline MCP launch, auth, schema, questions, hierarchy, queue, edit, deletion, and reload")
+    print("PASS: offline MCP launch, auth, schema, questions, hierarchy, queue, background jobs, edit, deletion, and reload")
 
 
 if __name__ == "__main__":

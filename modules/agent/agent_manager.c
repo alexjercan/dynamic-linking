@@ -61,7 +61,8 @@ typedef struct {
     bool peer_tool;
 } Tool_Call;
 
-typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN } History_Kind;
+typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
+               ROW_BACKGROUND } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
@@ -127,6 +128,7 @@ typedef struct {
     char *redirect;
     Aids_String_Builder transcript;
     Aids_Array live, steering, tools, messages;
+    Background_Pool background;
     bool turn_has_reply;
     bool auto_compact_attempted;
     char authorization[AGENT_MCP_AUTH_CAP];
@@ -621,8 +623,8 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
         recorded = aids_array_append(&a->steering, peer) == AIDS_OK;
         if (recorded) peer->text = (Aids_String_Builder){0};
     } else if (peer) recorded = append_peer_record(&a->transcript, peer);
-    else recorded = steer ? add_text_row(&a->steering, origin, prompt) :
-                    append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt));
+    else recorded = origin == ROW_BACKGROUND || (steer ? add_text_row(&a->steering, origin, prompt) :
+                    append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt)));
     if (!recorded) {
         history_error(a);
         return HISTORY_ERROR;
@@ -779,6 +781,7 @@ static void stop_agent(Agent *a) {
 }
 
 static void free_agent(Agent *a) {
+    background_free(&a->background);
     free(a->redirect);
     free(a->opening_prompt);
     aids_string_builder_free(&a->line);
@@ -993,6 +996,32 @@ static void deliver_message(Agent *a) {
     if (a->failed) stop_agent(a);
 }
 
+static void deliver_background_notice(Agent *a) {
+    if (!a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
+        a->opening_prompt || a->pending_at != a->pending.items.count) return;
+    Background_Notice notice;
+    if (!background_notice(&a->background, &notice)) return;
+    Tool_Call call = {.serial = ++a->tool_serial, .duration_ms = -1, .elapsed_ms = -1,
+        .state = notice.success ? AGENT_TOOL_COMPLETE : notice.cancelled ? AGENT_TOOL_UNFINISHED : AGENT_TOOL_FAILED};
+    snprintf(call.name, sizeof call.name, "%s", BACKGROUND_TOOL_NAME);
+    copy_preview(call.preview, notice.title);
+    call.output = json_object_new_string(notice.detail);
+    size_t start = a->transcript.items.count;
+    bool recorded = append_tool(&a->transcript, &call, false, a->info.provider);
+    json_object_put(call.output);
+    if (!recorded) {
+        history_error(a);
+        stop_agent(a);
+        return;
+    }
+    redact_history(a, &a->transcript, start);
+    a->protocol.io = protocol_io(a);
+    const char *error = submit_prompt(a, notice.prompt, false, ROW_BACKGROUND);
+    a->protocol.io = (Agent_Protocol_IO){0};
+    if (error && error != a->status) status(a, error);
+    if (a->failed) stop_agent(a);
+}
+
 static bool valid_request(const Agent_Request *r) {
     return memchr(r->provider, 0, sizeof r->provider) && memchr(r->model, 0, sizeof r->model) &&
            memchr(r->thinking, 0, sizeof r->thinking) && memchr(r->name, 0, sizeof r->name);
@@ -1132,6 +1161,12 @@ uint32_t agent_mcp_authenticate(Agent_Manager *manager, const char *authorizatio
         if (!diff) return a->child && !child_exited(a->child) ? a->info.id : 0;
     }
     return 0;
+}
+
+Background_Pool *agent_mcp_background(Agent_Manager *manager, uint32_t caller, const char **cwd) {
+    Agent *a = find_agent(&manager->agents, caller);
+    *cwd = manager->cwd;
+    return a ? &a->background : NULL;
 }
 
 void agent_mcp_list(Agent_Manager *manager, Agent_Reply *reply) {
@@ -1708,8 +1743,11 @@ static void agent_manager_tick(Agent_Manager *manager) {
     agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
     items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
+        background_tick(&items[i]->background, now);
         auto_compact_agent(items[i]);
         deliver_message(items[i]);
+        // Wake only at an idle boundary. Do not interrupt a turn or a user question.
+        deliver_background_notice(items[i]);
     }
     Child **link = &manager->retired;
     while (*link) {

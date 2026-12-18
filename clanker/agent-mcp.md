@@ -17,6 +17,10 @@ registration. The loader does not register Agents or start its listener.
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 | `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
 | `preview_file` | `path`: one file path | `presented`; adds an inline preview to the caller's chat. |
+| `background_start` | `argv`: executable and arguments, optional `timeout_seconds` | A `job_id` and start status. Returns without waiting for the command. |
+| `background_list` | None | Your agent's jobs and their status. |
+| `background_output` | `job_id` | Your job's status and retained combined output, with a truncation flag. |
+| `background_stop` | `job_id` | Requests cancellation of your job and returns its current status. |
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
@@ -43,6 +47,38 @@ settings change, not that the provider is ready.
 
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
+
+## Run a background command
+
+Pi, Claude Code, and AGY can start jobs directly. For example, use
+`background_start` to watch a GitHub Actions run without blocking the turn:
+
+```json
+{"argv":["gh","run","watch","123456","--exit-status"],"timeout_seconds":1800}
+```
+
+Clanker starts the executable in the agent's workspace with no terminal and
+no standard input. It passes the arguments as supplied and does not add a
+shell. For shell syntax, explicitly invoke an installed interpreter with its
+arguments. On Windows, use a native executable, not a `.cmd` shim.
+
+Each agent has its own IDs, up to four running jobs, and a 16-job history.
+Once the history is full, a new job replaces the oldest reported completion.
+The default timeout is one hour. Set `timeout_seconds` from 1 to 21600 seconds.
+`background_output` returns up to the last 16 KiB of combined stdout and
+stderr, even while the job runs. Final status distinguishes normal exit
+(with `exit_code`), process termination, failure, cancellation, and timeout.
+A start failure is reported in the tool result and does not wake the agent.
+
+For a started job, Clanker wakes the owning agent at its next idle turn and
+shows an expandable **Background job** tool row with the command and result.
+It does not show the wake-up prompt in chat, interrupt active turns or
+questions, or put raw command output into the follow-up prompt.
+The job is independent of the harness process. If the harness stops, its
+notices wait until that agent runs again. Jobs and retained output are held
+in memory. Deleting the agent or closing its workspace or Clanker stops
+tracked jobs on normal shutdown. Clanker does not recover jobs or their
+output after an app restart or crash.
 
 ## Present files
 
@@ -147,10 +183,11 @@ Loopback and the credentials separate sessions from unauthenticated callers.
 They do not isolate processes that run as the same OS user. A local process
 with sufficient access to a CLI's arguments, environment, or memory can read
 its credentials. An agent can also relay messages or disclose its own access.
-Never treat this as a sandbox. The existing CLI permissions still apply,
-including Claude Code's `--dangerously-skip-permissions`. The Clanker tools do
-not directly execute arbitrary commands, but they can launch and prompt agents
-that have their own CLI permissions.
+Never treat this as a sandbox. The existing CLI permissions still apply to
+native harness tools, including Claude Code's `--dangerously-skip-permissions`.
+`background_start` runs an executable with Clanker's OS user permissions and
+environment. It does not ask for confirmation or enforce a harness's own tool
+approval settings. Only run agents you trust with that access.
 
 ## Test
 

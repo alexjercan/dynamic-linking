@@ -38,6 +38,11 @@
 #define MCP_ASK AGENT_MCP_ASK_TOOL
 #define MCP_ATTACH AGENT_MCP_ATTACH_TOOL
 #define MCP_PREVIEW AGENT_MCP_PREVIEW_TOOL
+#define MCP_BG_START AGENT_MCP_BACKGROUND_START_TOOL
+#define MCP_BG_LIST AGENT_MCP_BACKGROUND_LIST_TOOL
+#define MCP_BG_STOP AGENT_MCP_BACKGROUND_STOP_TOOL
+#define ARG_ARGV "argv"
+#define ARG_TIMEOUT "timeout_seconds"
 #define ARG_PATHS "paths"
 #define ARG_PATH "path"
 #define OUT_PRESENTED "presented"
@@ -103,6 +108,21 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "\"items\":" SCHEMA_TEXT "}},\"required\":[\"" ARG_PATHS "\"]}},"
     "{\"name\":\"" MCP_PREVIEW "\",\"description\":\"Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.\","
         SCHEMA_START "{\"" ARG_PATH "\":" SCHEMA_TEXT "},\"required\":[\"" ARG_PATH "\"]}},"
+    "{\"name\":\"" MCP_BG_START "\",\"description\":\"Start an executable in your workspace and return a job ID immediately. "
+        "Pass the executable and its arguments as argv. Clanker does not add a shell. The job wakes only your agent after completion. "
+        "The default timeout is one hour.\","
+        SCHEMA_START "{\"" ARG_ARGV "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(BACKGROUND_ARG_LIMIT) ","
+        "\"items\":{\"type\":\"string\",\"maxLength\":" SCHEMA_STR(BACKGROUND_ARG_CAP) "}},"
+        "\"" ARG_TIMEOUT "\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":" SCHEMA_STR(BACKGROUND_MAX_TIMEOUT) "}},"
+        "\"required\":[\"" ARG_ARGV "\"]}},"
+    "{\"name\":\"" MCP_BG_LIST "\",\"description\":\"List only your agent's background jobs and their status.\","
+        SCHEMA_START "{}},\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" BACKGROUND_OUTPUT_TOOL "\",\"description\":\"Read the retained combined output and status of one of your jobs.\","
+        SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
+        "\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" MCP_BG_STOP "\",\"description\":\"Cancel one of your background jobs.\","
+        SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
+        "\"annotations\":{\"destructiveHint\":true}},"
     "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_GUIDANCE "\","
         SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
         "\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
@@ -336,7 +356,8 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     const char *error = NULL;
     Json *data;
     Agent_Summary self;
-    if (strcmp(name, MCP_LIST) && agent_mcp_get(manager, caller, &self) && self.waiting) {
+    bool read_only = !strcmp(name, MCP_LIST) || !strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL);
+    if (!read_only && agent_mcp_get(manager, caller, &self) && self.waiting) {
         return envelope(id, RPC_RESULT, tool_result(NULL, AGENT_STATUS_QUESTION));
     }
     if (strcmp(name, MCP_LIST) == 0) {
@@ -385,6 +406,37 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         error = agent_mcp_present_files(manager, caller, preview, paths, length);
         data = json_object_new_object();
         put_string(data, OUT_STATE, OUT_PRESENTED);
+    } else if (!strcmp(name, MCP_BG_START)) {
+        Json *array = get(args, ARG_ARGV);
+        bool has_timeout = json_object_object_get_ex(args, ARG_TIMEOUT, &value);
+        uint32_t timeout = has_timeout ? arg_id(args, ARG_TIMEOUT) : BACKGROUND_DEFAULT_TIMEOUT;
+        if (count != (size_t)(1 + has_timeout) || !timeout || timeout > BACKGROUND_MAX_TIMEOUT ||
+            !json_object_is_type(array, json_type_array)) goto invalid;
+        size_t length = json_object_array_length(array);
+        if (!length || length > BACKGROUND_ARG_LIMIT) goto invalid;
+        char *argv[BACKGROUND_ARG_LIMIT + 1] = {0};
+        for (size_t i = 0; i < length; ++i) {
+            Json *arg = json_object_array_get_idx(array, i);
+            if (!json_object_is_type(arg, json_type_string)) goto invalid;
+            const char *text = json_object_get_string(arg);
+            size_t bytes = (size_t)json_object_get_string_len(arg);
+            if (bytes > BACKGROUND_ARG_CAP || memchr(text, '\0', bytes) || (!i && !valid_message(text))) goto invalid;
+            argv[i] = (char *)text;
+        }
+        const char *cwd;
+        Background_Pool *pool = agent_mcp_background(manager, caller, &cwd);
+        data = json_object_new_object();
+        error = pool ? background_start(pool, cwd, argv, timeout, data) : "Unknown agent";
+    } else if (!strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL) || !strcmp(name, MCP_BG_STOP)) {
+        bool list = !strcmp(name, MCP_BG_LIST);
+        uint32_t job_id = arg_id(args, BACKGROUND_ID_KEY);
+        if (list ? count != 0 : count != 1 || !job_id) goto invalid;
+        const char *cwd;
+        Background_Pool *pool = agent_mcp_background(manager, caller, &cwd);
+        data = json_object_new_object();
+        if (!pool) error = "Unknown agent";
+        else if (list) background_list(pool, data);
+        else error = background_get(pool, job_id, !strcmp(name, MCP_BG_STOP), data);
     } else if (strcmp(name, MCP_ASK) == 0) {
         Agent_Question question = {0};
         if (!args || !read_questions(args, &question)) goto invalid;

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <json-c/json.h>
 #include "agent_manager.h"
+#include "agent_background.h"
 
 #define AGENT_MCP_NAME "clanker"
 #define AGENT_MCP_LIST_TOOL "list_agents"
@@ -14,6 +15,9 @@
 #define AGENT_MCP_ATTACH_TOOL "attach_files"
 #define AGENT_MCP_PREVIEW_TOOL "preview_file"
 #define AGENT_MCP_DELETE_TOOL "delete_agent"
+#define AGENT_MCP_BACKGROUND_START_TOOL "background_start"
+#define AGENT_MCP_BACKGROUND_LIST_TOOL "background_list"
+#define AGENT_MCP_BACKGROUND_STOP_TOOL "background_stop"
 #define AGENT_MCP_MESSAGE_ARG "message"
 #define AGENT_MCP_TARGET_ARG "agent_id"
 #define AGENT_MCP_REPLY_ARG "reply_to"
@@ -30,6 +34,7 @@ bool agent_mcp_supports_version(const char *text, size_t length);
 int agent_mcp_dispatch(void *manager, const char *authorization, const char *body,
                        size_t length, struct json_object **response);
 uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
+Background_Pool *agent_mcp_background(Agent_Manager *, uint32_t caller, const char **cwd);
 void agent_mcp_list(Agent_Manager *, Agent_Reply *);
 const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id);

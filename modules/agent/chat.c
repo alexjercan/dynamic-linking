@@ -2,6 +2,7 @@
 
 #include "../../src/module.h"
 #include "../../src/ui.h"
+#include "agent_background.h"
 #include "agent_manager.h"
 #include "agent_protocol.h"
 #include "chat.h"
@@ -149,7 +150,7 @@ typedef struct {
 typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
     int y, height, markdown_rows;
-    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_FILES } kind;
+    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES } kind;
     union {
         Tool_Group group;
         struct { size_t header; Tool_Display display; } call;
@@ -1084,7 +1085,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
-    bool user, queued, files, inline_preview, peer, peer_out;
+    bool user, queued, files, inline_preview, peer, peer_out, background;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -1102,7 +1103,9 @@ static Chat_Message next_message(const char **cursor) {
     else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
     else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
-    else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
+    else if (strncmp(start, AGENT_TRANSCRIPT_BACKGROUND, sizeof AGENT_TRANSCRIPT_BACKGROUND - 1) == 0) {
+        start += sizeof AGENT_TRANSCRIPT_BACKGROUND - 1;
+    } else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
         start += sizeof AGENT_TRANSCRIPT_PEER - 1;
     } else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
         start += sizeof AGENT_TRANSCRIPT_ASSISTANT - 1;
@@ -1141,6 +1144,8 @@ static Chat_Message next_message(const char **cursor) {
             result.tool_state = (Agent_Tool_State)i;
             break;
         }
+        result.background = result.tool_name.len == sizeof BACKGROUND_TOOL_NAME - 1 &&
+                            memcmp(result.tool_name.str, BACKGROUND_TOOL_NAME, result.tool_name.len) == 0;
         result.preview = aids_string_slice_from_parts((const unsigned char *)preview, (size_t)(details - preview));
         start = details + 1;
     }
@@ -2274,7 +2279,8 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
         trailing = !**cursor || following.queued;
         byte = (size_t)(*cursor - text);
         bool next_live = view.live_size != 0 && byte >= view.history_end;
-        if (!following.tool_serial || (view.live_size && live != next_live && !message.peer && !following.peer)) break;
+        if (!following.tool_serial || following.background ||
+            (view.live_size && live != next_live && !message.peer && !following.peer)) break;
         live |= next_live;
         message = following;
         *cursor = next;
@@ -2318,6 +2324,19 @@ static bool measure_transcript(const char *text, int top, int bottom) {
                               .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count};
         Chat_Message message = next_message(&p);
         row.end = (size_t)(p - text);
+        if (message.background) {
+            row.kind = TRANSCRIPT_BACKGROUND;
+            Tool_Display *info = &row.call.display;
+            if (!chat_tool_display(message.text, TOOL_MCP, message.tool_state == AGENT_TOOL_FAILED,
+                                   info, &transcript_tool_text)) goto failed;
+            row.tool_len = transcript_tool_text.items.count - row.tool_at;
+            Aids_String_Slice details = row.tool_len ? aids_string_slice_from_parts(
+                transcript_tool_text.items.items + row.tool_at, row.tool_len) : (Aids_String_Slice){0};
+            row.height = layout_tool_row(message, details, info, 0, top, bottom, false, true, true);
+            if (!append_transcript_row(&row)) goto failed;
+            previous_tool = true;
+            continue;
+        }
         if (message.tool_serial) {
             if (!measure_tool_group(text, &p, message, row, top, bottom)) goto failed;
             previous_tool = true;
@@ -2403,9 +2422,9 @@ static void draw_transcript(int top, int bottom) {
         }
         const char *p = text + row->byte;
         Chat_Message message = next_message(&p);
-        if (row->kind == TRANSCRIPT_TOOL) {
-            bool first_tool = i == row->call.header + 1;
-            bool last_tool = i + 1 == transcript_rows.count || rows[i + 1].kind != TRANSCRIPT_TOOL;
+        if (row->kind == TRANSCRIPT_TOOL || row->kind == TRANSCRIPT_BACKGROUND) {
+            bool first_tool = message.background || i == row->call.header + 1;
+            bool last_tool = message.background || i + 1 == transcript_rows.count || rows[i + 1].kind != TRANSCRIPT_TOOL;
             Aids_String_Slice details = row->tool_len ? aids_string_slice_from_parts(
                 transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
             if (message.peer) draw_peer_row(message, row, y, top, bottom, first_tool, last_tool);

@@ -77,6 +77,8 @@ Tool_Icon chat_tool_icon(Aids_String_Slice name) {
     static const char *const clanker_tools[] = {
         AGENT_MCP_LIST_TOOL, AGENT_MCP_SEND_TOOL, AGENT_MCP_CREATE_TOOL, AGENT_MCP_EDIT_TOOL,
         AGENT_MCP_DELETE_TOOL, AGENT_MCP_ASK_TOOL, AGENT_MCP_ATTACH_TOOL, AGENT_MCP_PREVIEW_TOOL,
+        AGENT_MCP_BACKGROUND_START_TOOL, AGENT_MCP_BACKGROUND_LIST_TOOL, BACKGROUND_OUTPUT_TOOL,
+        AGENT_MCP_BACKGROUND_STOP_TOOL, BACKGROUND_TOOL_NAME,
     };
     if (starts(name, "mcp_") || starts(name, "MCP ") || starts(name, AGENT_MCP_NAME "_") ||
         starts(name, AGENT_MCP_NAME ".") || starts(name, AGENT_MCP_NAME "/")) return TOOL_MCP;
