@@ -627,6 +627,14 @@ static void test_file_loading(const char *directory) {
     chat_file_invalidate();
 }
 
+static void test_chat_cell_spacing(void) {
+    GlyphInfo glyph = {.value = 'M', .advanceX = 8};
+    Rectangle rect = {.width = 7, .height = 12};
+    Font font = {.baseSize = CHAT_TEXT_SIZE, .glyphCount = 1, .texture.id = 1, .recs = &rect, .glyphs = &glyph};
+    assert(chat_cell_advance(font) == glyph.advanceX);
+    assert(3 * chat_cell_advance(font) == (int)MeasureTextEx(font, "MMM", CHAT_TEXT_SIZE, 0).x);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 || argv[1][0] != '/' || setenv("XDG_STATE_HOME", argv[1], 1) != 0) {
         fputs("Use make test-chat-editor to run with temporary state.\n", stderr);
@@ -789,6 +797,7 @@ int main(int argc, char **argv) {
     test_namespace_switch();
     test_markdown();
     test_markdown_transcript();
+    test_chat_cell_spacing();
     test_file_transcript();
     test_file_loading(argv[1]);
     test_compact_tool_group();

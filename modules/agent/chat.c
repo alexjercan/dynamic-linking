@@ -331,6 +331,11 @@ static int ui(int pixels) {
     return (int)(pixels * ui_scale + 0.5f);
 }
 
+static int chat_cell_advance(Font font) {
+    // Match DrawTextEx with zero spacing, as used for tool titles.
+    return (int)MeasureTextEx(font, "M", CHAT_TEXT_SIZE, 0).x;
+}
+
 static void layout_chat(void) {
     ui_scale = (float)GetScreenWidth() / BASE_WINDOW_WIDTH;
     if (ui_scale < MIN_UI_SCALE) ui_scale = MIN_UI_SCALE;
@@ -341,7 +346,7 @@ static void layout_chat(void) {
                     width <= COMPACT_WIDTH ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
     chat_width = width - 2 * chat_margin - (sidebar_open ? sidebar_width : 0);
     line_height = BASE_LINE_HEIGHT;
-    cell_width = (int)MeasureTextEx(chat_fonts[CHAT_TEXT_SIZE], "M", CHAT_TEXT_SIZE, 0).x + 1;
+    cell_width = chat_cell_advance(chat_fonts[CHAT_TEXT_SIZE]);
 }
 
 static void draw_text(const char *text, int x, int y, Color color) {
