@@ -21,8 +21,8 @@ def copy_loader(work):
         shutil.copyfile(ROOT / name, target)
 
 
-def wait_for(pid, log, message, start=0):
-    deadline = time.monotonic() + 10
+def wait_for(pid, log, message, start=0, *, timeout=10):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and pid.poll() is None:
         text = log.read_text(errors="replace") if log.exists() else ""
         if message in text[start:]:
