@@ -26,7 +26,7 @@
 /* CLI arguments. */
 #define CLAUDE_ARG_PRINT "--print"
 #define CLAUDE_ARG_VERBOSE "--verbose"
-#define CLAUDE_ARG_SKIP_PERMISSIONS "--dangerously-skip-permissions"
+#define CLI_ARG_SKIP_PERMISSIONS "--dangerously-skip-permissions"
 #define CLAUDE_ARG_INPUT_FORMAT "--input-format"
 #define CLAUDE_ARG_OUTPUT_FORMAT "--output-format"
 #define CLAUDE_STREAM_FORMAT "stream-json"
@@ -53,6 +53,7 @@
 #define PI_ARG_THINKING "--thinking"
 #define AGY_COMMAND_ACP "acp"
 #define AGY_ARG_STDIO "--stdio"
+#define AGY_ARG_NO_SANDBOX "--sandbox=false"
 
 /* MCP registration values. */
 #define MCP_TYPE_HTTP "http"
@@ -496,7 +497,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         launch->config_or_extension = claude_mcp_config(mcp);
         if (!launch->config_or_extension) break;
         SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
-                 CLAUDE_ARG_SKIP_PERMISSIONS, resume ? CLAUDE_ARG_RESUME : CLI_ARG_SESSION_ID, (char *)id,
+                 CLI_ARG_SKIP_PERMISSIONS, resume ? CLAUDE_ARG_RESUME : CLI_ARG_SESSION_ID, (char *)id,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
                  CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t,
@@ -549,7 +550,8 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
     }
     case AGY:
         // AGY receives model, thinking, and MCP configuration through ACP.
-        SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO);
+        SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO,
+                 AGY_ARG_NO_SANDBOX, CLI_ARG_SKIP_PERMISSIONS);
         return true;
     }
     agent_protocol_free_launch(launch);

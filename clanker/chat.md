@@ -90,6 +90,10 @@ starts Codex threads with approval policy `never` and sandbox
 `danger-full-access`. Codex can also run commands and modify files without
 asking or sandbox limits.
 
+Clanker starts AGY with `--sandbox=false` and
+`--dangerously-skip-permissions`. AGY can run commands and modify files
+with the permissions of your OS user.
+
 ## Talk to agents
 
 - Enter sends the prompt. Shift+Enter adds a line break.

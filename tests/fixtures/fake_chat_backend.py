@@ -395,7 +395,8 @@ for line in sys.stdin:
         else:
             raise AssertionError(request)
     elif name == "agy":
-        assert "--dangerously-skip-permissions" not in sys.argv
+        assert "--sandbox=false" in sys.argv
+        assert "--dangerously-skip-permissions" in sys.argv
         assert request["jsonrpc"] == "2.0"
         params = request.get("params", {})
         match request["method"]:
