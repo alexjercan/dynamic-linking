@@ -264,16 +264,25 @@ void chat_file_clear(void) {
     chat_file_invalidate();
 }
 
-bool chat_file_open_external(const char *path) {
-    if (path[0] != '/') return false;
-    struct stat info;
-    int fd = agent_open_regular_file(path, &info);
-    if (fd < 0) return false;
-    close(fd);
+static bool open_external_path(const char *path) {
     GFile *file = g_file_new_for_path(path);
     char *uri = g_file_get_uri(file);
     bool ok = g_app_info_launch_default_for_uri(uri, NULL, NULL);
     g_free(uri);
     g_object_unref(file);
     return ok;
+}
+
+bool chat_file_open_external(const char *path) {
+    if (path[0] != '/') return false;
+    struct stat info;
+    int fd = agent_open_regular_file(path, &info);
+    if (fd < 0) return false;
+    close(fd);
+    return open_external_path(path);
+}
+
+bool chat_folder_open_external(const char *path) {
+    struct stat info;
+    return path[0] == '/' && stat(path, &info) == 0 && S_ISDIR(info.st_mode) && open_external_path(path);
 }

@@ -39,11 +39,20 @@ can be previewed, subject to a maximum dimension of 8192 pixels.
 
 ## Folders and agents
 
-Clanker opens the launch directory as a namespace in the Agents sidebar.
-Click **+ Add Folder**, browse to a directory, and click **Add Folder** in the
-picker. Aliases and symlinks to an existing folder do not add another entry.
-Click a folder header to expand or collapse it. Hover over the header for its
-full path. Agents run in their folder, not in the Clanker launch directory.
+Clanker adds the launch directory to the Agents sidebar the first time you
+launch from it. Click **+ Add Folder**, browse to a directory, and click
+**Add Folder** in the picker. Aliases and symlinks to the same folder do not
+add another entry. Click a folder header to expand or collapse it. Hover over
+the header for its full path. Agents run in their folder, not in the Clanker
+launch directory.
+
+Use the three dots on a folder header to open it in your file manager, copy its
+absolute path, or close the folder. **Close Folder** hides the entire tree. If
+any agents in that folder are running, Clanker asks before stopping them. If
+the folder contains the selected agent, closing it clears the chat selection.
+Closed folders stay hidden after restart. Add the same folder again to restore
+its agents, hierarchy, and conversations. Closing a folder does not delete its
+files or its agent state.
 
 1. Open the Agents menu on the right and click **+** on the folder header.
 2. Enter a name, then select Pi, Claude Code, or AGY under **Harness**.

@@ -57,6 +57,13 @@
 #define NARROW_SIDEBAR_WIDTH 220
 #define SIDEBAR_PADDING 12
 #define SIDEBAR_ROW_HEIGHT 36
+#define SIDEBAR_DOTS_WIDTH 21
+#define SIDEBAR_DOTS_HEIGHT 26
+#define SIDEBAR_DOTS_INSET 8
+#define FOLDER_MENU_WIDTH 220
+#define FOLDER_MENU_ROW_HEIGHT 30
+#define FOLDER_MENU_SEPARATOR 7
+#define FOLDER_CONFIRM_WIDTH 530
 #define SIDEBAR_FOLDER_INDENT 16
 #define SIDEBAR_TREE_STEP 18
 #define SIDEBAR_TREE_STEP_NARROW 12
@@ -249,8 +256,15 @@ static void close_folder_picker(void) {
     memset(&folder_picker, 0, sizeof folder_picker);
 }
 
+static struct {
+    uint32_t menu, confirm;
+    Rectangle anchor;
+    size_t running;
+} folder_context;
+
 static bool chat_modal_open(void) {
-    return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0];
+    return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0] ||
+           folder_context.menu || folder_context.confirm;
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -2941,12 +2955,181 @@ static void draw_folder_picker(int bottom, bool accept_input) {
 
 typedef struct { const Agent_Summary *agent; const char *text; int y; } Agent_Tooltip;
 
+static Rectangle sidebar_dots(int right, int cy) {
+    return (Rectangle){right - SIDEBAR_DOTS_INSET - SIDEBAR_DOTS_WIDTH, cy - SIDEBAR_DOTS_HEIGHT / 2,
+                       SIDEBAR_DOTS_WIDTH, SIDEBAR_DOTS_HEIGHT};
+}
+
+static void draw_sidebar_dots(Rectangle dots, bool hover) {
+    int x = (int)(dots.x + dots.width / 2), cy = (int)(dots.y + dots.height / 2);
+    for (int j = -1; j <= 1; ++j)
+        DrawCircle(x, cy + j * 5, 1.4f, hover ? clanker_gruber.accent : clanker_gruber.muted);
+}
+
+static void draw_folder_outline(int x, int cy, Color ink) {
+    DrawRectangleLines(x, cy - 3, 14, 9, ink);
+    DrawLine(x, cy - 5, x + 5, cy - 5, ink);
+    DrawLine(x, cy - 5, x, cy - 3, ink);
+}
+
+typedef enum { FOLDER_OPEN, FOLDER_COPY, FOLDER_CLOSE, FOLDER_MENU_COUNT } Folder_Menu_Item;
+
+static Rectangle folder_menu_bounds(Rectangle anchor, int width, int bottom) {
+    int w = clamp(width - 2 * SIDEBAR_PADDING, 1, FOLDER_MENU_WIDTH);
+    int height = FOLDER_MENU_COUNT * FOLDER_MENU_ROW_HEIGHT + FOLDER_MENU_SEPARATOR + 2;
+    int y = (int)(anchor.y + anchor.height);
+    if (y + height > bottom) y = (int)anchor.y - height;
+    return (Rectangle){anchor.x + anchor.width - w, clamp(y, 0, bottom), w, height};
+}
+
+static Rectangle folder_menu_row(Rectangle menu, int index) {
+    return (Rectangle){menu.x + 1, menu.y + 1 + index * FOLDER_MENU_ROW_HEIGHT +
+                        (index == FOLDER_CLOSE ? FOLDER_MENU_SEPARATOR : 0), menu.width - 2, FOLDER_MENU_ROW_HEIGHT};
+}
+
+static void run_folder_menu_item(uint32_t ns, Agent_Namespace_View folder, Folder_Menu_Item item) {
+    folder_context.menu = 0;
+    if (!folder.path || folder.closed) return;
+    switch (item) {
+    case FOLDER_OPEN:
+        if (!chat_folder_open_external(folder.path)) notice = "Could not open the folder in the default file manager.";
+        break;
+    case FOLDER_COPY:
+        if (copy_transcript_text(aids_string_slice_from_cstr(folder.path))) notice = "Folder path copied.";
+        break;
+    case FOLDER_CLOSE:
+        if (folder.running) {
+            folder_context.confirm = ns;
+            folder_context.running = folder.running;
+        } else if (queue_action(AGENT_CLOSE_FOLDER, 0)) queued.namespace_id = ns;
+        break;
+    case FOLDER_MENU_COUNT: break;
+    }
+}
+
+static bool folder_menu_input(Rectangle menu, bool accept, Folder_Menu_Item *item) {
+    if (!accept) return false;
+    if (IsKeyPressed(KEY_ESCAPE)) { *item = FOLDER_MENU_COUNT; return true; }
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return false;
+    Vector2 mouse = GetMousePosition();
+    if (!CheckCollisionPointRec(mouse, menu)) { *item = FOLDER_MENU_COUNT; return true; }
+    for (int i = 0; i < FOLDER_MENU_COUNT; ++i) {
+        if (CheckCollisionPointRec(mouse, folder_menu_row(menu, i))) { *item = (Folder_Menu_Item)i; return true; }
+    }
+    return false;
+}
+
+static void draw_folder_menu_icon(Folder_Menu_Item item, int x, int cy, Color ink) {
+    if (item == FOLDER_OPEN) draw_folder_outline(x, cy, ink);
+    else if (item == FOLDER_COPY) {
+        DrawRectangleLines(x + 5, cy - 2, 8, 9, ink);
+        DrawLine(x + 2, cy + 3, x + 2, cy - 5, ink);
+        DrawLine(x + 2, cy - 5, x + 10, cy - 5, ink);
+    } else {
+        DrawLine(x + 3, cy - 4, x + 11, cy + 4, ink);
+        DrawLine(x + 11, cy - 4, x + 3, cy + 4, ink);
+    }
+}
+
+static void draw_folder_menu(int bottom, bool accept) {
+    static const char *const labels[] = {"Open in File Manager", "Copy Folder Path", "Close Folder"};
+    uint32_t ns = folder_context.menu;
+    Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
+    if (!folder.path || folder.closed) { folder_context.menu = 0; return; }
+    Rectangle menu = folder_menu_bounds(folder_context.anchor, sidebar_width, bottom);
+    DrawRectangleRec(menu, clanker_gruber.panel);
+    for (int i = 0; i < FOLDER_MENU_COUNT; ++i) {
+        Rectangle row = folder_menu_row(menu, i);
+        bool hover = control_hover(row, true);
+        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+        int x = (int)row.x + 8, cy = (int)(row.y + row.height / 2);
+        Color ink = hover ? clanker_gruber.accent : clanker_gruber.text;
+        draw_folder_menu_icon((Folder_Menu_Item)i, x, cy, hover ? ink : clanker_gruber.muted);
+        fitted_label(labels[i], x + 22, cy, (int)row.width - 38, SMALL_TEXT_SIZE, ink);
+    }
+    int rule = (int)folder_menu_row(menu, FOLDER_CLOSE).y - (FOLDER_MENU_SEPARATOR + 1) / 2;
+    DrawRectangle((int)menu.x + 7, rule, (int)menu.width - 14, 1, clanker_gruber.border);
+    DrawRectangleLinesEx(menu, 1, clanker_gruber.border);
+    Folder_Menu_Item item;
+    if (folder_menu_input(menu, accept, &item)) run_folder_menu_item(ns, folder, item);
+}
+
+static int folder_dialog_paragraph(const char *text, int x, int y, int width, bool draw) {
+    int cell = clamp(cell_width * SMALL_TEXT_SIZE / BASE_TEXT_SIZE, 1, INT_MAX);
+    int columns = clamp(width / cell, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
+    size_t len = strlen(text);
+    int height = 0;
+    for (size_t at = 0; at < len; height += line) {
+        size_t end = bubble_row(text, at, len, columns);
+        if (end < len && text[end] != '\n' && text[end] != ' ') {
+            size_t word = end;
+            while (word > at && text[word] != ' ') --word;
+            if (word > at) end = word;
+        }
+        if (draw && end > at) label(TextFormat("%.*s", (int)(end - at), text + at), x, y + height + line / 2,
+                                    SMALL_TEXT_SIZE, clanker_gruber.text);
+        at = end;
+        while (at < len && (text[at] == ' ' || text[at] == '\n')) ++at;
+    }
+    return height;
+}
+
+static void confirm_folder_close(bool stop) {
+    uint32_t ns = folder_context.confirm;
+    folder_context.confirm = 0;
+    if (stop && ns && queue_action(AGENT_STOP_CLOSE_FOLDER, 0)) queued.namespace_id = ns;
+}
+
+static void draw_folder_confirmation(int bottom, bool accept) {
+    Agent_Namespace_View folder = agent_namespaces_view(manager, folder_context.confirm);
+    if (!folder.path || folder.closed) { confirm_folder_close(false); return; }
+    static const char explanation[] = "Closing this folder will stop its running agents. Conversations and agent configurations will be preserved.";
+    char introduction[PATH_MAX];
+    size_t count = folder_context.running;
+    snprintf(introduction, sizeof introduction, "The namespace %s has %zu running agent%s.",
+             folder_name(folder.path), count, count == 1 ? "" : "s");
+    int width = clamp(GetScreenWidth() - 2 * SIDEBAR_PADDING, 1, FOLDER_CONFIRM_WIDTH);
+    int pad = DIALOG_PADDING, x = (GetScreenWidth() - width) / 2;
+    int inner = width - 2 * pad, heading = 36, button = 34, gap = 10;
+    int first = folder_dialog_paragraph(introduction, 0, 0, inner, false);
+    int second = folder_dialog_paragraph(explanation, 0, 0, inner, false);
+    int height = heading + first + second + 3 * gap + button;
+    int y = clamp((bottom - height) / 2, 0, bottom);
+    Rectangle box = {x, y, width, height};
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
+    DrawRectangleRec(box, clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    fitted_label("Close folder", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
+    folder_dialog_paragraph(introduction, x + pad, y + heading, inner, true);
+    folder_dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true);
+    const char *stop_text = "Stop & Close Folder";
+    int stop_width = text_width(stop_text, LABEL_SIZE) + 2 * pad;
+    int button_y = y + height - button - gap;
+    bool cancel = action_button((Rectangle){x + pad, button_y, text_width("Cancel", LABEL_SIZE) + 2 * pad, button},
+                                "Cancel", accept, BUTTON_NORMAL);
+    bool stop = action_button((Rectangle){x + width - pad - stop_width, button_y, stop_width, button},
+                              stop_text, accept, BUTTON_DANGER);
+    if (accept && (cancel || IsKeyPressed(KEY_ESCAPE))) confirm_folder_close(false);
+    else if (stop) confirm_folder_close(true);
+}
+
+static void namespace_header_click(uint32_t ns, Agent_Namespace_View folder, Rectangle dots, bool dot, bool add) {
+    if (dot) {
+        folder_context.menu = ns;
+        folder_context.anchor = dots;
+    } else if (add) {
+        if (folder.available) open_editor(ns, NULL);
+    } else if (queue_action(AGENT_TOGGLE_FOLDER, 0)) queued.namespace_id = ns;
+}
+
 static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t id, Agent_Namespace_View folder,
                                            bool enabled, bool interactive) {
     Rectangle row = {left, y, width, SIDEBAR_ROW_HEIGHT};
     int cy = y + SIDEBAR_ROW_HEIGHT / 2;
-    Rectangle plus = {left + width - 34, cy - 13, 30, 26};
+    Rectangle dots = sidebar_dots(left + width, cy);
+    Rectangle plus = {dots.x - 34, dots.y, 30, dots.height};
     bool hover = control_hover(row, interactive), add_hover = hover && CheckCollisionPointRec(GetMousePosition(), plus);
+    bool dot_hover = hover && CheckCollisionPointRec(GetMousePosition(), dots);
     if (hover) DrawRectangleRec(row, clanker_gruber.hover);
     if (add_hover && folder.available) DrawRectangleRec(plus, clanker_gruber.surface);
     Color color = id == view.namespace_id ? clanker_gruber.accent :
@@ -2959,18 +3142,15 @@ static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t 
         DrawLine(arrow_x - 2, cy - 4, arrow_x + 2, cy, color);
         DrawLine(arrow_x + 2, cy, arrow_x - 2, cy + 4, color);
     }
-    DrawRectangleLines(folder_x, cy - 3, 14, 9, color);
-    DrawLine(folder_x, cy - 5, folder_x + 5, cy - 5, color);
-    DrawLine(folder_x, cy - 5, folder_x, cy - 3, color);
+    draw_folder_outline(folder_x, cy, color);
     fitted_label(folder_name(folder.path), left + 42, cy, (int)plus.x - left - 46,
                  GetScreenWidth() <= NARROW_WIDTH ? SMALL_TEXT_SIZE : LABEL_SIZE, color);
     label("+", (int)plus.x + ((int)plus.width - text_width("+", LABEL_SIZE)) / 2, cy, LABEL_SIZE,
           !folder.available ? clanker_gruber.disabled : add_hover ? clanker_gruber.accent : clanker_gruber.muted);
-    if (enabled && click(hover)) {
-        if (add_hover) { if (folder.available) open_editor(id, NULL); }
-        else if (queue_action(AGENT_TOGGLE_FOLDER, 0)) queued.namespace_id = id;
-    }
-    return hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} : (Agent_Tooltip){0};
+    draw_sidebar_dots(dots, dot_hover || folder_context.menu == id);
+    if (enabled && click(hover)) namespace_header_click(id, folder, dots, dot_hover, add_hover);
+    return hover && !dot_hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} :
+                   (Agent_Tooltip){0};
 }
 
 typedef struct {
@@ -3024,7 +3204,7 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
     int cy = y + SIDEBAR_ROW_HEIGHT / 2, gap = narrow ? 4 : 9;
     Rectangle row = {indent, y, left + width - indent, SIDEBAR_ROW_HEIGHT};
     Rectangle chevron = {indent, y, SIDEBAR_CHEVRON_WIDTH, SIDEBAR_ROW_HEIGHT};
-    Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
+    Rectangle dots = sidebar_dots(left + width, cy);
     Vector2 mouse = GetMousePosition();
     bool hover = interactive && CheckCollisionPointRec(mouse, row);
     bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
@@ -3048,8 +3228,7 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
     fitted_label(agent->name, name_x, cy, model_x - gap - name_x, narrow ? SMALL_TEXT_SIZE : LABEL_SIZE,
                  selected ? clanker_gruber.accent : clanker_gruber.text);
     fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
-    for (int j = -1; j <= 1; ++j)
-        DrawCircle((int)dots.x + 10, cy + j * 5, 1.4f, dot_hover ? clanker_gruber.accent : clanker_gruber.muted);
+    draw_sidebar_dots(dots, dot_hover);
     if (enabled && click(hover)) {
         if (dot_hover) open_editor(ns, agent);
         else if (arrow_hover) {
@@ -3068,10 +3247,12 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
     size_t namespaces = agent_namespaces_count(manager);
-    int total = (int)namespaces, max_depth = 0;
+    int total = 0, max_depth = 0;
     for (uint32_t id = 1; id <= namespaces; ++id) {
-        Sidebar_Agent_Tree tree = sidebar_agent_tree(id, agent_namespaces_view(manager, id));
-        total += tree.count;
+        Agent_Namespace_View folder = agent_namespaces_view(manager, id);
+        if (folder.closed) continue;
+        Sidebar_Agent_Tree tree = sidebar_agent_tree(id, folder);
+        total += 1 + tree.count;
         if (tree.max_depth > max_depth) max_depth = tree.max_depth;
     }
     int reserved = SIDEBAR_PADDING + 2 * (SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT);
@@ -3103,6 +3284,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int first = sidebar_top, end = first + rows, item = 0;
     for (uint32_t ns = 1; ns <= namespaces && item < end; ++ns) {
         Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
+        if (folder.closed) continue;
         if (item >= first) {
             Agent_Tooltip header = draw_namespace_header(left, list_y + (item - first) * stride, width, ns, folder,
                                                           enabled, interactive);
@@ -3547,11 +3729,18 @@ static void update(float delta_seconds) {
     bool has_drop = IsFileDropped();
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
     bool file_was_enlarged = enlarged_file[0] != 0;
+    bool folder_menu_was_open = folder_context.menu != 0, folder_confirm_was_open = folder_context.confirm != 0;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
     if (file_was_enlarged) {
         over_control = over_message = over_field = false;
         draw_enlarged_file(bottom);
+    } else if (folder_context.confirm) {
+        over_control = over_message = over_field = false;
+        draw_folder_confirmation(bottom, folder_confirm_was_open);
+    } else if (folder_context.menu) {
+        over_control = false;
+        draw_folder_menu(bottom, folder_menu_was_open);
     } else if (settings_open) {
         over_control = false;
         draw_settings(bottom, settings_was_open);

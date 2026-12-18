@@ -1473,7 +1473,7 @@ static bool save_agent(Json *agents, const Agent *a) {
     return false;
 }
 
-static void save_state(Agent_Manager *manager) {
+static bool save_state(Agent_Manager *manager) {
     Json *state = json_object_new_object();
     if (!state || !put(state, STATE_AGENTS, json_object_new_array()) ||
         !put(state, STATE_VERSION, json_object_new_int(WORKSPACE_VERSION)) ||
@@ -1485,15 +1485,15 @@ static void save_state(Agent_Manager *manager) {
     for (size_t i = 0; i < manager->agents.count; ++i) {
         if (!save_agent(agents, items[i])) goto failed;
     }
-    if (!agent_workspace_write(manager->workspace, state)) {
-        aids_log(AIDS_ERROR, "Agents: Could not write workspace state: %s", strerror(errno));
-    }
+    bool saved = agent_workspace_write(manager->workspace, state);
+    if (!saved) aids_log(AIDS_ERROR, "Agents: Could not write workspace state: %s", strerror(errno));
     json_object_put(state);
-    return;
+    return saved;
 
 failed:
     aids_log(AIDS_ERROR, "Agents: Could not encode workspace state");
     json_object_put(state);
+    return false;
 }
 
 static void free_manager(Agent_Manager *manager) {
@@ -1600,16 +1600,25 @@ failed:
     return false;
 }
 
+static void stop_namespace_agents(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) stop_agent(items[i]);
+}
+
 static bool agent_manager_stop(Agent_Manager *manager) {
     if (!manager) return false;
     agent_mcp_http_close(manager->mcp);
-    Agent **items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) stop_agent(items[i]);
+    stop_namespace_agents(manager);
     return manager->retired != NULL;
 }
 
-static void agent_manager_finish(Agent_Manager *manager) {
-    if (!manager) return;
+static void wait_for_provider_shutdown(void) {
+    // Give the provider processes time to flush their sessions in parallel.
+    struct timespec grace = {.tv_nsec = SHUTDOWN_GRACE_MS * 1000000L};
+    while (nanosleep(&grace, &grace) != 0 && errno == EINTR) {}
+}
+
+static void reap_stopped_agents(Agent_Manager *manager) {
     for (Child *child = manager->retired; child; child = child->next) {
         kill(-child->pid, SIGKILL);
     }
@@ -1619,6 +1628,11 @@ static void agent_manager_finish(Agent_Manager *manager) {
         while (waitpid(child->pid, NULL, 0) < 0 && errno == EINTR) {}
         free(child);
     }
+}
+
+static void agent_manager_finish(Agent_Manager *manager) {
+    if (!manager) return;
+    reap_stopped_agents(manager);
     save_state(manager);
     free_manager(manager);
 }
@@ -1626,12 +1640,13 @@ static void agent_manager_finish(Agent_Manager *manager) {
 #define NAMESPACE_FOLDERS "folders"
 #define NAMESPACE_PATH "path"
 #define NAMESPACE_EXPANDED "expanded"
+#define NAMESPACE_CLOSED "closed"
 #define NAMESPACE_SELECTED "selectedFolder"
 #define NAMESPACE_LIMIT 64u
 
 typedef struct {
     char *path;
-    bool expanded;
+    bool expanded, closed;
     Agent_Manager *manager;
 } Namespace;
 
@@ -1704,8 +1719,11 @@ static bool catalog_update(const char *path, bool add, const char *key, Json *va
     bool ok = catalog_read(&store, &document, &folders);
     if (ok) {
         Json *entry = catalog_find(folders, path);
-        if (add) ok = entry || (catalog_append(folders, path) && agent_workspace_write(store, document));
-        else if (entry) {
+        if (add) {
+            if (!entry) ok = catalog_append(folders, path) && agent_workspace_write(store, document);
+            else if (json_object_get_boolean(json_object_object_get(entry, NAMESPACE_CLOSED)))
+                ok = put(entry, NAMESPACE_CLOSED, json_object_new_boolean(false)) && agent_workspace_write(store, document);
+        } else if (entry) {
             ok = put(entry, key, value) && agent_workspace_write(store, document);
             value = NULL;
         } else ok = false;
@@ -1722,26 +1740,29 @@ Agent_Namespaces *agent_namespaces_open(void) {
     char *cwd = spaces->application_cwd;
     if (!getcwd(cwd, sizeof spaces->application_cwd)) { free(spaces); return NULL; }
     aids_array_init(&spaces->folders, sizeof(Namespace));
-    Agent_Manager *launch = agent_manager_create(cwd, cwd);
-    if (!launch) goto failed;
-
     Agent_Workspace store;
     Json *document, *folders;
     bool ok = catalog_read(&store, &document, &folders);
     uint32_t active = 0;
+    bool saved_selection = false;
     for (size_t i = 0; ok && i < json_object_array_length(folders); ++i) {
         Json *entry = json_object_array_get_idx(folders, i);
         const char *path;
         size_t length;
-        Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED);
+        Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED), *closed = NULL;
+        bool has_closed = json_object_object_get_ex(entry, NAMESPACE_CLOSED, &closed);
         if (!read_string(json_object_object_get(entry, NAMESPACE_PATH), &path, &length) || path[0] != '/' ||
-            length >= PATH_MAX || namespace_find(spaces, path) || !json_object_is_type(expanded, json_type_boolean)) {
+            length >= PATH_MAX || namespace_find(spaces, path) || !json_object_is_type(expanded, json_type_boolean) ||
+            (has_closed && !json_object_is_type(closed, json_type_boolean))) {
             ok = false;
             break;
         }
         uint32_t id = namespace_append(spaces, path, json_object_get_boolean(expanded), NULL);
         if (!id) ok = false;
-        else if (!strcmp(path, cwd)) spaces->launch = id;
+        else {
+            namespace_at(spaces, id)->closed = json_object_get_boolean(closed);
+            if (!strcmp(path, cwd)) spaces->launch = id;
+        }
     }
     if (ok && !spaces->launch) {
         ok = catalog_append(folders, cwd) && agent_workspace_write(store, document);
@@ -1750,25 +1771,27 @@ Agent_Namespaces *agent_namespaces_open(void) {
         Json *entry = catalog_find(folders, cwd);
         const char *path;
         size_t length;
-        if (read_string(json_object_object_get(entry, NAMESPACE_SELECTED), &path, &length)) active = namespace_find(spaces, path);
+        saved_selection = read_string(json_object_object_get(entry, NAMESPACE_SELECTED), &path, &length);
+        if (saved_selection) active = namespace_find(spaces, path);
     }
     json_object_put(document);
     agent_workspace_close(store);
     if (!ok || !spaces->launch) {
         aids_log(AIDS_ERROR, "Agents: Could not load the shared namespace catalog");
-        agent_mcp_http_close(launch->mcp);
-        free_manager(launch);
         goto failed;
     }
-    namespace_at(spaces, spaces->launch)->manager = launch;
     for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
-        if (id == spaces->launch) continue;
         Namespace *folder = namespace_at(spaces, id);
+        if (folder->closed) continue;
         char canonical[PATH_MAX];
-        if (canonical_folder(folder->path, canonical) && !strcmp(folder->path, canonical))
+        if (id == spaces->launch || (canonical_folder(folder->path, canonical) && !strcmp(folder->path, canonical)))
             folder->manager = agent_manager_create(folder->path, cwd);
+        if (id == spaces->launch && !folder->manager) goto failed;
     }
-    spaces->active = active && namespace_at(spaces, active)->manager ? active : spaces->launch;
+    if (!saved_selection && !namespace_at(spaces, spaces->launch)->closed) active = spaces->launch;
+    if (active && namespace_at(spaces, active)->manager) spaces->active = active;
+    else if (active && !namespace_at(spaces, active)->closed && namespace_at(spaces, spaces->launch)->manager)
+        spaces->active = spaces->launch;
     return spaces;
 
 failed:
@@ -1781,11 +1804,7 @@ void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     bool children = false;
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         children |= agent_manager_stop(namespace_at(spaces, id)->manager);
-    if (children) {
-        // Give every provider time to flush its session in parallel.
-        struct timespec grace = {.tv_nsec = SHUTDOWN_GRACE_MS * 1000000L};
-        while (nanosleep(&grace, &grace) != 0 && errno == EINTR) {}
-    }
+    if (children) wait_for_provider_shutdown();
     for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
         Namespace *folder = namespace_at(spaces, id);
         agent_manager_finish(folder->manager);
@@ -1806,11 +1825,21 @@ size_t agent_namespaces_count(const Agent_Namespaces *spaces) {
     return spaces ? spaces->folders.count : 0;
 }
 
+static size_t namespace_running(const Namespace *folder) {
+    size_t count = 0;
+    if (folder->manager) {
+        Agent *const *items = (Agent *const *)folder->manager->agents.items;
+        for (size_t i = 0; i < folder->manager->agents.count; ++i) count += items[i]->child != NULL;
+    }
+    return count;
+}
+
 Agent_Namespace_View agent_namespaces_view(const Agent_Namespaces *spaces, uint32_t id) {
     const Namespace *folder = namespace_at(spaces, id);
     if (!folder) return (Agent_Namespace_View){0};
-    return (Agent_Namespace_View){.path = folder->path, .expanded = folder->expanded,
-        .available = folder->manager != NULL, .count = folder->manager ? folder->manager->agents.count : 0};
+    return (Agent_Namespace_View){.path = folder->path, .expanded = folder->expanded, .closed = folder->closed,
+        .available = folder->manager != NULL, .count = folder->manager ? folder->manager->agents.count : 0,
+        .running = namespace_running(folder)};
 }
 
 const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint32_t id, size_t index) {
@@ -1822,10 +1851,21 @@ const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint
 static const char *namespace_add(Agent_Namespaces *spaces, const char *path) {
     char canonical[PATH_MAX];
     if (!canonical_folder(path, canonical)) return "Could not open the folder.";
-    if (namespace_find(spaces, canonical)) return "Folder is already in the sidebar.";
-    if (spaces->folders.count >= NAMESPACE_LIMIT) return "The sidebar is full.";
+    Namespace *known = namespace_at(spaces, namespace_find(spaces, canonical));
+    if (known && !known->closed) return "Folder is already in the sidebar.";
+    if (!known && spaces->folders.count >= NAMESPACE_LIMIT) return "The folder catalog is full.";
     Agent_Manager *manager = agent_manager_create(canonical, spaces->application_cwd);
     if (!manager) return "Could not open the folder's agent state. See the terminal.";
+    if (known) {
+        if (!catalog_update(canonical, false, NAMESPACE_CLOSED, json_object_new_boolean(false))) {
+            agent_mcp_http_close(manager->mcp);
+            free_manager(manager);
+            return "Could not restore the folder in the sidebar.";
+        }
+        known->manager = manager;
+        known->closed = false;
+        return NULL;
+    }
     if (!namespace_append(spaces, canonical, true, manager)) {
         agent_mcp_http_close(manager->mcp);
         free_manager(manager);
@@ -1838,6 +1878,46 @@ static const char *namespace_add(Agent_Namespaces *spaces, const char *path) {
         free_manager(manager);
         return "Could not save the namespace.";
     }
+    return NULL;
+}
+
+static bool catalog_close_folder(const Agent_Namespaces *spaces, const Namespace *folder, bool clear_selection) {
+    Agent_Workspace store;
+    Json *document, *folders;
+    bool ok = catalog_read(&store, &document, &folders);
+    if (ok) {
+        Json *entry = catalog_find(folders, folder->path);
+        Json *launch = catalog_find(folders, namespace_at(spaces, spaces->launch)->path);
+        ok = entry && put(entry, NAMESPACE_CLOSED, json_object_new_boolean(true)) &&
+             (!clear_selection || (launch && put(launch, NAMESPACE_SELECTED, json_object_new_string("")))) &&
+             agent_workspace_write(store, document);
+    }
+    json_object_put(document);
+    agent_workspace_close(store);
+    return ok;
+}
+
+static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, uint32_t id, bool confirmed) {
+    if (!folder || folder->closed) return "Folder is not open.";
+    if (!confirmed && namespace_running(folder)) return "Confirm before stopping running agents.";
+    Agent_Manager *manager = folder->manager;
+    if (manager) {
+        stop_namespace_agents(manager);
+        if (manager->retired) {
+            wait_for_provider_shutdown();
+            reap_stopped_agents(manager);
+        }
+        if (!save_state(manager)) return "Could not save agent state. The folder remains open.";
+    }
+    bool clear_selection = spaces->active == id;
+    if (!catalog_close_folder(spaces, folder, clear_selection)) return "Could not save the folder's closed state.";
+    if (manager) {
+        agent_mcp_http_close(manager->mcp);
+        free_manager(manager);
+    }
+    folder->manager = NULL;
+    folder->closed = true;
+    if (clear_selection) spaces->active = 0;
     return NULL;
 }
 
@@ -1860,14 +1940,18 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     if (request->command == AGENT_ADD_FOLDER) {
         error = namespace_add(spaces, request->prompt);
         snapshot = true;
+    } else if (request->command == AGENT_CLOSE_FOLDER || request->command == AGENT_STOP_CLOSE_FOLDER) {
+        error = namespace_close(spaces, folder, id, request->command == AGENT_STOP_CLOSE_FOLDER);
+        snapshot = true;
     } else if (request->command == AGENT_TOGGLE_FOLDER) {
-        if (!folder) error = "Unknown folder.";
+        if (!folder || folder->closed) error = "Folder is not open.";
         else if (!catalog_update(folder->path, false, NAMESPACE_EXPANDED, json_object_new_boolean(!folder->expanded)))
             error = "Could not save the folder's expanded state.";
         else folder->expanded = !folder->expanded;
         snapshot = true;
     } else if (!folder || !folder->manager) {
-        error = "Folder is unavailable.";
+        if (id || (request->command != AGENT_GET && request->command != AGENT_LIST) || request->id)
+            error = "Folder is unavailable.";
         snapshot = true;
     } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
                                         request->command == AGENT_TOGGLE_TREE)) {
@@ -1888,7 +1972,12 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         scoped.id = AGENT_SELECTED_ID;
     }
     if (id != request->history_namespace) scoped.history_id = AGENT_SELECTED_ID;
-    bool ok = agent_manager_request(folder->manager, &scoped, reply, history);
+    bool ok = true;
+    if (folder && folder->manager) ok = agent_manager_request(folder->manager, &scoped, reply, history);
+    else {
+        *reply = (Agent_Reply){.ok = true};
+        aids_string_builder_clear(history);
+    }
     reply->namespace_id = id;
     if (error) {
         reply->ok = false;
@@ -1900,7 +1989,12 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         memcpy(error_text, reply->status, sizeof error_text);
         scoped = (Agent_Request){.command = AGENT_GET, .history_id = request->history_id, .history_at = request->history_at};
         if (request->history_namespace != spaces->active) scoped.history_id = AGENT_SELECTED_ID;
-        ok = agent_manager_request(namespace_at(spaces, spaces->active)->manager, &scoped, reply, history);
+        Namespace *current = namespace_at(spaces, spaces->active);
+        if (current && current->manager) ok = agent_manager_request(current->manager, &scoped, reply, history);
+        else {
+            *reply = (Agent_Reply){0};
+            aids_string_builder_clear(history);
+        }
         reply->namespace_id = spaces->active;
         reply->ok = false;
         memcpy(reply->status, error_text, sizeof reply->status);

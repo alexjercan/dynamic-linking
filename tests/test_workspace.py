@@ -112,7 +112,7 @@ def test_default_path(work, display):
     app_dir.chmod(0o755)
     saved = expected.read_bytes()
     with start(work, display, "unsafe-state", unsafe, home=home) as (app, log):
-        wait_for(app, log, "Could not lock workspace state")
+        wait_for(app, log, "Could not load the shared namespace catalog")
     assert not any(app_dir.iterdir()) and expected.read_bytes() == saved
     assert not (work / "relative-state").exists()
     assert not (work / ".clanker").exists()

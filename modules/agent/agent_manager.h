@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 15u
+#define AGENT_MANAGER_STATE_VERSION 16u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -96,6 +96,8 @@ enum Agent_Command {
     AGENT_TOGGLE_FOLDER,
     AGENT_TOGGLE_TREE,
     AGENT_SELECT_TREE,
+    AGENT_CLOSE_FOLDER,
+    AGENT_STOP_CLOSE_FOLDER,
 };
 
 enum Agent_Turn_State {
@@ -169,8 +171,8 @@ typedef struct Agent_Manager Agent_Manager;
 typedef struct Agent_Namespaces Agent_Namespaces;
 typedef struct {
     const char *path; // Borrowed from the registry.
-    size_t count;
-    bool expanded, available;
+    size_t count, running;
+    bool expanded, available, closed;
 } Agent_Namespace_View;
 
 /* Use on the window thread only. No callbacks are retained across reloads. */

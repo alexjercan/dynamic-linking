@@ -38,5 +38,6 @@ bool chat_file_poll(void);
 void chat_file_invalidate(void);
 void chat_file_clear(void);
 bool chat_file_open_external(const char *path);
+bool chat_folder_open_external(const char *path);
 
 #endif
