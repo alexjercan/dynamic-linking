@@ -14,7 +14,7 @@ import time
 from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
-LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT = range(1, 11)
+LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT, ADD_FOLDER, TOGGLE_FOLDER = range(1, 13)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -43,7 +43,8 @@ class Request(Structure):
     _fields_ = [("command", c_uint32), ("id", c_uint32), *CONFIG_FIELDS,
                 ("prompt", c_char_p), ("name", c_char * NAME_CAP),
                 ("history_id", c_uint32), ("history_at", c_uint64),
-                ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32)]
+                ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
+                ("namespace_id", c_uint32), ("history_namespace", c_uint32)]
 
 
 class Summary(Structure):
@@ -56,7 +57,8 @@ class Summary(Structure):
 class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
-                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question)]
+                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question),
+                 ("namespace_id", c_uint32)]
 
 
     def agent(self, id):
@@ -233,7 +235,8 @@ def test_chat(work, display, state_home):
             until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
             live_before = request(path, GET, 1)
             assert live_before.transcript.rindex(b"\x1eAgent: Before the tool.") < live_before.transcript.rindex(b"\x1eTool: ")
-            delta = request(path, GET, 1, history_id=1, history_at=live_before.history_end)
+            delta = request(path, GET, 1, history_id=1, history_namespace=live_before.namespace_id,
+                            history_at=live_before.history_end)
             assert delta.history_at == delta.history_end == live_before.history_end
             assert delta.transcript == live_before.transcript[live_before.history_end:]
             original_children = launches(path)

@@ -40,6 +40,9 @@
 #define NARROW_SIDEBAR_WIDTH 220
 #define SIDEBAR_PADDING 12
 #define SIDEBAR_ROW_HEIGHT 36
+#define SIDEBAR_FOLDER_INDENT 16
+#define FOLDER_PICKER_ROW_HEIGHT 30
+#define FOLDER_PICKER_MAX_ROWS 10
 #define QUESTION_ROW_HEIGHT 27
 #define QUESTION_PAD 8
 #define QUESTION_BUTTON_WIDTH 74
@@ -89,7 +92,7 @@ enum {
 
 // Palette: https://github.com/blazkowolf/gruber-darker.nvim
 
-static Agent_Manager *manager;
+static Agent_Namespaces *manager;
 static bool tried_manager;
 // The manager owns the registry and transcripts. The UI cache is disposable.
 static Agent_Reply view;
@@ -182,7 +185,7 @@ static Editor draft_edit = {.focused = true};
 static Editor question_edit;
 static struct {
     bool open, confirm_delete;
-    uint32_t id;
+    uint32_t id, namespace_id;
     size_t harness, model, thinking, menu_cursor;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU } menu;
     char name[AGENT_NAME_CAP];
@@ -194,9 +197,22 @@ static struct {
 static Connections connections;
 static bool settings_open;
 static int settings_scroll;
+static struct {
+    char *path;
+    FilePathList files;
+    unsigned int count;
+    int top, selected;
+} folder_picker;
+
+static void close_folder_picker(void) {
+    if (!folder_picker.path) return;
+    UnloadDirectoryFiles(folder_picker.files);
+    free(folder_picker.path);
+    memset(&folder_picker, 0, sizeof folder_picker);
+}
 
 static bool chat_modal_open(void) {
-    return agent_editor.open || settings_open;
+    return agent_editor.open || settings_open || folder_picker.path;
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -339,7 +355,8 @@ static Model_Info model_info(const Agent_Summary *agent) {
 __attribute__((destructor)) static void unload(void) {
     connections_destroy(&connections);
     voice_cancel(&voice);
-    agent_manager_destroy(manager);
+    close_folder_picker();
+    agent_namespaces_destroy(manager);
     aids_string_builder_free(&history_delta);
     aids_string_builder_free(&transcript);
     aids_string_builder_free(&draft);
@@ -361,7 +378,7 @@ static void *reload_state(uint32_t *version) {
 
 static bool adopt_state(void *state, uint32_t version) {
     // Both generations run on the window thread. The manager holds no callbacks.
-    if (manager || !agent_manager_adopt(state, version)) return false;
+    if (manager || !state || version != AGENT_MANAGER_STATE_VERSION) return false;
     manager = state;
     return true;
 }
@@ -380,17 +397,19 @@ static bool closes_editor(enum Agent_Command command) {
 }
 
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
-    if (voice_active(&voice) && (reply->id != view.id || reply->question.id != view.question.id)) {
+    bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
+    if (voice_active(&voice) && (switched || reply->question.id != view.question.id)) {
         voice_cancel(&voice);
         notice = "Dictation stopped because the active text field changed.";
     }
-    if (reply->id != view.id) {
+    if (switched) {
+        question_draft_id = 0;
         all_tools_open = false;
         tool_override = 0;
         follow_transcript();
         clear_editor_text(&draft);
     }
-    if (reply->id != view.id || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
+    if (switched || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
@@ -403,6 +422,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         clear_editor_text(&draft);
         if (request->command == AGENT_PROMPT) follow_transcript();
     }
+    if (reply->ok && request->command == AGENT_ADD_FOLDER) close_folder_picker();
     if (is_action(request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
                  reply->status[0] ? reply->status : "Agent did not confirm the action.");
@@ -415,7 +435,8 @@ static bool update_transcript(const Agent_Reply *reply) {
     size_t at = reply->history_at, count = history_delta.items.count;
     if (count >= SIZE_MAX - at) return false;
     size_t size = at + count + 1;
-    bool changed = reply->id != view.id || reply->history_at != reply->history_end ||
+    bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
+    bool changed = switched || reply->history_at != reply->history_end ||
                    size != transcript.items.count ||
                    (count && memcmp(transcript.items.items + at, history_delta.items.items, count));
     if (!changed) return true;
@@ -429,7 +450,7 @@ static bool update_transcript(const Agent_Reply *reply) {
     if (count) memcpy(transcript.items.items + at, history_delta.items.items, count);
     transcript.items.items[size - 1] = '\0';
     transcript.items.count = size;
-    size_t dirty_at = reply->id == view.id ? at : 0;
+    size_t dirty_at = switched ? 0 : at;
     if (dirty_at < transcript_dirty_at) transcript_dirty_at = dirty_at;
     return true;
 }
@@ -437,9 +458,10 @@ static bool update_transcript(const Agent_Reply *reply) {
 static void refresh_registry(Agent_Request request, double now) {
     Agent_Reply reply;
     request.history_id = view.id;
+    request.history_namespace = view.namespace_id;
     request.history_at = view.history_end;
     next_refresh = now + REFRESH_SECONDS;
-    if (!agent_manager_request(manager, &request, &reply, &history_delta)) {
+    if (!agent_namespaces_request(manager, &request, &reply, &history_delta)) {
         registry_notice = "Could not read agent history.";
     } else if (!update_transcript(&reply)) {
         registry_notice = "Could not allocate chat transcript.";
@@ -1597,12 +1619,16 @@ static size_t thinking_index(size_t h, const char *level) {
     return AGENT_THINKING_LEVEL_LIMIT;
 }
 
-static void open_editor(uint32_t id) {
-    const Agent_Summary *agent = agent_summary(id);
-    if (id && !agent) return;
+static const char *folder_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash && slash[1] ? slash + 1 : path;
+}
+
+static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
-    agent_editor.id = id;
+    agent_editor.id = agent ? agent->id : 0;
+    agent_editor.namespace_id = namespace_id;
     agent_editor.menu = NO_MENU;
     agent_editor.harness = harness_index(AGENT_PROVIDER_PI);
     agent_editor.model = 0;
@@ -1711,6 +1737,7 @@ static void submit_editor(void) {
         agent_editor.threshold_edit.focused = true;
         agent_editor.threshold_edit.blink_start = GetTime();
     } else if (queue_action(agent_editor.id ? AGENT_EDIT : AGENT_CREATE, agent_editor.id)) {
+        queued.namespace_id = agent_editor.namespace_id;
         queued.compact_threshold = threshold;
         memcpy(queued.name, name.str, name.len);
 
@@ -1827,8 +1854,13 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangle(x, y, w, height, clanker_gruber.bg);
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
-    label(agent_editor.id ? "Edit Agent" : "New Agent", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
+    label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
+    const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
+    int scope_x = left + text_width(title, LABEL_SIZE) + DIALOG_PADDING;
+    if (scope) fitted_label(folder_name(scope), scope_x, y + header / 2, (int)close.x - scope_x,
+                            SMALL_TEXT_SIZE, clanker_gruber.muted);
     bool close_hover = control_hover(close, actions);
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
           close_hover ? clanker_gruber.accent : clanker_gruber.muted);
@@ -1904,7 +1936,7 @@ static void draw_editor(int bottom, bool accept_input) {
             agent_editor.confirm_delete = false;
             notice = NULL;
         } else if (submit) {
-            queue_action(AGENT_DELETE, agent_editor.id);
+            if (queue_action(AGENT_DELETE, agent_editor.id)) queued.namespace_id = agent_editor.namespace_id;
         }
     } else if (click(close_hover) || cancel) {
         close_editor();
@@ -2100,7 +2132,120 @@ static void draw_settings(int bottom, bool accept_input) {
     if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) settings_open = false;
 }
 
-typedef struct { uint32_t id; int y; } Agent_Tooltip;
+static int folder_path_order(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void open_folder_picker(const char *path) {
+    char *copy = strdup(path);
+    if (!copy || !DirectoryExists(copy)) {
+        free(copy);
+        notice = "Could not open the folder.";
+        return;
+    }
+    close_folder_picker();
+    folder_picker.path = copy;
+    folder_picker.files = LoadDirectoryFiles(copy);
+    char **paths = folder_picker.files.paths;
+    for (unsigned int i = 0; i < folder_picker.files.count; ++i) {
+        if (!DirectoryExists(paths[i])) continue;
+        char *entry = paths[i];
+        paths[i] = paths[folder_picker.count];
+        paths[folder_picker.count++] = entry;
+    }
+    if (folder_picker.count > 1) qsort(paths, folder_picker.count, sizeof *paths, folder_path_order);
+    notice = NULL;
+}
+
+static void draw_folder_picker(int bottom, bool accept_input) {
+    int width = clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH), x = (GetScreenWidth() - width) / 2;
+    int header = 52, footer = 86;
+    int rows = clamp((bottom - header - footer - 76) / FOLDER_PICKER_ROW_HEIGHT, 1, FOLDER_PICKER_MAX_ROWS);
+    int height = header + 48 + rows * FOLDER_PICKER_ROW_HEIGHT + footer;
+    int y = clamp((bottom - height) / 2, 0, bottom), left = x + DIALOG_PADDING, right = x + width - DIALOG_PADDING;
+    int list_y = y + header + 48, inner = right - left;
+    bool enabled = accept_input && !action_pending();
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
+    DrawRectangle(x, y, width, height, clanker_gruber.bg);
+    DrawRectangle(x, y, width, header, clanker_gruber.panel);
+    DrawRectangleLinesEx((Rectangle){x, y, width, height}, 1, clanker_gruber.border);
+    label("Add Folder", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    bool parent = strcmp(folder_picker.path, "/") != 0;
+    bool up = action_button((Rectangle){left, y + header + 7, 48, 34}, "Up", enabled && parent, BUTTON_NORMAL);
+    if (parent && (up || (enabled && IsKeyPressed(KEY_BACKSPACE)))) {
+        open_folder_picker(GetPrevDirectoryPath(folder_picker.path));
+        return;
+    }
+    fitted_label(folder_picker.path, left + 58, y + header + 24, inner - 58, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    if (enabled && folder_picker.count) {
+        int last = (int)folder_picker.count - 1;
+        int movement = IsKeyPressed(KEY_DOWN) - IsKeyPressed(KEY_UP);
+        folder_picker.selected = clamp(folder_picker.selected + movement, 0, last);
+        if (movement) folder_picker.top = clamp(folder_picker.top, folder_picker.selected - rows + 1, folder_picker.selected);
+        if (IsKeyPressed(KEY_RIGHT)) {
+            open_folder_picker(folder_picker.files.paths[folder_picker.selected]);
+            return;
+        }
+        if (CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, list_y, inner, rows * FOLDER_PICKER_ROW_HEIGHT}))
+            folder_picker.top -= (int)GetMouseWheelMove();
+        folder_picker.top = clamp(folder_picker.top, 0, clamp(last + 1 - rows, 0, last));
+    }
+    if (!folder_picker.count) label("No subfolders", left, list_y + FOLDER_PICKER_ROW_HEIGHT / 2,
+                                    SMALL_TEXT_SIZE, clanker_gruber.muted);
+    for (int i = 0; i < rows && (unsigned int)(folder_picker.top + i) < folder_picker.count; ++i) {
+        int index = folder_picker.top + i;
+        const char *path = folder_picker.files.paths[index];
+        Rectangle row = {left, list_y + i * FOLDER_PICKER_ROW_HEIGHT, inner, FOLDER_PICKER_ROW_HEIGHT};
+        bool hover = control_hover(row, enabled), selected = index == folder_picker.selected;
+        if (hover || selected) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.surface);
+        fitted_label(folder_name(path), left + 8, (int)row.y + FOLDER_PICKER_ROW_HEIGHT / 2, inner - 16,
+                     SMALL_TEXT_SIZE, selected ? clanker_gruber.accent : clanker_gruber.text);
+        if (click(hover)) { open_folder_picker(path); return; }
+    }
+    int buttons_y = y + height - 46;
+    if (notice) fitted_label(notice, left, buttons_y - 15, inner, SMALL_TEXT_SIZE, clanker_gruber.accent);
+    bool cancel = action_button((Rectangle){left, buttons_y, 84, 34}, "Cancel", enabled, BUTTON_NORMAL);
+    bool add = action_button((Rectangle){right - 132, buttons_y, 132, 34}, "Add Folder", enabled, BUTTON_PRIMARY);
+    if (cancel || (enabled && IsKeyPressed(KEY_ESCAPE))) { close_folder_picker(); notice = NULL; }
+    else if ((add || (enabled && IsKeyPressed(KEY_ENTER))) && queue_action(AGENT_ADD_FOLDER, 0)) {
+        queued.prompt = folder_picker.path;
+        notice = NULL;
+    }
+}
+
+typedef struct { const Agent_Summary *agent; const char *text; int y; } Agent_Tooltip;
+
+static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t id, Agent_Namespace_View folder,
+                                           bool enabled, bool interactive) {
+    Rectangle row = {left, y, width, SIDEBAR_ROW_HEIGHT};
+    int cy = y + SIDEBAR_ROW_HEIGHT / 2;
+    Rectangle plus = {left + width - 34, cy - 13, 30, 26};
+    bool hover = control_hover(row, interactive), add_hover = hover && CheckCollisionPointRec(GetMousePosition(), plus);
+    if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+    if (add_hover && folder.available) DrawRectangleRec(plus, clanker_gruber.surface);
+    Color color = id == view.namespace_id ? clanker_gruber.accent :
+                  folder.available ? clanker_gruber.text : clanker_gruber.disabled;
+    int arrow_x = left + 9, folder_x = left + 21;
+    if (folder.expanded) {
+        DrawLine(arrow_x - 3, cy - 2, arrow_x, cy + 2, color);
+        DrawLine(arrow_x, cy + 2, arrow_x + 3, cy - 2, color);
+    } else {
+        DrawLine(arrow_x - 2, cy - 4, arrow_x + 2, cy, color);
+        DrawLine(arrow_x + 2, cy, arrow_x - 2, cy + 4, color);
+    }
+    DrawRectangleLines(folder_x, cy - 3, 14, 9, color);
+    DrawLine(folder_x, cy - 5, folder_x + 5, cy - 5, color);
+    DrawLine(folder_x, cy - 5, folder_x, cy - 3, color);
+    fitted_label(folder_name(folder.path), left + 42, cy, (int)plus.x - left - 46,
+                 GetScreenWidth() <= NARROW_WIDTH ? SMALL_TEXT_SIZE : LABEL_SIZE, color);
+    label("+", (int)plus.x + ((int)plus.width - text_width("+", LABEL_SIZE)) / 2, cy, LABEL_SIZE,
+          !folder.available ? clanker_gruber.disabled : add_hover ? clanker_gruber.accent : clanker_gruber.muted);
+    if (enabled && click(hover)) {
+        if (add_hover) { if (folder.available) open_editor(id, NULL); }
+        else if (queue_action(AGENT_TOGGLE_FOLDER, 0)) queued.namespace_id = id;
+    }
+    return hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} : (Agent_Tooltip){0};
+}
 
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     Agent_Tooltip tip = {0};
@@ -2108,14 +2253,22 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int x = GetScreenWidth() - sidebar_width, left = x + SIDEBAR_PADDING;
     int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
-    int total = (int)view.count + 1; // The last entry is New Agent.
-    int reserved = SIDEBAR_PADDING + 2 * SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT;
+    size_t namespaces = agent_namespaces_count(manager);
+    int total = (int)namespaces;
+    for (uint32_t id = 1; id <= namespaces; ++id) {
+        Agent_Namespace_View folder = agent_namespaces_view(manager, id);
+        if (folder.expanded) total += (int)folder.count;
+    }
+    int reserved = SIDEBAR_PADDING + 2 * (SETTINGS_GAP + SETTINGS_BUTTON_HEIGHT);
     int rows = clamp((bottom - reserved - list_y) / stride, 0, total);
     Rectangle panel = {x, 0, sidebar_width, bottom};
     DrawRectangleRec(panel, clanker_gruber.panel);
     label("Agents", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
-    int settings_y = list_y + rows * stride + 2 * SETTINGS_GAP;
-    if (action_button((Rectangle){left, settings_y, width, SETTINGS_BUTTON_HEIGHT},
+    bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
+    int add_y = list_y + rows * stride + SETTINGS_GAP;
+    if (action_button((Rectangle){left, add_y, width, SETTINGS_BUTTON_HEIGHT},
+                      "+ Add Folder", enabled, BUTTON_NORMAL)) open_folder_picker(GetWorkingDirectory());
+    if (action_button((Rectangle){left, add_y + SETTINGS_BUTTON_HEIGHT + SETTINGS_GAP, width, SETTINGS_BUTTON_HEIGHT},
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;
     Vector2 mouse = GetMousePosition();
@@ -2129,51 +2282,75 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         DrawRectangleRec((Rectangle){x + sidebar_width - SIDEBAR_PADDING / 2, list_y + offset, 2, thumb},
                          clanker_gruber.muted);
     }
-    bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
     bool narrow = GetScreenWidth() <= NARROW_WIDTH;
-    int gap = narrow ? 4 : 9;
-    for (int i = 0; i < rows; ++i) {
-        size_t row_index = (size_t)(sidebar_top + i);
-        int y = list_y + i * stride;
-        if (row_index == view.count) {
-            if (action_button((Rectangle){left, y + 8, width, 39}, "+ New Agent", enabled, BUTTON_NORMAL)) {
-                open_editor(0);
+    int gap = narrow ? 4 : 9, first = sidebar_top, end = first + rows, item = 0;
+    for (uint32_t ns = 1; ns <= namespaces && item < end; ++ns) {
+        Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
+        if (item >= first) {
+            Agent_Tooltip header = draw_namespace_header(left, list_y + (item - first) * stride, width, ns, folder,
+                                                          enabled, interactive);
+            if (header.text) tip = header;
+        }
+        ++item;
+        if (!folder.expanded) continue;
+        for (size_t i = 0; i < folder.count && item < end; ++i, ++item) {
+            if (item < first) continue;
+            const Agent_Summary *agent = agent_namespaces_agent(manager, ns, i);
+            int indent = SIDEBAR_FOLDER_INDENT, y = list_y + (item - first) * stride;
+            Rectangle row = {left + indent, y, width - indent, SIDEBAR_ROW_HEIGHT};
+            int cy = y + SIDEBAR_ROW_HEIGHT / 2;
+            Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
+            bool hover = interactive && CheckCollisionPointRec(mouse, row);
+            bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
+            bool selected = ns == view.namespace_id && agent->id == view.id;
+            over_control |= enabled && hover;
+            if (selected || hover) DrawRectangleRec(row, selected ? clanker_gruber.selected : clanker_gruber.hover);
+            DrawCircle(left + indent + 12, cy, 3.5f, agent_activity(agent).color);
+            const char *model = model_info(agent).model;
+            int name_x = left + indent + 16 + gap, model_size = SMALL_TEXT_SIZE;
+            int model_width = clamp(text_width(model, model_size), 0, (width - indent) / 2);
+            int model_x = (int)dots.x - gap - model_width;
+            fitted_label(agent->name, name_x, cy, model_x - gap - name_x, narrow ? SMALL_TEXT_SIZE : LABEL_SIZE,
+                         selected ? clanker_gruber.accent : clanker_gruber.text);
+            fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
+            for (int j = -1; j <= 1; ++j)
+                DrawCircle((int)dots.x + 10, cy + j * 5, 1.4f, dot_hover ? clanker_gruber.accent : clanker_gruber.muted);
+            if (hover && !dot_hover) tip = (Agent_Tooltip){.agent = agent, .y = y};
+            if (enabled && click(hover)) {
+                if (dot_hover) open_editor(ns, agent);
+                else if (!selected && queue_action(AGENT_GET, agent->id)) queued.namespace_id = ns;
             }
-            break;
-        }
-        const Agent_Summary *agent = &view.agents[row_index];
-        uint32_t id = agent->id;
-        Rectangle row = {left, y, width, SIDEBAR_ROW_HEIGHT};
-        int cy = y + SIDEBAR_ROW_HEIGHT / 2;
-        Rectangle dots = {left + width - 8 - 21, cy - 13, 21, 26};
-        bool hover = interactive && CheckCollisionPointRec(mouse, row);
-        bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
-        bool selected = id == view.id;
-        over_control |= enabled && hover;
-        if (selected || hover) DrawRectangleRec(row, selected ? clanker_gruber.selected : clanker_gruber.hover);
-        DrawCircle(left + 12, cy, 3.5f, agent_activity(agent).color);
-        const char *model = model_info(agent).model;
-        int name_x = left + 16 + gap, model_size = SMALL_TEXT_SIZE;
-        int model_width = clamp(text_width(model, model_size), 0, width / 2);
-        int model_x = (int)dots.x - gap - model_width;
-        fitted_label(agent->name, name_x, cy, model_x - gap - name_x, narrow ? SMALL_TEXT_SIZE : LABEL_SIZE,
-                     selected ? clanker_gruber.accent : clanker_gruber.text);
-        fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
-        for (int j = -1; j <= 1; ++j) {
-            DrawCircle((int)dots.x + 10, cy + j * 5, 1.4f, dot_hover ? clanker_gruber.accent : clanker_gruber.muted);
-        }
-        if (hover && !dot_hover) tip = (Agent_Tooltip){id, y};
-        if (enabled && click(hover)) {
-            if (dot_hover) open_editor(id);
-            else if (!selected) queue_action(AGENT_GET, id);
         }
     }
     return tip;
 }
 
 static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
-    const Agent_Summary *agent = agent_summary(tip.id);
-    if (!agent) return;
+    const Agent_Summary *agent = tip.agent;
+    if (!agent) {
+        int size = SMALL_TEXT_SIZE, padding = 8, step = size + 4;
+        int right = GetScreenWidth() - sidebar_width;
+        int cell = clamp(cell_width * size / BASE_TEXT_SIZE, 1, INT_MAX);
+        int width = clamp(text_width(tip.text, size) + 2 * padding, 1, right);
+        int columns = clamp((width - 2 * padding) / cell, 1, INT_MAX);
+        size_t length = strlen(tip.text), pos = 0;
+        int lines = 0;
+        while (pos < length) {
+            pos = bubble_row(tip.text, pos, length, columns);
+            if (pos < length && tip.text[pos] == '\n') ++pos;
+            ++lines;
+        }
+        int height = 2 * padding + lines * step, x = right - width, y = clamp(tip.y, 0, clamp(bottom - height, 0, bottom));
+        DrawRectangle(x, y, width, height, clanker_gruber.surface);
+        DrawRectangleLinesEx((Rectangle){x, y, width, height}, 1, clanker_gruber.border);
+        for (pos = 0, y += padding; pos < length; y += step) {
+            size_t end = bubble_row(tip.text, pos, length, columns);
+            label(TextFormat("%.*s", (int)(end - pos), tip.text + pos), x + padding, y + size / 2, size, clanker_gruber.text);
+            pos = end;
+            if (pos < length && tip.text[pos] == '\n') ++pos;
+        }
+        return;
+    }
     Model_Info info = model_info(agent);
     Activity activity = agent_activity(agent);
     int screen = GetScreenWidth();
@@ -2542,16 +2719,16 @@ static void draw_chat(int workspace_bottom) {
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
     if (!showing_question) draw_composer(editor, layout, agent, draft_enabled, modal);
     draw_burger(toggle, !modal);
-    if (tip.id && !modal) draw_agent_tooltip(tip, workspace_bottom);
+    if ((tip.agent || tip.text) && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }
 
 static void update(float delta_seconds) {
     if (!manager && !tried_manager) {
         tried_manager = true;
-        manager = agent_manager_create();
+        manager = agent_namespaces_open();
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
-    if (manager) agent_manager_tick(manager);
+    if (manager) agent_namespaces_tick(manager);
     connections_pump(&connections);
     poll_voice();
     if (!load_chat_fonts()) return;
@@ -2561,11 +2738,14 @@ static void update(float delta_seconds) {
     over_field = over_message = over_control = false;
     layout_chat();
     double now = GetTime();
-    bool editor_was_open = agent_editor.open, settings_was_open = settings_open;
+    bool editor_was_open = agent_editor.open, settings_was_open = settings_open, picker_was_open = folder_picker.path != NULL;
     draw_chat(bottom);
     if (settings_open) {
         over_control = false;
         draw_settings(bottom, settings_was_open);
+    } else if (folder_picker.path) {
+        over_control = false;
+        draw_folder_picker(bottom, picker_was_open);
     } else if (agent_editor.open) {
         over_control = false;
         draw_editor(bottom, editor_was_open);

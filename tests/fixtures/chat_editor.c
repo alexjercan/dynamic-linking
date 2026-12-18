@@ -51,7 +51,7 @@ static void set_editor_text(Aids_String_Builder *builder, const char *value) {
 }
 
 static void test_composer_actions(void) {
-    manager = agent_manager_create();
+    manager = agent_namespaces_open();
     assert(manager);
     view.id = 1;
     set_editor_text(&draft, "Keep this draft");
@@ -171,7 +171,7 @@ static void test_question_keys(void) {
 static void test_delete_reply(void) {
     view = (Agent_Reply){.id = 1, .count = 2, .agents = {{.id = 1}, {.id = 19}}};
     set_editor_text(&draft, "Keep the selected agent's draft");
-    open_editor(19);
+    open_editor(0, agent_summary(19));
     agent_editor.confirm_delete = true;
     Agent_Request request = {.command = AGENT_DELETE, .id = 19};
     Agent_Reply reply = view;
@@ -184,9 +184,25 @@ static void test_delete_reply(void) {
     accept_reply(&request, &reply, 0);
     assert(!agent_editor.open && view.id == 1 && !agent_summary(19));
     assert(strcmp(builder_text(&draft), "Keep the selected agent's draft") == 0);
-    open_editor(1);
+    open_editor(0, agent_summary(1));
     assert(agent_editor.open && !agent_editor.confirm_delete);
     close_editor();
+}
+
+static void test_namespace_switch(void) {
+    view = (Agent_Reply){.id = 1, .namespace_id = 1, .question = {.id = 1, .count = 1}};
+    sync_question_draft();
+    question_answers[0].choices = 1;
+    set_editor_text(&draft, "Old folder draft");
+    set_editor_text(&question_answers[0].text, "Old folder answer");
+    Agent_Reply reply = view;
+    reply.namespace_id = 2;
+    Agent_Request request = {.command = AGENT_GET, .id = 1, .namespace_id = 2};
+    accept_reply(&request, &reply, 0);
+    sync_question_draft();
+    assert(!*builder_text(&draft) && !*builder_text(&question_answers[0].text));
+    assert(!question_answers[0].choices && view.namespace_id == 2);
+    view = (Agent_Reply){0};
 }
 
 static void test_transcript_scroll(void) {
@@ -563,6 +579,7 @@ int main(int argc, char **argv) {
     test_composer_actions();
     test_question_keys();
     test_delete_reply();
+    test_namespace_switch();
     test_markdown();
     test_markdown_transcript();
     test_compact_tool_group();

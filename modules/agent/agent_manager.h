@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 12u
+#define AGENT_MANAGER_STATE_VERSION 13u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
 #define AGENT_LIMIT 32
@@ -88,6 +88,8 @@ enum Agent_Command {
     AGENT_ANSWER,
     AGENT_DISMISS_QUESTION,
     AGENT_COMPACT,
+    AGENT_ADD_FOLDER,
+    AGENT_TOGGLE_FOLDER,
 };
 
 enum Agent_Turn_State {
@@ -132,6 +134,7 @@ typedef struct {
     uint32_t question_id;
     Agent_Question_Answer answers[AGENT_QUESTION_LIMIT];
     uint32_t compact_threshold; // CREATE/EDIT: token count; zero disables Clanker's threshold.
+    uint32_t namespace_id, history_namespace; // Zero targets the active folder.
 } Agent_Request;
 
 typedef struct {
@@ -152,22 +155,28 @@ typedef struct {
     // Bytes [history_at, history_end) are committed; live bytes follow.
     uint64_t history_at, history_end, live_size;
     Agent_Question question;
+    uint32_t namespace_id;
 } Agent_Reply;
 
 typedef struct Agent_Manager Agent_Manager;
 
-/* Use on the window thread only. No callbacks are stored between calls. */
-Agent_Manager *agent_manager_create(void);
-/* Validate a handoff without changing live sessions or the workspace lock. */
-bool agent_manager_adopt(Agent_Manager *manager, uint32_t version);
-void agent_manager_tick(Agent_Manager *manager);
-/* Replaces the contents of the caller's initialized history builder with the
- * committed delta and live text, without a NUL terminator. A false result
- * means snapshot allocation failed; the command may already have run. */
-bool agent_manager_request(Agent_Manager *manager, const Agent_Request *request,
-                           Agent_Reply *reply, Aids_String_Builder *history);
-/* Final unload only. Stops and reaps children, then saves workspace state.
- * Do not call on state transfer. */
-void agent_manager_destroy(Agent_Manager *manager);
+typedef struct Agent_Namespaces Agent_Namespaces;
+typedef struct {
+    const char *path; // Borrowed from the registry.
+    size_t count;
+    bool expanded, available;
+} Agent_Namespace_View;
+
+/* Use on the window thread only. No callbacks are retained across reloads. */
+Agent_Namespaces *agent_namespaces_open(void);
+void agent_namespaces_destroy(Agent_Namespaces *spaces);
+void agent_namespaces_tick(Agent_Namespaces *spaces);
+size_t agent_namespaces_count(const Agent_Namespaces *spaces);
+Agent_Namespace_View agent_namespaces_view(const Agent_Namespaces *spaces, uint32_t id);
+const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint32_t id, size_t index);
+/* Replace history with the committed delta and live text. False means a
+ * snapshot allocation failed; the command may already have run. */
+bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *request,
+                              Agent_Reply *reply, Aids_String_Builder *history);
 
 #endif

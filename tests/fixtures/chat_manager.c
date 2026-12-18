@@ -40,7 +40,7 @@ static void pump_test_request(void) {
     Agent_Reply reply;
     Aids_String_Builder history;
     aids_string_builder_init(&history);
-    if (!agent_manager_request(manager, &request, &reply, &history)) {
+    if (!agent_namespaces_request(manager, &request, &reply, &history)) {
         test_error("Could not get a reply from the manager");
     } else {
         FILE *output = fopen(TEST_REPLY_TEMP, "wb");

@@ -21,9 +21,15 @@ CLI as a child process. The development shell provides the CLIs from
 [agent settings and tools notes](agent-settings.md) for details. Clanker agents
 can also use [Clanker MCP](agent-mcp.md) to work with each other.
 
-## Create an agent
+## Folders and agents
 
-1. Open the Agents menu on the right and click **+ New Agent**.
+Clanker opens the launch directory as a namespace in the Agents sidebar.
+Click **+ Add Folder**, browse to a directory, and click **Add Folder** in the
+picker. Aliases and symlinks to an existing folder do not add another entry.
+Click a folder header to expand or collapse it. Hover over the header for its
+full path. Agents run in their folder, not in the Clanker launch directory.
+
+1. Open the Agents menu on the right and click **+** on the folder header.
 2. Enter a name, then select Pi, Claude Code, or AGY under **Harness**.
 3. Select a model from that harness's list and choose a thinking level.
 4. Optionally enter an **Auto-compact at** threshold, such as `250K`.
@@ -141,15 +147,26 @@ queued peer messages, pending redirects, credentials, and child process state
 are not saved.
 
 Clanker stores state in `$XDG_STATE_HOME/clanker`. If `XDG_STATE_HOME` is unset,
-empty, or relative, it uses `~/.local/state/clanker`. Each workspace has a private
-subdirectory named for the SHA-256 hash of its canonical absolute launch
-path. Launching through a symlink uses the same workspace. Moving the workspace
-to a different path gives it a new state directory.
+empty, or relative, it uses `~/.local/state/clanker`. `namespaces.json` holds
+one folder list for all launch directories, with the expanded state of each
+folder and the last active folder for each launch directory. Use a separate
+state directory to test without using your normal folders or sessions:
 
-Clanker replaces `agents.json` atomically in that subdirectory. A workspace
-lock prevents a second Clanker instance from opening the same registry. The
-file contains chat text and tool details; do not share it. Clanker reports
-save errors in the terminal. An unclean exit does not save current changes.
+```fish
+set -l clanker_state (mktemp -d)
+env XDG_STATE_HOME=$clanker_state nix develop --command make run
+```
+
+Each folder keeps its existing private subdirectory, named for the SHA-256
+hash of its canonical absolute path. Launching through a symlink uses the
+same folder. Moving the folder gives it a new state directory. Each folder
+has its own agent IDs and MCP group. A workspace lock prevents a second
+instance from opening the same agent store. A listed folder that Clanker
+cannot open, such as a missing or locked folder, is dimmed.
+
+Clanker saves sidebar changes when they occur. It replaces each folder's
+`agents.json` atomically on clean exit. These files contain chat text and tool
+details; do not share them. Clanker reports save errors in the terminal.
 
 Restart Clanker to switch from the old workspace-local state location. Clanker
 does not read, import, or delete an old `.clanker/` directory in the workspace.
@@ -192,9 +209,10 @@ The editor test checks text editing, selection, the five-row limit, message
 layout, tool row expansion, and status filtering. The Xvfb test uses mock CLIs.
 It checks creation settings, independent conversations, tool activity and
 history, font loading, window resizing, and an in-flight reply across a UI reload.
-The workspace test checks XDG paths, separate workspaces, private atomic saves,
-the instance lock, exact session continuation for all three harnesses, and
-unavailable sessions.
+The workspace test checks XDG paths, shared folder lists, canonical folder
+deduplication, working directory isolation for all three harnesses, separate
+agent and MCP groups, private atomic saves, workspace locks, and exact session
+continuation.
 The MCP test checks per-harness registration, immediate Claude creation,
 authorization, message queues, and reload with a live session. The voice test
 uses a mock recorder and local HTTP server. It checks WAV uploads, API errors,

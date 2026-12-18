@@ -9,10 +9,10 @@ import stat
 import subprocess
 
 from test_chat import (
-    CHAT_FIXTURE, COMPACT, CREATE, DELETE, GET, LIST, PROMPT, chat_window,
+    ADD_FOLDER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
     context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
 )
-from test_mcp import Mcp, SEND
+from test_mcp import LIST_AGENTS, Mcp, SEND
 from test_reload import send, wait_for
 
 
@@ -267,11 +267,75 @@ def test_workspace(work, display, state_home):
     assert launches(build) == before_failures
 
 
+def test_namespaces(root, display, state_home):
+    extra = root.parent / "extra namespace"
+    alias = root.parent / "extra alias"
+    prepare_chat_workspace(root)
+    prepare_chat_workspace(extra)
+    alias.symlink_to(extra, target_is_directory=True)
+    root_build, extra_build = root / "build", extra / "build"
+    catalog = state_home / "clanker" / "namespaces.json"
+    with start(root, display, "namespaces", state_home):
+        first = request(root_build, LIST)
+        assert first.ok and first.namespace_id == 1 and not first.count
+        before = json.loads(catalog.read_bytes())["folders"]
+        assert before == [{"path": str(root), "expanded": True}]
+        added = request(root_build, ADD_FOLDER, prompt=os.fsencode(alias))
+        assert added.ok and added.namespace_id == 1
+        duplicate = request(root_build, ADD_FOLDER, prompt=os.fsencode(extra))
+        assert not duplicate.ok and b"already" in duplicate.status
+        assert not request(root_build, ADD_FOLDER, prompt=os.fsencode(root / "missing")).ok
+        assert request(root_build, TOGGLE_FOLDER, namespace_id=2).ok
+
+        a = request(root_build, CREATE, name=b"Root Pi", namespace_id=1, **CONFIGS["pi"])
+        assert a.ok and a.id == 1 and a.namespace_id == 1
+        prompt(root_build, 1, b"Only in root", b"pi turn 1: Only in root")
+        old = request(root_build, GET, 1)
+        for id, (provider, config) in enumerate(CONFIGS.items(), 1):
+            child = request(root_build, CREATE, name=provider.encode(), namespace_id=2, **config)
+            assert child.ok and child.namespace_id == 2 and child.id == id
+            prompt(root_build, id, b"Only in extra", f"{provider} turn 1: Only in extra".encode())
+        assert len(launches(root_build)) == 1
+        assert [line.split()[0] for line in launches(extra_build)] == list(CONFIGS)
+        assert [a["name"] for a in Mcp(root_build, 0, "pi").tool(LIST_AGENTS, {})["agents"]] == ["Root Pi"]
+        assert [a["name"] for a in Mcp(extra_build, 0, "pi").tool(LIST_AGENTS, {})["agents"]] == list(CONFIGS)
+        saved = json.loads(catalog.read_bytes())["folders"]
+        assert [entry["path"] for entry in saved] == [str(root), str(extra)]
+        assert saved[1]["expanded"] is False
+
+        same_id = request(root_build, GET, 1, namespace_id=2, history_namespace=1,
+                          history_id=1, history_at=old.history_end)
+        assert same_id.namespace_id == 2 and same_id.history_at == 0
+        assert b"Only in extra" in same_id.transcript and b"Only in root" not in same_id.transcript
+        root_again = request(root_build, GET, 1, namespace_id=1)
+        assert b"Only in root" in root_again.transcript and b"Only in extra" not in root_again.transcript
+        edited = request(root_build, EDIT, 1, namespace_id=2, name=b"Extra Pi", **CONFIGS["pi"])
+        assert edited.ok and edited.namespace_id == 1 and edited.agent(1).name == b"Root Pi"
+        assert request(root_build, GET, 1, namespace_id=2).agent(1).name == b"Extra Pi"
+
+    assert stat.S_IMODE(catalog.stat().st_mode) == 0o600
+    assert len(json.loads(state_file(state_home, root).read_bytes())["agents"]) == 1
+    assert len(json.loads(state_file(state_home, extra).read_bytes())["agents"]) == 3
+    with start(root, display, "namespaces-reopened", state_home):
+        opened = request(root_build, GET)
+        assert opened.ok and opened.namespace_id == 2 and opened.id == 1 and opened.agent(1).name == b"Extra Pi"
+        assert b"Only in extra" in opened.transcript
+        assert json.loads(catalog.read_bytes())["folders"][1]["expanded"] is False
+        prompt(root_build, 1, b"Resume extra", b"pi turn 2: Resume extra")
+        assert session_open(extra_build, 3) == {**session_open(extra_build, 0), "resume": True}
+    with start(extra, display, "namespaces-shared", state_home):
+        opened = request(extra_build, GET)
+        assert opened.namespace_id == 2 and opened.agent(1).name == b"Extra Pi"
+        other = request(extra_build, GET, 1, namespace_id=1)
+        assert other.namespace_id == 1 and b"Only in root" in other.transcript
+
+
 def main():
     with chat_window() as (work, display, state_home):
         test_workspace(work, display, state_home)
         test_default_path(work, display)
-    print("PASS: XDG paths, isolated workspaces, private atomic saves, canonical locks, and exact provider resume")
+        test_namespaces(work.parent / "namespace root", display, state_home / "namespace-tests")
+    print("PASS: workspace and namespace persistence, canonical deduplication, working directory isolation, and provider resume")
 
 
 if __name__ == "__main__":

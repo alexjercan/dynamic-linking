@@ -21,6 +21,9 @@
 #define WORKSPACE_LOCK "agents.lock"
 #define WORKSPACE_STATE "agents.json"
 #define WORKSPACE_TEMP "agents.tmp"
+#define CATALOG_LOCK "namespaces.lock"
+#define CATALOG_STATE "namespaces.json"
+#define CATALOG_TEMP "namespaces.tmp"
 
 static bool private_type(const struct stat *info, mode_t type) {
     return (info->st_mode & S_IFMT) == type && info->st_uid == geteuid() &&
@@ -105,23 +108,34 @@ static bool workspace_key(const char *cwd, char key[WORKSPACE_KEY_SIZE]) {
     return true;
 }
 
+static bool lock_state(Agent_Workspace *workspace, const char *name) {
+    if (workspace->directory < 0) return false;
+    struct stat info;
+    workspace->lock = openat(workspace->directory, name,
+                             O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    return workspace->lock >= 0 && private_fd(workspace->lock, S_IFREG, &info) &&
+           flock(workspace->lock, LOCK_EX | LOCK_NB) == 0;
+}
+
 bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd) {
     *workspace = (Agent_Workspace){.directory = -1, .lock = -1};
     char key[WORKSPACE_KEY_SIZE];
     if (!workspace_key(cwd, key)) return false;
     int root = descend(open_state_home(), APP_STATE_DIRECTORY, true);
     workspace->directory = descend(root, key, true);
-    if (workspace->directory < 0) return false;
-    struct stat info;
-    workspace->lock = openat(workspace->directory, WORKSPACE_LOCK,
-                             O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
-    return workspace->lock >= 0 && private_fd(workspace->lock, S_IFREG, &info) &&
-           flock(workspace->lock, LOCK_EX | LOCK_NB) == 0;
+    return lock_state(workspace, WORKSPACE_LOCK);
+}
+
+bool agent_namespace_catalog_open(Agent_Workspace *workspace) {
+    *workspace = (Agent_Workspace){.directory = descend(open_state_home(), APP_STATE_DIRECTORY, true),
+                                  .lock = -1, .catalog = true};
+    return lock_state(workspace, CATALOG_LOCK);
 }
 
 bool agent_workspace_read(Agent_Workspace workspace, struct json_object **state) {
     *state = NULL;
-    int fd = openat(workspace.directory, WORKSPACE_STATE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    const char *name = workspace.catalog ? CATALOG_STATE : WORKSPACE_STATE;
+    int fd = openat(workspace.directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return errno == ENOENT;
     struct stat info;
     bool ok = false;
@@ -175,9 +189,11 @@ bool agent_workspace_write(Agent_Workspace workspace, struct json_object *state)
         errno = EFBIG;
         return false;
     }
+    const char *name = workspace.catalog ? CATALOG_STATE : WORKSPACE_STATE;
+    const char *temp = workspace.catalog ? CATALOG_TEMP : WORKSPACE_TEMP;
     // Only the lock holder uses this name. A leftover temporary file is not state.
-    if (unlinkat(workspace.directory, WORKSPACE_TEMP, 0) != 0 && errno != ENOENT) return false;
-    int fd = openat(workspace.directory, WORKSPACE_TEMP,
+    if (unlinkat(workspace.directory, temp, 0) != 0 && errno != ENOENT) return false;
+    int fd = openat(workspace.directory, temp,
                     O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return false;
     int error = 0;
@@ -192,11 +208,11 @@ bool agent_workspace_write(Agent_Workspace workspace, struct json_object *state)
     }
     if (!error && fsync(fd) != 0) error = errno;
     if (close(fd) != 0 && !error) error = errno;
-    if (!error && renameat(workspace.directory, WORKSPACE_TEMP, workspace.directory, WORKSPACE_STATE) != 0)
+    if (!error && renameat(workspace.directory, temp, workspace.directory, name) != 0)
         error = errno;
     if (!error && fsync(workspace.directory) != 0) error = errno;
     if (!error) return true;
-    unlinkat(workspace.directory, WORKSPACE_TEMP, 0);
+    unlinkat(workspace.directory, temp, 0);
     errno = error;
     return false;
 }
