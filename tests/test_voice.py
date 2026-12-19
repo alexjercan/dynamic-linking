@@ -23,6 +23,7 @@ PCM = b"\x34\x12\xcc\xed" * 24000
 TAIL = PCM[:800]
 RECORDER = "pw-record"
 PCM_PATH = "CLANKER_TEST_VOICE_PCM"
+MIC_MISSING = "CLANKER_TEST_MIC_MISSING"
 KEY_ENV = "CLANKER_TEST_TRANSCRIPTION_KEY"
 FRAME_LIMIT = 1
 SERVER_LIMIT = 5
@@ -35,7 +36,9 @@ def load_voice(library):
         for name, result in (("start", c_int), ("stop", None), ("frame", c_char_p), ("draft", c_char_p),
                              ("buffered", c_size_t), ("active", c_bool), ("change_agent", None),
                              ("question_start", c_int), ("question_stop", None), ("answer", c_char_p),
-                             ("other_answer", c_char_p), ("capture_error", c_char_p)):
+                             ("other_answer", c_char_p), ("capture_error", c_char_p),
+                             ("health_refresh", None), ("health_pending", c_bool),
+                             ("health_issue", c_char_p), ("microphone_issue", c_char_p), ("service_issue", c_char_p)):
             func = getattr(module, f"test_voice_{name}")
             func.restype = result
             func.argtypes = []
@@ -43,6 +46,9 @@ def load_voice(library):
         module.configure = module.test_voice_configure
         module.configure.restype = c_bool
         module.configure.argtypes = [c_char_p, c_char_p, c_char_p]
+        module.health_save = module.test_voice_health_save
+        module.health_save.restype = None
+        module.health_save.argtypes = [c_char_p]
         yield module
     finally:
         dlclose(module._handle)
@@ -74,6 +80,7 @@ def assert_reaped(pid):
 
 def test_voice(work):
     requests = []
+    validations = []
     uploaded = [Event(), Event()]
     disconnected = [Event(), Event()]
     responses = iter(((200, b'{"text":" hello world "}'), (200, b'{"text":"again"}'),
@@ -88,6 +95,13 @@ def test_voice(work):
             data = self.rfile.read(int(self.headers["Content-Length"]))
             mime = BytesParser(policy=policy.default).parsebytes(
                 f'Content-Type: {self.headers["Content-Type"]}\r\n\r\n'.encode() + data)
+            if self.path.startswith("/check/"):
+                validations.append((self.path, self.headers["Authorization"], mime))
+                status, body = (401, b'{"error":"test-transcription-token"}') if self.path.endswith("/auth") else (200, b'{"text":""}')
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+                return
             requests.append((self.path, self.headers["Authorization"], mime))
             status, body = next(responses)
             if status is None:
@@ -116,6 +130,8 @@ from pathlib import Path
 import signal
 import sys
 assert sys.argv[1:] == ["--raw", "--format", "s16", "--rate", "16000", "--channels", "1", "-"]
+if os.getenv({MIC_MISSING!r}):
+    sys.exit(1)
 sys.stdout.buffer.write(Path(os.environ[{PCM_PATH!r}]).read_bytes())
 sys.stdout.buffer.flush()
 signal.pause()
@@ -137,6 +153,10 @@ signal.pause()
                 with load_voice(library) as voice:
                     with patch.dict(os.environ, {"PATH": str(work / "empty-path")}):
                         assert b"pw-record" in voice.capture_error()
+                        voice.health_refresh()
+                        assert not voice.health_pending()
+                        assert b"pw-record" in voice.health_issue()
+                        assert b"not configured" in voice.service_issue()
                     assert voice.capture_error() is None
                     assert not voice.configure(b"file:///tmp/voice", b"", b"")
                     assert voice.configure(url.encode(), b"test-model", KEY_ENV.encode())
@@ -176,6 +196,36 @@ signal.pause()
                         until(lambda: error in (frame(voice) or b""), error)
                         assert not voice.active() and voice.draft() == b""
                         assert_reaped(pid)
+
+                    healthy_url = f"http://127.0.0.1:{server.server_port}/check/healthy".encode()
+                    auth_url = f"http://127.0.0.1:{server.server_port}/check/auth".encode()
+
+                    def health_finished():
+                        start = time.monotonic()
+                        pending = voice.health_pending()
+                        assert time.monotonic() - start < FRAME_LIMIT
+                        return not pending
+
+                    with patch.dict(os.environ, {MIC_MISSING: "1"}):
+                        voice.health_save(healthy_url)
+                        assert voice.health_pending()
+                        voice.health_save(auth_url)  # Saving again while the first check runs has no effect.
+                        until(health_finished, "endpoint working without a microphone")
+                        assert voice.service_issue() is None
+                        assert b"Microphone not detected" in voice.health_issue()
+                        assert b"Microphone not detected" in voice.microphone_issue()
+                    voice.health_refresh()
+                    until(health_finished, "reopen refresh finds a usable microphone and the saved endpoint")
+                    assert voice.health_issue() is None
+                    voice.health_save(auth_url)
+                    until(health_finished, "failed endpoint authentication")
+                    assert b"authentication failed (HTTP 401)" in voice.health_issue()
+                    assert b"test-transcription-token" not in voice.health_issue()
+                    voice.health_save(healthy_url)
+                    until(health_finished, "corrected endpoint")
+                    assert voice.health_issue() is None
+                    # Preserve the endpoint used by the remaining capture tests.
+                    assert voice.configure(url.encode(), b"test-model", KEY_ENV.encode())
 
                     def start_slow(index):
                         pid = voice.start()
@@ -221,9 +271,15 @@ signal.pause()
         with wave.open(BytesIO(parts["file"].get_payload(decode=True))) as audio:
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
             assert audio.readframes(audio.getnframes()) == pcm
+    assert [path for path, _, _ in validations] == ["/check/healthy", "/check/healthy", "/check/auth", "/check/healthy"]
+    for _, authorization, mime in validations:
+        assert authorization == "Bearer test-transcription-token"
+        parts = {p.get_param("name", header="Content-Disposition"): p for p in mime.iter_parts()}
+        with wave.open(BytesIO(parts["file"].get_payload(decode=True))) as audio:
+            assert audio.readframes(audio.getnframes()) == bytes(16000 * 2)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="clanker-voice-") as temp:
         test_voice(Path(temp))
-    print("PASS: WAV uploads, question dictation, response errors, and cancellation on selection and unload")
+    print("PASS: WAV uploads, microphone and endpoint health, saved settings, dictation and cancellation")

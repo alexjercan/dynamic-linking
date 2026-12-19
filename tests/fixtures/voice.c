@@ -19,6 +19,36 @@ const char *test_voice_capture_error(void) {
     return voice_capture_unavailable();
 }
 
+void test_voice_health_refresh(void) {
+    voice_settings_read = voice_settings_load(&voice_settings);
+    voice_microphone_start(&microphone_check);
+    voice_validation_start(&speech_check, &voice_settings);
+}
+
+void test_voice_health_save(const char *url) {
+    voice_editor.draft = voice_settings;
+    snprintf(voice_editor.draft.url, sizeof voice_editor.draft.url, "%s", url);
+    save_dictation_settings();
+}
+
+bool test_voice_health_pending(void) {
+    voice_microphone_poll(&microphone_check);
+    voice_validation_poll(&speech_check);
+    return microphone_check.checking || microphone_check.queued || speech_check.request;
+}
+
+const char *test_voice_health_issue(void) {
+    return dictation_health().issue;
+}
+
+const char *test_voice_microphone_issue(void) {
+    return microphone_health().issue;
+}
+
+const char *test_voice_service_issue(void) {
+    return speech_health().issue;
+}
+
 // Drive the chat voice lifecycle without a window or a real microphone.
 pid_t test_voice_start(void) {
     notice = NULL;

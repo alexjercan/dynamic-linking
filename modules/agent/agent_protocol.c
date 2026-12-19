@@ -13,10 +13,7 @@
 
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
-#define PI_BIN "pi"
 #define CODEX_MCP_SETTING "mcp_servers." AGENT_MCP_NAME
-#define NODE_BIN "node"
-#define PI_ENTRY_ENV "CLANKER_PI_ENTRY"
 #define AGY_BIN "agy"
 
 /* CLI arguments. */
@@ -467,7 +464,7 @@ const char *agent_protocol_unavailable(const char *provider, const char *resourc
             Platform_File *script = platform_path_is_absolute(entry) ? platform_file_open(entry, NULL) : NULL;
             if (!script) return PI_ENTRY_ENV " must point to the Pi CLI script.";
             platform_file_close(script);
-            if (!platform_executable_available(NODE_BIN)) return "Put Node.js on PATH to use " PI_ENTRY_ENV ".";
+            if (!platform_executable_available(PI_NODE_BIN)) return "Put Node.js on PATH to use " PI_ENTRY_ENV ".";
         } else if (!platform_executable_available(PI_BIN)) {
 #ifdef _WIN32
             return "Install Pi and set " PI_ENTRY_ENV " to its CLI script.";
@@ -561,7 +558,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
             Platform_File *script = platform_file_open(entry, NULL);
             if (!script) break;
             platform_file_close(script);
-            *argv++ = NODE_BIN;
+            *argv++ = PI_NODE_BIN;
         }
         SET_ARGV(argv, entry ? entry : PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
                  resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,

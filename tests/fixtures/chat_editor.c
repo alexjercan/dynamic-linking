@@ -337,6 +337,50 @@ static void test_auto_compact_threshold(void) {
     assert(strcmp(label, "300K / 1M (30%)") == 0);
 }
 
+static void test_settings_health(void) {
+    size_t codex = harness_index(AGENT_PROVIDER_CODEX);
+    const char *previous = harness_unavailable[codex];
+    ConnectionAccount account = {.status = CONNECTION_CONNECTED, .quota_count = 1,
+                                 .quotas = {{100, 604800, 1835481600}}};
+    harness_unavailable[codex] = NULL;
+    Settings_Health health = provider_health(AGENT_PROVIDER_CODEX, &account);
+    assert(!health.issue && !health.checking);
+    Rectangle box = {0, 0, 600, 0};
+    int with_quota = layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL);
+    char reset[96];
+    assert(format_quota_reset(reset, sizeof reset, account.quotas[0].reset_unix, (time_t)account.quotas[0].reset_unix));
+    assert(!strncmp(reset, "Resets at ", sizeof "Resets at " - 1));
+    account.quota_count = 0;
+    assert(with_quota - layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL)
+           == SETTINGS_GAP + SETTINGS_QUOTA_HEIGHT);
+    account.status = CONNECTION_CHECKING;
+    assert(provider_health(AGENT_PROVIDER_CODEX, &account).checking);
+    account.status = CONNECTION_SIGNED_OUT;
+    assert(strstr(provider_health(AGENT_PROVIDER_CODEX, &account).issue, "Sign in"));
+    account.status = CONNECTION_CONNECTED;
+    harness_unavailable[codex] = "Install Codex.";
+    assert(!strcmp(provider_health(AGENT_PROVIDER_CODEX, &account).issue, "Install Codex."));
+    harness_unavailable[codex] = previous;
+
+    settings_open = true;
+    settings_page = SETTINGS_HEALTH;
+    settings_scroll = 40;
+    open_dictation_settings();
+    assert(settings_open && settings_page == SETTINGS_DICTATION && !settings_scroll);
+    leave_settings_page();
+    assert(settings_open && settings_page == SETTINGS_HEALTH && settings_scroll == 40);
+    open_dictation_settings();
+    close_settings();
+    assert(!settings_open);
+    settings_open = true;
+    settings_page = SETTINGS_HEALTH;
+    close_settings();
+    assert(!settings_open);
+    settings_open = true;
+    leave_settings_page();
+    assert(!settings_open);
+}
+
 static bool has_glyph(const Aids_Array *cells, int cp, unsigned style) {
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)cells->items;
     for (size_t i = 0; i < cells->count; ++i) {
@@ -860,5 +904,6 @@ int main(int argc, char **argv) {
     test_compact_tool_group();
     test_tool_reports();
     test_auto_compact_threshold();
+    test_settings_health();
     puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");
 }

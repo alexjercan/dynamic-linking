@@ -42,6 +42,15 @@
 #define AGY_REMAINING "remaining_fraction"
 #define AGY_RESET "reset_time"
 #define AGY_SIGN_IN_ERROR "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
+#define PI_AUTH "auth"
+#define PI_AUTH_CHECK "check"
+#define PI_AUTH_MODEL "--model"
+#define PI_AUTH_NO_REFRESH "--no-refresh"
+#define PI_AUTH_JSON "--json"
+#define PI_AUTH_STATUS "status"
+#define PI_AUTH_READY "ready"
+#define PI_AUTH_NOT_READY "not_ready"
+#define PI_AUTH_NOT_READY_EXIT 1
 
 #define CONTROL_TYPE "type"
 #define CONTROL_REQUEST "control_request"
@@ -91,7 +100,9 @@ enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_INPUT_CAP = 1024, PROBE_READ_CAP = 16
        PROBE_LINES_PER_FRAME = 16, SECONDS_PER_MINUTE = 60,
        SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE, SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR };
 
-typedef enum { CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE, STOPPED } ProbePhase;
+typedef enum {
+    CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE, PI_AUTH_PROBE, STOPPED
+} ProbePhase;
 
 struct ConnectionProbe {
     Platform_Process *process;
@@ -392,6 +403,15 @@ static bool agy_start(Probe *probe)
     return probe_spawn(probe, argv, false);
 }
 
+static bool pi_start(Probe *probe)
+{
+    char *entry = getenv(PI_ENTRY_ENV);
+    if (entry && !platform_path_is_absolute(entry)) return false;
+    char *argv[] = {PI_NODE_BIN, entry ? entry : PI_BIN, PI_AUTH, PI_AUTH_CHECK, PI_AUTH_MODEL,
+                    PI_GEMMA_MODEL, PI_AUTH_NO_REFRESH, PI_AUTH_JSON, NULL};
+    return probe_spawn(probe, entry ? argv : argv + 1, false);
+}
+
 static void agy_usage_document(ConnectionAccount *account, Aids_String_Slice text, int exit_status)
 {
     if (exit_status != 0) {
@@ -435,6 +455,13 @@ static bool probe_document(Probe *probe, ConnectionAccount *account)
         return false;
     }
     json_object *result = probe_json(text);
+    if (probe->phase == PI_AUTH_PROBE) {
+        if (code == 0 && probe_string_is(result, PI_AUTH_STATUS, PI_AUTH_READY)) account->status = CONNECTION_CONNECTED;
+        if (code == PI_AUTH_NOT_READY_EXIT && probe_string_is(result, PI_AUTH_STATUS, PI_AUTH_NOT_READY))
+            account->status = CONNECTION_SIGNED_OUT;
+        json_object_put(result);
+        return false;
+    }
     json_object *logged_in = probe_field(result, CLAUDE_LOGGED_IN, json_type_boolean);
     if (logged_in) {
         bool connected = json_object_get_boolean(logged_in);
@@ -455,7 +482,8 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
         if (probe->sent == probe->queued) probe->sent = probe->queued = 0;
     }
     if (!probe_read(probe)) return false;
-    if (probe->phase == CLAUDE_AUTH_PROBE || probe->phase == AGY_USAGE_PROBE) return probe_document(probe, account);
+    if (probe->phase == CLAUDE_AUTH_PROBE || probe->phase == AGY_USAGE_PROBE || probe->phase == PI_AUTH_PROBE)
+        return probe_document(probe, account);
     if (probe->queued > 0) return probe->output_open;
     for (unsigned int i = 0; i < PROBE_LINES_PER_FRAME; i++) {
         Aids_String_Slice line;
@@ -481,7 +509,15 @@ static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase pha
     if (!probe) return;
     probe->deadline_ms = now + CONNECTION_TIMEOUT_MS;
     probe->phase = phase;
-    if (!(phase == CODEX_INIT ? codex_start(probe) : phase == AGY_USAGE_PROBE ? agy_start(probe) : claude_auth_start(probe))) {
+    bool started = false;
+    switch (phase) {
+    case CODEX_INIT: started = codex_start(probe); break;
+    case CLAUDE_AUTH_PROBE: started = claude_auth_start(probe); break;
+    case AGY_USAGE_PROBE: started = agy_start(probe); break;
+    case PI_AUTH_PROBE: started = pi_start(probe); break;
+    default: break;
+    }
+    if (!started) {
         free(probe);
         return;
     }
@@ -510,15 +546,17 @@ void connections_start(Connections *state)
     probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now);
     probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now);
     probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now);
+    probe_start(&state->pi_probe, &state->pi, PI_AUTH_PROBE, now);
 }
 
 void connections_pump(Connections *state)
 {
-    if (!state->codex_probe && !state->claude_probe && !state->agy_probe) return;
+    if (!state->codex_probe && !state->claude_probe && !state->agy_probe && !state->pi_probe) return;
     int64_t now = platform_monotonic_ms();
     probe_pump(&state->codex_probe, &state->codex, now);
     probe_pump(&state->claude_probe, &state->claude, now);
     probe_pump(&state->agy_probe, &state->agy, now);
+    probe_pump(&state->pi_probe, &state->pi, now);
 }
 
 bool connection_probe_running(const ConnectionProbe *probe)
@@ -528,7 +566,7 @@ bool connection_probe_running(const ConnectionProbe *probe)
 
 void connections_destroy(Connections *state)
 {
-    Probe *probes[] = {state->codex_probe, state->claude_probe, state->agy_probe};
+    Probe *probes[] = {state->codex_probe, state->claude_probe, state->agy_probe, state->pi_probe};
     for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
         if (probes[i] && probes[i]->phase != STOPPED) probe_kill(probes[i]);
     }

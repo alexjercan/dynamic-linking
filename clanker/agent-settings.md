@@ -2,10 +2,9 @@
 
 ## Login and settings
 
-Open **Settings** from the Projects sidebar. Clanker checks connections once
-when the dialog opens. Close and reopen it to check again. If a probe is still
-running, Clanker continues it instead of starting another. Clanker does not
-poll provider accounts in the background.
+Open **Settings** from the Projects sidebar to check provider and dictation
+health. Close and reopen Settings to refresh the checks. If a check is still
+running, Clanker continues it instead of starting another.
 
 The Agents module starts the provider CLIs directly. It stops them after a
 result or timeout, and cancels them when the module unloads.
@@ -20,10 +19,11 @@ in the window, not a forecast. Reset times use the local clock.
 The CLIs own credentials. Sign in through the relevant CLI and reopen
 Settings. A GUI sign-in flow is future work.
 
-Settings lists Codex, Claude Code, AGY, and Pi. An unavailable harness shows
-the missing CLI or setup step. Install it separately and reopen Settings or
-the agent editor to check again. New agents can use any available harness.
-Saved agents keep their history and configuration if their CLI is unavailable.
+An unhealthy provider shows the missing CLI or setup step. Pi checks whether
+its Gemma model is configured and ready to authenticate. Usage limits are
+shown separately from health. Install a missing CLI and reopen Settings or
+the agent editor to check again. Saved agents keep their history and
+configuration if their CLI is missing.
 
 ## Choose a harness
 
@@ -59,8 +59,9 @@ On Linux, Clanker records from the default microphone with PipeWire's
 `pw-record`. Install the PipeWire utilities if Settings shows the recorder
 as unavailable. The Windows ZIP does not include a recorder.
 
-In **Settings > Dictation**, enter the full speech-to-text URL and click
-**Save**. Leave the URL blank to disable dictation. For a local whisper.cpp
+Click the **Dictation** card in Settings to see recorder, microphone, and
+speech-to-text health. Enter the full speech-to-text URL and click **Save**.
+Leave the URL blank to disable dictation. For a local whisper.cpp
 server, an example URL is `http://127.0.0.1:10301/inference`. For an
 OpenAI-compatible cloud API, enter its HTTPS transcription URL and the
 model it requires. If the service uses bearer authentication, enter the
@@ -70,9 +71,10 @@ variable name and reads the key from the process environment.
 
 The endpoint must accept a multipart POST with a WAV `file`,
 `response_format=json`, and an optional `model` field. It must return
-JSON with a string `text` field. **Test Endpoint** sends one second of
-silence and shows the result or error in Settings. It can run without a
-microphone. Dictation sends recorded audio to the saved endpoint.
+JSON with a string `text` field. Clanker checks the endpoint after saving
+and when Settings opens. The check sends one second of generated silence
+and shows any error in Settings. The microphone check reads a sample and
+discards it locally. Dictation sends recorded audio to the saved endpoint.
 
 ## Clanker tools through MCP
 

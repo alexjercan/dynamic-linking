@@ -31,8 +31,8 @@ typedef struct {
 typedef struct ConnectionProbe ConnectionProbe;
 
 typedef struct {
-    ConnectionAccount codex, claude, agy;
-    ConnectionProbe *codex_probe, *claude_probe, *agy_probe;
+    ConnectionAccount codex, claude, agy, pi;
+    ConnectionProbe *codex_probe, *claude_probe, *agy_probe, *pi_probe;
 } Connections;
 
 // Zero-initialize Connections. Call all functions from the same thread.

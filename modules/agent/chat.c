@@ -112,7 +112,7 @@ enum {
 #define SETTINGS_BUTTON_HEIGHT 39
 #define SETTINGS_GAP 8
 #define SETTINGS_CARD_PADDING 14
-#define SETTINGS_QUOTA_HEIGHT 48
+#define SETTINGS_QUOTA_HEIGHT 40
 #define QUEUED_LABEL_HEIGHT (SMALL_TEXT_SIZE + 6)
 #define BASE_LINE_HEIGHT (CHAT_TEXT_SIZE + 7)
 #define BASE_WINDOW_WIDTH 960.0f
@@ -249,13 +249,15 @@ static struct {
 } agent_editor;
 static Connections connections;
 static bool settings_open;
-static int settings_scroll;
+static enum { SETTINGS_HEALTH, SETTINGS_DICTATION } settings_page;
+static int settings_scroll, settings_overview_scroll;
+static bool settings_dictation_focus;
+static Voice_Microphone_Check microphone_check;
+static Voice_Validation speech_check;
 static struct {
     Voice_Settings draft;
     Editor fields[3];
-    Voice_Transcription *test;
-    const char *capture_error;
-    char result[AGENT_STATUS_CAP];
+    const char *save_error;
 } voice_editor;
 static struct {
     char *path;
@@ -419,7 +421,7 @@ typedef struct {
 } Model_Option;
 
 static const Model_Option pi_models[] = {
-    {AGENT_MODEL_PROVIDER_GEMMA "/gemma-4-12B-it-qat", "Gemma 4 12B (llama.cpp)"},
+    {PI_GEMMA_MODEL, "Gemma 4 12B (llama.cpp)"},
 };
 static const Model_Option codex_models[] = {
     {"gpt-6.2-sol", "GPT 6.2 Sol"}, {"gpt-6-luna", "GPT 6 Luna"},
@@ -484,7 +486,8 @@ void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
     connections_destroy(&connections);
-    voice_transcription_cancel(&voice_editor.test);
+    voice_microphone_stop(&microphone_check, true);
+    voice_transcription_cancel(&speech_check.request);
     chat_file_clear();
     aids_array_free(&file_states);
     aids_array_free(&file_scroll_areas);
@@ -2963,24 +2966,36 @@ static Activity agent_activity(const Agent_Summary *agent) {
 
 static void open_settings(void) {
     settings_open = true;
+    settings_page = SETTINGS_HEALTH;
     settings_scroll = 0;
+    settings_dictation_focus = false;
     check_harnesses();
-    voice_editor.draft = voice_settings;
-    memset(voice_editor.fields, 0, sizeof voice_editor.fields);
-    voice_editor.capture_error = voice_capture_unavailable();
-    snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
-             voice_settings_read ? "" : "Could not read the saved speech-to-text settings.");
     connections_start(&connections);
+    voice_microphone_start(&microphone_check);
+    voice_validation_start(&speech_check, &voice_settings);
 }
 
-static Activity connection_activity(const ConnectionAccount *account) {
-    switch (account->status) {
-        case CONNECTION_CHECKING: return (Activity){"Checking...", clanker_gruber.muted};
-        case CONNECTION_SIGNED_OUT: return (Activity){"Sign-in required", clanker_gruber.accent};
-        case CONNECTION_CONNECTED: return (Activity){"Connected", green_color};
-        case CONNECTION_UNAVAILABLE: break;
+static void open_dictation_settings(void) {
+    settings_overview_scroll = settings_scroll;
+    settings_scroll = 0;
+    settings_page = SETTINGS_DICTATION;
+    voice_editor.draft = voice_settings;
+    memset(voice_editor.fields, 0, sizeof voice_editor.fields);
+    voice_editor.save_error = NULL;
+}
+
+static void close_settings(void) {
+    settings_open = false;
+    voice_microphone_stop(&microphone_check, false);
+}
+
+static void leave_settings_page(void) {
+    if (settings_page == SETTINGS_HEALTH) {
+        close_settings();
+    } else {
+        settings_page = SETTINGS_HEALTH;
+        settings_scroll = settings_overview_scroll;
     }
-    return (Activity){"Unavailable", clanker_gruber.muted};
 }
 
 static void format_quota_period(char *out, size_t cap, int64_t seconds) {
@@ -3034,138 +3049,208 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     }
 }
 
-static int folder_dialog_paragraph(const char *text, int x, int y, int width, bool draw);
+static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink);
 
-static void poll_voice_test(void) {
-    Voice_Reply reply = {0};
-    const char *error = voice_transcription_poll(&voice_editor.test, &reply);
-    if (error || reply.ok) snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
-                                   error ? error : "Service returned a valid transcription response.");
+typedef struct {
+    const char *issue;
+    bool checking;
+} Settings_Health;
+
+static Settings_Health provider_health(const char *id, const ConnectionAccount *account) {
+    const char *missing = harness_unavailable[harness_index(id)];
+    if (missing) return (Settings_Health){.issue = missing};
+    bool pi = strcmp(id, AGENT_PROVIDER_PI) == 0;
+    switch (account->status) {
+    case CONNECTION_CONNECTED:
+        return (Settings_Health){0};
+    case CONNECTION_CHECKING:
+        return (Settings_Health){.issue = pi ? "Checking Pi model configuration..." : "Checking sign-in...",
+                                 .checking = true};
+    case CONNECTION_SIGNED_OUT:
+        return (Settings_Health){.issue = pi ? "Configure credentials for the Gemma model in Pi." :
+                                              "Sign in with the CLI, then reopen Settings."};
+    case CONNECTION_UNAVAILABLE:
+        return (Settings_Health){.issue = pi ? "Check the Gemma model configuration in Pi." :
+                                              "Account check failed. Check the CLI and reopen Settings."};
+    }
+    return (Settings_Health){.issue = "Account check failed."};
 }
 
-static int layout_voice_settings(int x, int y, int width, Rectangle area, bool draw, bool controls) {
-    const int row = 33, gap = SETTINGS_GAP;
-    int start = y;
-    if (draw) label("Dictation", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
-    y += LABEL_SIZE + gap;
-    const char *capture = voice_editor.capture_error ? voice_editor.capture_error : "Microphone recorder available (PipeWire).";
-    y += folder_dialog_paragraph(capture, x, y, width, draw) + gap;
+static const char *recorder_name(void) {
+    return microphone_check.recorder_name ? TextFormat("Recorder \xc2\xb7 %s", microphone_check.recorder_name) :
+                                           "Recorder";
+}
 
-    Voice_Settings *draft = &voice_editor.draft;
-    Voice_Settings before = *draft;
+static Settings_Health recorder_health(void) {
+    return (Settings_Health){.issue = microphone_check.recorder_error};
+}
+
+static Settings_Health microphone_health(void) {
+    if (microphone_check.checking || microphone_check.queued)
+        return (Settings_Health){.issue = "Checking the default microphone...", .checking = true};
+    if (microphone_check.ready) return (Settings_Health){0};
+    return (Settings_Health){.issue = microphone_check.microphone_error ?
+                                      microphone_check.microphone_error : "Microphone not detected."};
+}
+
+static Settings_Health speech_health(void) {
+    if (!voice_settings_read)
+        return (Settings_Health){.issue = "Could not read the saved speech-to-text settings."};
+    if (speech_check.request)
+        return (Settings_Health){.issue = "Checking speech-to-text...", .checking = true};
+    if (speech_check.ready) return (Settings_Health){0};
+    return (Settings_Health){.issue = speech_check.error[0] ? speech_check.error : "Speech-to-text endpoint not configured."};
+}
+
+static Settings_Health dictation_health(void) {
+    Settings_Health health = recorder_health();
+    if (!health.issue) health = microphone_health();
+    if (!health.issue) health = speech_health();
+    return health;
+}
+
+static void draw_health_row(const char *name, Settings_Health health, int x, int y, int width) {
+    const char *status = health.issue ? "Unhealthy" : "Healthy";
+    Color ink = health.issue ? error_color : green_color;
+    int right = x + width - text_width(status, SMALL_TEXT_SIZE);
+    int cy = y + LABEL_SIZE / 2;
+    fitted_label(name, x, cy, right - x - 22, LABEL_SIZE, clanker_gruber.text);
+    DrawCircle(right - 10, cy, 3.5f, ink);
+    label(status, right, cy, SMALL_TEXT_SIZE, ink);
+}
+
+static int layout_health_row(const char *name, Settings_Health health, int x, int y, int width, bool draw) {
+    if (draw) draw_health_row(name, health, x, y, width);
+    if (!health.issue) return LABEL_SIZE;
+    return LABEL_SIZE + SETTINGS_GAP +
+           dialog_paragraph(health.issue, x, y + LABEL_SIZE + SETTINGS_GAP, width, draw,
+                            health.checking ? clanker_gruber.muted : error_color);
+}
+
+static int layout_health_card(const char *name, Settings_Health health, const ConnectionAccount *account,
+                              Rectangle box, time_t now, Rectangle area, bool draw, bool controls,
+                              bool focused, bool *activated) {
+    int x = (int)box.x + SETTINGS_CARD_PADDING, y = (int)box.y + SETTINGS_CARD_PADDING;
+    int width = (int)box.width - 2 * SETTINGS_CARD_PADDING;
+    int row = layout_health_row(name, health, x, y, width, false);
+    const ConnectionQuota *quotas[CONNECTION_QUOTA_CAP];
+    size_t count = 0;
+    if (!health.issue && account) {
+        for (size_t i = 0; i < account->quota_count && i < COUNT_OF(account->quotas); ++i) {
+            const ConnectionQuota *quota = &account->quotas[i];
+            if (quota->percent_used >= 0 && quota->percent_used <= 100) quotas[count++] = quota;
+        }
+    }
+    int usage = count ? SETTINGS_GAP + (int)count * SETTINGS_QUOTA_HEIGHT : 0;
+    box.height = 2 * SETTINGS_CARD_PADDING + row + usage;
+    if (draw) {
+        bool hover = control_hover(box, controls && activated && CheckCollisionPointRec(GetMousePosition(), area));
+        DrawRectangleRec(box, clanker_gruber.surface);
+        DrawRectangleLinesEx(box, 1, hover || focused ? clanker_gruber.accent : clanker_gruber.border);
+        layout_health_row(name, health, x, y, width, true);
+        for (size_t i = 0; i < count; ++i) {
+            draw_quota(x, y + row + SETTINGS_GAP + (int)i * SETTINGS_QUOTA_HEIGHT, width, quotas[i], now);
+        }
+        if (activated) *activated = click(hover) ||
+            (controls && focused && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)));
+    }
+    return (int)box.height;
+}
+
+static void save_dictation_settings(void) {
+    if (speech_check.request) return;
+    voice_editor.save_error = voice_settings_error(&voice_editor.draft);
+    if (voice_editor.save_error) return;
+    if (!voice_settings_save(&voice_editor.draft)) {
+        voice_editor.save_error = "Could not save speech-to-text settings.";
+        return;
+    }
+    voice_settings = voice_editor.draft;
+    voice_settings_read = true;
+    voice_validation_start(&speech_check, &voice_settings);
+    voice_microphone_start(&microphone_check);
+}
+
+static int layout_dictation_page(int x, int y, int width, Rectangle area, bool draw, bool controls) {
+    const int row = 33, gap = SETTINGS_GAP, pad = SETTINGS_CARD_PADDING;
+    int start = y, left = x + pad, inner = width - 2 * pad;
+    int recorder_y = y + pad;
+    Settings_Health recorder = recorder_health(), mic = microphone_health();
+    int mic_y = recorder_y + layout_health_row(recorder_name(), recorder, left, recorder_y, inner, false) + gap;
+    int audio_end = mic_y + layout_health_row("Microphone", mic, left, mic_y, inner, false) + pad;
+    if (draw) {
+        Rectangle audio = {x, y, width, audio_end - y};
+        DrawRectangleRec(audio, clanker_gruber.surface);
+        DrawRectangleLinesEx(audio, 1, clanker_gruber.border);
+        layout_health_row(recorder_name(), recorder, left, recorder_y, inner, true);
+        layout_health_row("Microphone", mic, left, mic_y, inner, true);
+    }
+    y = audio_end + gap;
+    Settings_Health speech = speech_health();
+    int speech_y = y + pad;
+    int fields_y = speech_y + layout_health_row("Speech-to-text", speech, left, speech_y, inner, false) + gap;
     const struct { const char *label, *hint; char *text; size_t capacity; } fields[] = {
-        {"Speech-to-text endpoint", "https://service.example/v1/audio/transcriptions", draft->url, sizeof draft->url},
-        {"Model (optional)", "whisper-1", draft->model, sizeof draft->model},
-        {"API key environment variable (optional)", "OPENAI_API_KEY", draft->key_env, sizeof draft->key_env},
+        {"Endpoint", "https://service.example/v1/audio/transcriptions", voice_editor.draft.url, sizeof voice_editor.draft.url},
+        {"Model (optional)", "", voice_editor.draft.model, sizeof voice_editor.draft.model},
+        {"API key environment variable (optional)", "", voice_editor.draft.key_env, sizeof voice_editor.draft.key_env},
     };
-    for (size_t i = 0; i < COUNT_OF(fields); ++i) {
-        if (draw) {
-            label(fields[i].label, x, y + SMALL_TEXT_SIZE / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
-            Rectangle box = {x, y + SMALL_TEXT_SIZE + gap, width, row};
+    int field_height = SMALL_TEXT_SIZE + row + 2 * gap;
+    int buttons_y = fields_y + (int)COUNT_OF(fields) * field_height;
+    int end = buttons_y + row + pad;
+    if (voice_editor.save_error)
+        end += gap + dialog_paragraph(voice_editor.save_error, left, buttons_y + row + gap, inner, false, error_color);
+    if (draw) {
+        Rectangle card = {x, y, width, end - y};
+        DrawRectangleRec(card, clanker_gruber.surface);
+        DrawRectangleLinesEx(card, 1, clanker_gruber.border);
+        layout_health_row("Speech-to-text", speech, left, speech_y, inner, true);
+        for (size_t i = 0; i < COUNT_OF(fields); ++i) {
+            int field_y = fields_y + (int)i * field_height;
+            label(fields[i].label, left, field_y + SMALL_TEXT_SIZE / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            Rectangle box = {left, field_y + SMALL_TEXT_SIZE + gap, inner, row};
             bool visible = box.y >= area.y && box.y + box.height <= area.y + area.height;
             editor_field(&voice_editor.fields[i], fields[i].text, fields[i].capacity, fields[i].hint,
                          box, controls, controls && visible, true);
         }
-        y += SMALL_TEXT_SIZE + row + 2 * gap;
+        bool visible = buttons_y >= area.y && buttons_y + row <= area.y + area.height;
+        int button_width = text_width("Save", BUTTON_TEXT_SIZE) + 24;
+        if (voice_editor.save_error)
+            dialog_paragraph(voice_editor.save_error, left, buttons_y + row + gap, inner, true, error_color);
+        if (action_button((Rectangle){left, buttons_y, button_width, row}, "Save",
+                          controls && visible && !speech_check.request, BUTTON_PRIMARY))
+            save_dictation_settings();
     }
-    if (draw && memcmp(&before, draft, sizeof before)) {
-        voice_transcription_cancel(&voice_editor.test);
-        voice_editor.result[0] = '\0';
-    }
-    const char *error = voice_service_unavailable(draft);
-    const char *service = voice_editor.test ? "Testing speech-to-text service..." :
-                          voice_editor.result[0] ? voice_editor.result :
-                          error ? error : "Endpoint configured. Test it with a short silent clip.";
-    if (draw) {
-        bool visible = y >= area.y && y + row <= area.y + area.height;
-        int save_width = text_width("Save", BUTTON_TEXT_SIZE) + 24;
-        if (action_button((Rectangle){x, y, save_width, row}, "Save", controls && visible, BUTTON_PRIMARY)) {
-            const char *invalid = voice_settings_error(draft);
-            if (!invalid && !voice_settings_save(draft)) invalid = "Could not save speech-to-text settings.";
-            if (!invalid) {
-                voice_settings = *draft;
-                voice_settings_read = true;
-            }
-            snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
-                     invalid ? invalid : !draft->url[0] ? "Dictation disabled." : error ? error :
-                     "Speech-to-text settings saved.");
-        }
-        int test_width = text_width("Test Endpoint", BUTTON_TEXT_SIZE) + 24;
-        if (action_button((Rectangle){x + save_width + gap, y, test_width, row}, "Test Endpoint",
-                          controls && visible && !error && !voice_editor.test, BUTTON_NORMAL)) {
-            static const unsigned char silence[VOICE_SAMPLE_RATE * VOICE_CHANNELS * VOICE_SAMPLE_BYTES] = {0};
-            voice_editor.test = voice_transcription_start(draft, silence, sizeof silence);
-            snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
-                     voice_editor.test ? "" : "Could not start the speech-to-text test.");
-        }
-    }
-    y += row + gap;
-    // Reserve room for a service error without changing the scroll range.
-    if (draw) folder_dialog_paragraph(service, x, y, width, true);
-    return y + 3 * (SMALL_TEXT_SIZE + 5) - start;
+    return end - start;
 }
 
 static int layout_settings_body(int x, int y, int width, time_t now, Rectangle area, bool draw, bool controls) {
+    if (settings_page == SETTINGS_DICTATION) return layout_dictation_page(x, y, width, area, draw, controls);
     const struct {
-        const char *id, *name, *meta;
+        const char *id, *name;
         const ConnectionAccount *account;
-        const ConnectionProbe *probe;
-    } accounts[] = {
-        {AGENT_PROVIDER_CODEX, "Codex", "OpenAI", &connections.codex, connections.codex_probe},
-        {AGENT_PROVIDER_CLAUDE, "Claude Code", "Anthropic", &connections.claude, connections.claude_probe},
-        {AGENT_PROVIDER_AGY, "AGY", "Google", &connections.agy, connections.agy_probe},
-        {AGENT_PROVIDER_PI, "Pi", "Local model configuration", NULL, NULL},
+    } providers[] = {
+        {AGENT_PROVIDER_CODEX, "Codex", &connections.codex},
+        {AGENT_PROVIDER_CLAUDE, "Claude Code", &connections.claude},
+        {AGENT_PROVIDER_AGY, "AGY", &connections.agy},
+        {AGENT_PROVIDER_PI, "Pi", &connections.pi},
     };
     int top = y;
-    if (draw) label("Connections", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
-    y += LABEL_SIZE + SETTINGS_GAP;
-    int left = x + SETTINGS_CARD_PADDING, inner = width - 2 * SETTINGS_CARD_PADDING;
-    for (size_t i = 0; i < COUNT_OF(accounts); ++i) {
-        const ConnectionAccount *account = accounts[i].account;
-        const char *unavailable = harness_unavailable[harness_index(accounts[i].id)];
-        const ConnectionQuota *quotas[COUNT_OF(account->quotas)];
-        int count = 0;
-        if (!unavailable && account && account->status == CONNECTION_CONNECTED) {
-            for (size_t j = 0; j < account->quota_count && j < COUNT_OF(account->quotas); ++j) {
-                const ConnectionQuota *quota = &account->quotas[j];
-                if (quota->percent_used >= 0 && quota->percent_used <= 100) quotas[count++] = quota;
-            }
-        }
-        const char *message = unavailable;
-        if (!unavailable && account && !count && account->status != CONNECTION_CHECKING) {
-            message = account->status == CONNECTION_CONNECTED && !account->quota_count ?
-                      "Usage limits not reported" : account->status == CONNECTION_SIGNED_OUT ?
-                      "Sign in with the CLI, then reopen Settings." : "CLI found. Account check failed.";
-            if (account->status == CONNECTION_CONNECTED &&
-                connection_probe_running(accounts[i].probe)) message = "Checking usage limits...";
-        }
-        int usage_y = y + SETTINGS_CARD_PADDING + LABEL_SIZE + SMALL_TEXT_SIZE + SETTINGS_GAP;
-        int height = usage_y - y + (message ? folder_dialog_paragraph(message, 0, 0, inner, false) : count * SETTINGS_QUOTA_HEIGHT) +
-                     SETTINGS_CARD_PADDING;
-        if (draw) {
-            Rectangle card = {x, y, width, height};
-            DrawRectangleRec(card, clanker_gruber.surface);
-            DrawRectangleLinesEx(card, 1, clanker_gruber.border);
-            Activity activity = unavailable ? (Activity){"Unavailable", clanker_gruber.muted} :
-                                account ? connection_activity(account) : (Activity){"Available", green_color};
-            int cy = y + SETTINGS_CARD_PADDING + LABEL_SIZE / 2;
-            int state_x = left + inner - text_width(activity.label, SMALL_TEXT_SIZE);
-            fitted_label(accounts[i].name, left, cy, state_x - left - 22, LABEL_SIZE, clanker_gruber.text);
-            DrawCircle(state_x - 10, cy, 3.5f, activity.color);
-            label(activity.label, state_x, cy, SMALL_TEXT_SIZE, activity.color);
-            label(accounts[i].meta, left, cy + LABEL_SIZE, SMALL_TEXT_SIZE, clanker_gruber.muted);
-            if (message) folder_dialog_paragraph(message, left, usage_y, inner, true);
-            for (int j = 0; j < count; ++j) {
-                draw_quota(left, usage_y + j * SETTINGS_QUOTA_HEIGHT, inner, quotas[j], now);
-            }
-        }
-        y += height + SETTINGS_GAP;
+    for (size_t i = 0; i < COUNT_OF(providers); ++i) {
+        Settings_Health health = provider_health(providers[i].id, providers[i].account);
+        y += layout_health_card(providers[i].name, health, providers[i].account,
+                                (Rectangle){x, y, width, 0}, now, area, draw, false, false, NULL) + SETTINGS_GAP;
     }
-    return y - top + layout_voice_settings(x, y, width, area, draw, controls);
+    if (draw && controls && IsKeyPressed(KEY_TAB)) settings_dictation_focus = !settings_dictation_focus;
+    bool activated = false;
+    y += layout_health_card("Dictation", dictation_health(), NULL, (Rectangle){x, y, width, 0},
+                            now, area, draw, controls, settings_dictation_focus, &activated);
+    if (activated) open_dictation_settings();
+    return y - top;
 }
 
 static void draw_settings(int bottom, bool accept_input) {
     const int margin = 16, header = 44, footer = 54;
+    bool dictation = settings_page == SETTINGS_DICTATION;
     int w = clamp(GetScreenWidth() - 2 * margin, 1, SETTINGS_WIDTH), x = (GetScreenWidth() - w) / 2;
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING;
     int inner = right - left;
@@ -3177,7 +3262,7 @@ static void draw_settings(int bottom, bool accept_input) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangle(x, y, w, height, clanker_gruber.bg);
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
-    label("Settings", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    label(dictation ? "Dictation" : "Settings", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
     bool close_hover = control_hover(close, accept_input);
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
@@ -3208,12 +3293,10 @@ static void draw_settings(int bottom, bool accept_input) {
 
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
     bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
-                              "Done", accept_input, BUTTON_NORMAL);
+                              dictation ? "Back" : "Done", accept_input, BUTTON_NORMAL);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
-    if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) {
-        voice_transcription_cancel(&voice_editor.test);
-        settings_open = false;
-    }
+    if (click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) close_settings();
+    else if (done) leave_settings_page();
 }
 
 static int folder_path_order(const void *a, const void *b) {
@@ -3398,7 +3481,7 @@ static void draw_folder_menu(int bottom, bool accept) {
     if (folder_menu_input(menu, accept, &item)) run_folder_menu_item(ns, folder, item);
 }
 
-static int folder_dialog_paragraph(const char *text, int x, int y, int width, bool draw) {
+static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink) {
     int columns = clamp(width / cell_width, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
     size_t len = strlen(text);
     int height = 0;
@@ -3410,7 +3493,7 @@ static int folder_dialog_paragraph(const char *text, int x, int y, int width, bo
             if (word > at) end = word;
         }
         if (draw && end > at) label(TextFormat("%.*s", (int)(end - at), text + at), x, y + height + line / 2,
-                                    SMALL_TEXT_SIZE, clanker_gruber.text);
+                                    SMALL_TEXT_SIZE, ink);
         at = end;
         while (at < len && (text[at] == ' ' || text[at] == '\n')) ++at;
     }
@@ -3434,8 +3517,8 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     int width = clamp(GetScreenWidth() - 2 * SIDEBAR_PADDING, 1, FOLDER_CONFIRM_WIDTH);
     int pad = DIALOG_PADDING, x = (GetScreenWidth() - width) / 2;
     int inner = width - 2 * pad, heading = 36, button = 34, gap = 10;
-    int first = folder_dialog_paragraph(introduction, 0, 0, inner, false);
-    int second = folder_dialog_paragraph(explanation, 0, 0, inner, false);
+    int first = dialog_paragraph(introduction, 0, 0, inner, false, clanker_gruber.text);
+    int second = dialog_paragraph(explanation, 0, 0, inner, false, clanker_gruber.text);
     int height = heading + first + second + 3 * gap + button;
     int y = clamp((bottom - height) / 2, 0, bottom);
     Rectangle box = {x, y, width, height};
@@ -3443,8 +3526,8 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, clanker_gruber.border);
     fitted_label("Close Project", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
-    folder_dialog_paragraph(introduction, x + pad, y + heading, inner, true);
-    folder_dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true);
+    dialog_paragraph(introduction, x + pad, y + heading, inner, true, clanker_gruber.text);
+    dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true, clanker_gruber.text);
     const char *stop_text = "Stop & Close Project";
     int stop_width = text_width(stop_text, BUTTON_TEXT_SIZE) + 2 * pad;
     int button_y = y + height - button - gap;
@@ -4683,7 +4766,8 @@ static void update(float delta_seconds) {
     }
     if (manager) agent_namespaces_tick(manager);
     connections_pump(&connections);
-    poll_voice_test();
+    voice_microphone_poll(&microphone_check);
+    voice_validation_poll(&speech_check);
     poll_voice();
     if (!load_chat_fonts()) return;
     if (chat_file_poll()) {

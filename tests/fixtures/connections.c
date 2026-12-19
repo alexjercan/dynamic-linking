@@ -60,7 +60,7 @@ static void report(ConnectionAccount account)
 static void complete(Connections *state)
 {
     int64_t deadline = now_ms() + CONNECTION_TIMEOUT_MS + TEST_MARGIN_MS;
-    while (state->codex_probe || state->claude_probe || state->agy_probe) {
+    while (state->codex_probe || state->claude_probe || state->agy_probe || state->pi_probe) {
         assert(now_ms() < deadline);
         frame(state);
     }
@@ -68,6 +68,7 @@ static void complete(Connections *state)
     report(state->codex);
     report(state->claude);
     report(state->agy);
+    report(state->pi);
 }
 
 int main(int argc, char **argv)

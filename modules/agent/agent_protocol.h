@@ -18,6 +18,10 @@ struct json_object;
 #define CODEX_ARG_CONFIG "--config"
 #define CODEX_SANDBOX_FULL_ACCESS "danger-full-access"
 #define CODEX_STARTUP_SANDBOX "sandbox_mode=\"" CODEX_SANDBOX_FULL_ACCESS "\""
+#define PI_BIN "pi"
+#define PI_ENTRY_ENV "CLANKER_PI_ENTRY"
+#define PI_NODE_BIN "node"
+#define PI_GEMMA_MODEL "gemma/gemma-4-12B-it-qat"
 
 typedef struct {
     const char *url;

@@ -57,7 +57,7 @@ const char *voice_settings_error(const Voice_Settings *settings) {
 }
 
 const char *voice_service_unavailable(const Voice_Settings *settings) {
-    if (!settings->url[0]) return "Configure a speech-to-text endpoint in Settings.";
+    if (!settings->url[0]) return "Speech-to-text endpoint not configured.";
     const char *error = voice_settings_error(settings);
     if (error) return error;
     if (settings->key_env[0]) {
@@ -257,7 +257,9 @@ const char *voice_transcription_poll(Voice_Transcription **request, Voice_Reply 
         snprintf(reply->text, sizeof reply->text, "Transcription request failed: %s",
                  curl_easy_strerror(message->data.result));
     } else if (curl_easy_getinfo(v->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK || status != 200) {
-        snprintf(reply->text, sizeof reply->text, "Transcription API returned HTTP %ld.", status);
+        if (status == 401 || status == 403)
+            snprintf(reply->text, sizeof reply->text, "Speech-to-text authentication failed (HTTP %ld).", status);
+        else snprintf(reply->text, sizeof reply->text, "Transcription API returned HTTP %ld.", status);
     } else if (!parse_response(v, reply)) {
         error = "Invalid transcription response.";
     } else {
@@ -266,4 +268,23 @@ const char *voice_transcription_poll(Voice_Transcription **request, Voice_Reply 
     }
     voice_transcription_cancel(request);
     return error;
+}
+
+void voice_validation_start(Voice_Validation *validation, const Voice_Settings *settings) {
+    if (validation->request) return;
+    static const unsigned char silence[VOICE_SAMPLE_RATE * VOICE_CHANNELS * VOICE_SAMPLE_BYTES] = {0};
+    validation->ready = false;
+    const char *error = voice_service_unavailable(settings);
+    if (!error) validation->request = voice_transcription_start(settings, silence, sizeof silence);
+    snprintf(validation->error, sizeof validation->error, "%s", error ? error :
+             validation->request ? "" : "Could not start the speech-to-text check.");
+}
+
+void voice_validation_poll(Voice_Validation *validation) {
+    Voice_Reply reply = {0};
+    const char *error = voice_transcription_poll(&validation->request, &reply);
+    if (error || reply.ok) {
+        validation->ready = reply.ok;
+        snprintf(validation->error, sizeof validation->error, "%s", error ? error : "");
+    }
 }

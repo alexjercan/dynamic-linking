@@ -3,7 +3,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#define VOICE_CAPTURE_COMMAND "pw-record"
 #define VOICE_SAMPLE_RATE 16000
 #define VOICE_CHANNELS 1
 #define VOICE_SAMPLE_BYTES 2
@@ -28,6 +27,12 @@ typedef struct {
     char text[VOICE_TEXT_CAP];
 } Voice_Reply;
 
+typedef struct {
+    Voice_Transcription *request;
+    bool ready;
+    char error[256];
+} Voice_Validation;
+
 const char *voice_settings_error(const Voice_Settings *settings);
 const char *voice_service_unavailable(const Voice_Settings *settings);
 bool voice_settings_load(Voice_Settings *settings);
@@ -36,5 +41,7 @@ Voice_Transcription *voice_transcription_start(const Voice_Settings *settings, c
 // Pump once per frame. On completion, clear the request and set reply or return an error.
 const char *voice_transcription_poll(Voice_Transcription **request, Voice_Reply *reply);
 void voice_transcription_cancel(Voice_Transcription **request);
+void voice_validation_start(Voice_Validation *validation, const Voice_Settings *settings);
+void voice_validation_poll(Voice_Validation *validation);
 
 #endif
