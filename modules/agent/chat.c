@@ -176,6 +176,8 @@ static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
 static Voice_Capture voice;
+static Voice_Settings voice_settings;
+static bool voice_settings_read;
 static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
@@ -248,6 +250,13 @@ static struct {
 static Connections connections;
 static bool settings_open;
 static int settings_scroll;
+static struct {
+    Voice_Settings draft;
+    Editor fields[3];
+    Voice_Transcription *test;
+    const char *capture_error;
+    char result[AGENT_STATUS_CAP];
+} voice_editor;
 static struct {
     char *path;
     FilePathList files;
@@ -434,6 +443,9 @@ static const struct {
     HARNESS(AGENT_PROVIDER_CODEX, "Codex", AGENT_MODEL_PROVIDER_CODEX, codex_models, AGENT_CODEX_THINKING_LEVELS),
 };
 
+static const char *harness_unavailable[COUNT_OF(harnesses)];
+static size_t available_harnesses[COUNT_OF(harnesses)], available_harness_count;
+
 typedef struct {
     Aids_String_Slice provider;
     const char *model;
@@ -444,6 +456,14 @@ static size_t harness_index(const char *id) {
         if (strcmp(harnesses[i].id, id) == 0) return i;
     }
     return COUNT_OF(harnesses);
+}
+
+static void check_harnesses(void) {
+    available_harness_count = 0;
+    for (size_t i = 0; i < COUNT_OF(harnesses); ++i) {
+        harness_unavailable[i] = agent_protocol_unavailable(harnesses[i].id, chat_resources);
+        if (!harness_unavailable[i]) available_harnesses[available_harness_count++] = i;
+    }
 }
 
 static Model_Info model_info(const Agent_Summary *agent) {
@@ -464,6 +484,7 @@ void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
     connections_destroy(&connections);
+    voice_transcription_cancel(&voice_editor.test);
     chat_file_clear();
     aids_array_free(&file_states);
     aids_array_free(&file_scroll_areas);
@@ -800,7 +821,13 @@ static void poll_voice(void) {
             } else if (view.question.id && !view.question.items[question_page].freeform) {
                 notice = "This question does not accept a typed answer.";
             } else {
-                int result = voice_start(&voice);
+                const char *unavailable = voice_capture_unavailable();
+                if (!unavailable) unavailable = voice_service_unavailable(&voice_settings);
+                if (unavailable) {
+                    notice = unavailable;
+                    return;
+                }
+                int result = voice_start(&voice, &voice_settings);
                 if (result) {
                     snprintf(voice_notice, sizeof voice_notice, "Could not start %s: %s",
                              VOICE_CAPTURE_COMMAND, strerror(result));
@@ -2586,12 +2613,16 @@ static const char *folder_name(const char *path) {
 }
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
+    check_harnesses();
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
     agent_editor.menu = NO_MENU;
     agent_editor.harness = harness_index(AGENT_PROVIDER_CODEX);
+    if (harness_unavailable[agent_editor.harness]) {
+        agent_editor.harness = available_harness_count ? available_harnesses[0] : COUNT_OF(harnesses);
+    }
     agent_editor.model = 0;
     agent_editor.existing_model[0] = '\0';
     agent_editor.name[0] = '\0';
@@ -2737,7 +2768,7 @@ static const char *thinking_label(const char *level) {
 
 static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool harness = agent_editor.menu == HARNESS_MENU;
-    size_t count = harness ? COUNT_OF(harnesses) : model_count();
+    size_t count = harness ? available_harness_count : model_count();
     if (!count) return;
     size_t cursor = agent_editor.menu_cursor;
     if (handle_input && key_step(KEY_DOWN) && cursor + 1 < count) ++cursor;
@@ -2753,7 +2784,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
         Rectangle row = {select.x + 1, y + (int)i * row_height + 1, select.width - 2, row_height - 1};
         bool hover = control_hover(row, true);
         if (hover || i == cursor) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
-        fitted_label(harness ? harnesses[i].label : model_option(i).label, (int)row.x + 10,
+        fitted_label(harness ? harnesses[available_harnesses[i]].label : model_option(i).label, (int)row.x + 10,
                      (int)(row.y + row.height / 2), (int)row.width - 20, LABEL_SIZE,
                      i == cursor ? clanker_gruber.accent : clanker_gruber.text);
         if (handle_input && click(hover)) {
@@ -2763,7 +2794,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     }
     DrawRectangleLinesEx(popup, 1, clanker_gruber.border);
     if (picked) {
-        if (harness) select_harness(cursor);
+        if (harness) select_harness(available_harnesses[cursor]);
         else agent_editor.model = cursor;
     }
     if (handle_input && (picked || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
@@ -2847,13 +2878,19 @@ static void draw_editor(int bottom, bool accept_input) {
               DIALOG_LABEL_SIZE, clanker_gruber.muted);
     }
     size_t h = agent_editor.harness;
-    if (select_box(harness, h < COUNT_OF(harnesses) ? harnesses[h].label : "Select a harness", controls,
+    const char *unavailable = h < COUNT_OF(harnesses) ? harness_unavailable[h] :
+                              "No harness CLI available. See Settings.";
+    const char *harness_label = h < COUNT_OF(harnesses) ? harnesses[h].label : "No harness available";
+    if (select_box(harness, harness_label, controls && available_harness_count,
                    agent_editor.menu == HARNESS_MENU)) {
         agent_editor.menu = HARNESS_MENU;
-        agent_editor.menu_cursor = h < COUNT_OF(harnesses) ? h : 0;
+        agent_editor.menu_cursor = 0;
+        for (size_t i = 0; i < available_harness_count; ++i) {
+            if (available_harnesses[i] == h) agent_editor.menu_cursor = i;
+        }
     }
     bool has_models = model_count() > 0;
-    if (select_box(model, model_option(agent_editor.model).label, controls && has_models,
+    if (select_box(model, model_option(agent_editor.model).label, controls && has_models && !unavailable,
                    agent_editor.menu == MODEL_MENU)) {
         agent_editor.menu = MODEL_MENU;
         agent_editor.menu_cursor = agent_editor.model < model_count() ? agent_editor.model : 0;
@@ -2863,7 +2900,7 @@ static void draw_editor(int bottom, bool accept_input) {
         for (int i = 0; i < count; ++i) {
             Rectangle box = {left + i * space / count, effort_y,
                              (i + 1) * space / count - i * space / count - gap, segment};
-            bool hover = control_hover(box, controls);
+            bool hover = control_hover(box, controls && !unavailable);
             if (click(hover)) agent_editor.thinking = (size_t)i;
             bool active = agent_editor.thinking == (size_t)i;
             DrawRectangleRec(box, active ? clanker_gruber.selected : hover ? clanker_gruber.hover : clanker_gruber.surface);
@@ -2874,6 +2911,7 @@ static void draw_editor(int bottom, bool accept_input) {
         }
     }
     if (confirming && !status) status = "Also stops and deletes all descendants.";
+    if (!status) status = unavailable;
     if (status) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
@@ -2885,8 +2923,9 @@ static void draw_editor(int bottom, bool accept_input) {
     int button_width = 80, button_gap = 8;
     bool cancel = action_button((Rectangle){left, button_y, button_width, button_height},
                                 "Cancel", actions, BUTTON_NORMAL);
+    bool can_submit = manager && (!unavailable || agent_editor.id);
     bool submit = action_button((Rectangle){right - submit_width, button_y, submit_width, button_height},
-                                submit_text, actions && manager, confirming ? BUTTON_DANGER : BUTTON_PRIMARY);
+                                submit_text, actions && can_submit, confirming ? BUTTON_DANGER : BUTTON_PRIMARY);
     bool delete = agent_editor.id && !confirming &&
                   action_button((Rectangle){left + button_width + button_gap, button_y, button_width, button_height},
                                 "Delete", controls && manager, BUTTON_DANGER);
@@ -2905,7 +2944,7 @@ static void draw_editor(int bottom, bool accept_input) {
     } else if (delete) {
         agent_editor.confirm_delete = true;
         notice = NULL;
-    } else if (submit || (controls && manager && IsKeyPressed(KEY_ENTER))) {
+    } else if (submit || (controls && can_submit && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
 }
@@ -2925,6 +2964,12 @@ static Activity agent_activity(const Agent_Summary *agent) {
 static void open_settings(void) {
     settings_open = true;
     settings_scroll = 0;
+    check_harnesses();
+    voice_editor.draft = voice_settings;
+    memset(voice_editor.fields, 0, sizeof voice_editor.fields);
+    voice_editor.capture_error = voice_capture_unavailable();
+    snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
+             voice_settings_read ? "" : "Could not read the saved speech-to-text settings.");
     connections_start(&connections);
 }
 
@@ -2989,15 +3034,87 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     }
 }
 
-static int layout_settings_body(int x, int y, int width, time_t now, bool draw) {
+static int folder_dialog_paragraph(const char *text, int x, int y, int width, bool draw);
+
+static void poll_voice_test(void) {
+    Voice_Reply reply = {0};
+    const char *error = voice_transcription_poll(&voice_editor.test, &reply);
+    if (error || reply.ok) snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
+                                   error ? error : "Service returned a valid transcription response.");
+}
+
+static int layout_voice_settings(int x, int y, int width, Rectangle area, bool draw, bool controls) {
+    const int row = 33, gap = SETTINGS_GAP;
+    int start = y;
+    if (draw) label("Dictation", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
+    y += LABEL_SIZE + gap;
+    const char *capture = voice_editor.capture_error ? voice_editor.capture_error : "Microphone recorder available (PipeWire).";
+    y += folder_dialog_paragraph(capture, x, y, width, draw) + gap;
+
+    Voice_Settings *draft = &voice_editor.draft;
+    Voice_Settings before = *draft;
+    const struct { const char *label, *hint; char *text; size_t capacity; } fields[] = {
+        {"Speech-to-text endpoint", "https://service.example/v1/audio/transcriptions", draft->url, sizeof draft->url},
+        {"Model (optional)", "whisper-1", draft->model, sizeof draft->model},
+        {"API key environment variable (optional)", "OPENAI_API_KEY", draft->key_env, sizeof draft->key_env},
+    };
+    for (size_t i = 0; i < COUNT_OF(fields); ++i) {
+        if (draw) {
+            label(fields[i].label, x, y + SMALL_TEXT_SIZE / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            Rectangle box = {x, y + SMALL_TEXT_SIZE + gap, width, row};
+            bool visible = box.y >= area.y && box.y + box.height <= area.y + area.height;
+            editor_field(&voice_editor.fields[i], fields[i].text, fields[i].capacity, fields[i].hint,
+                         box, controls, controls && visible, true);
+        }
+        y += SMALL_TEXT_SIZE + row + 2 * gap;
+    }
+    if (draw && memcmp(&before, draft, sizeof before)) {
+        voice_transcription_cancel(&voice_editor.test);
+        voice_editor.result[0] = '\0';
+    }
+    const char *error = voice_service_unavailable(draft);
+    const char *service = voice_editor.test ? "Testing speech-to-text service..." :
+                          voice_editor.result[0] ? voice_editor.result :
+                          error ? error : "Endpoint configured. Test it with a short silent clip.";
+    if (draw) {
+        bool visible = y >= area.y && y + row <= area.y + area.height;
+        int save_width = text_width("Save", BUTTON_TEXT_SIZE) + 24;
+        if (action_button((Rectangle){x, y, save_width, row}, "Save", controls && visible, BUTTON_PRIMARY)) {
+            const char *invalid = voice_settings_error(draft);
+            if (!invalid && !voice_settings_save(draft)) invalid = "Could not save speech-to-text settings.";
+            if (!invalid) {
+                voice_settings = *draft;
+                voice_settings_read = true;
+            }
+            snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
+                     invalid ? invalid : !draft->url[0] ? "Dictation disabled." : error ? error :
+                     "Speech-to-text settings saved.");
+        }
+        int test_width = text_width("Test Endpoint", BUTTON_TEXT_SIZE) + 24;
+        if (action_button((Rectangle){x + save_width + gap, y, test_width, row}, "Test Endpoint",
+                          controls && visible && !error && !voice_editor.test, BUTTON_NORMAL)) {
+            static const unsigned char silence[VOICE_SAMPLE_RATE * VOICE_CHANNELS * VOICE_SAMPLE_BYTES] = {0};
+            voice_editor.test = voice_transcription_start(draft, silence, sizeof silence);
+            snprintf(voice_editor.result, sizeof voice_editor.result, "%s",
+                     voice_editor.test ? "" : "Could not start the speech-to-text test.");
+        }
+    }
+    y += row + gap;
+    // Reserve room for a service error without changing the scroll range.
+    if (draw) folder_dialog_paragraph(service, x, y, width, true);
+    return y + 3 * (SMALL_TEXT_SIZE + 5) - start;
+}
+
+static int layout_settings_body(int x, int y, int width, time_t now, Rectangle area, bool draw, bool controls) {
     const struct {
-        const char *name, *meta;
+        const char *id, *name, *meta;
         const ConnectionAccount *account;
         const ConnectionProbe *probe;
     } accounts[] = {
-        {"OpenAI Codex", "Codex / OpenAI", &connections.codex, connections.codex_probe},
-        {"Claude Code", "Claude Code / Anthropic", &connections.claude, connections.claude_probe},
-        {"Gemini (AGY)", "AGY / Google", &connections.agy, connections.agy_probe},
+        {AGENT_PROVIDER_CODEX, "Codex", "OpenAI", &connections.codex, connections.codex_probe},
+        {AGENT_PROVIDER_CLAUDE, "Claude Code", "Anthropic", &connections.claude, connections.claude_probe},
+        {AGENT_PROVIDER_AGY, "AGY", "Google", &connections.agy, connections.agy_probe},
+        {AGENT_PROVIDER_PI, "Pi", "Local model configuration", NULL, NULL},
     };
     int top = y;
     if (draw) label("Connections", x, y + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
@@ -3005,44 +3122,46 @@ static int layout_settings_body(int x, int y, int width, time_t now, bool draw) 
     int left = x + SETTINGS_CARD_PADDING, inner = width - 2 * SETTINGS_CARD_PADDING;
     for (size_t i = 0; i < COUNT_OF(accounts); ++i) {
         const ConnectionAccount *account = accounts[i].account;
+        const char *unavailable = harness_unavailable[harness_index(accounts[i].id)];
         const ConnectionQuota *quotas[COUNT_OF(account->quotas)];
         int count = 0;
-        if (account->status == CONNECTION_CONNECTED) {
+        if (!unavailable && account && account->status == CONNECTION_CONNECTED) {
             for (size_t j = 0; j < account->quota_count && j < COUNT_OF(account->quotas); ++j) {
                 const ConnectionQuota *quota = &account->quotas[j];
                 if (quota->percent_used >= 0 && quota->percent_used <= 100) quotas[count++] = quota;
             }
         }
-        const char *message = NULL;
-        if (!count && account->status != CONNECTION_CHECKING) {
+        const char *message = unavailable;
+        if (!unavailable && account && !count && account->status != CONNECTION_CHECKING) {
             message = account->status == CONNECTION_CONNECTED && !account->quota_count ?
-                      "Usage limits not reported" : "Usage limits unavailable";
+                      "Usage limits not reported" : account->status == CONNECTION_SIGNED_OUT ?
+                      "Sign in with the CLI, then reopen Settings." : "CLI found. Account check failed.";
             if (account->status == CONNECTION_CONNECTED &&
                 connection_probe_running(accounts[i].probe)) message = "Checking usage limits...";
         }
         int usage_y = y + SETTINGS_CARD_PADDING + LABEL_SIZE + SMALL_TEXT_SIZE + SETTINGS_GAP;
-        int height = usage_y - y + (message ? SMALL_TEXT_SIZE + 4 : count * SETTINGS_QUOTA_HEIGHT) +
+        int height = usage_y - y + (message ? folder_dialog_paragraph(message, 0, 0, inner, false) : count * SETTINGS_QUOTA_HEIGHT) +
                      SETTINGS_CARD_PADDING;
         if (draw) {
             Rectangle card = {x, y, width, height};
             DrawRectangleRec(card, clanker_gruber.surface);
             DrawRectangleLinesEx(card, 1, clanker_gruber.border);
-            Activity activity = connection_activity(account);
+            Activity activity = unavailable ? (Activity){"Unavailable", clanker_gruber.muted} :
+                                account ? connection_activity(account) : (Activity){"Available", green_color};
             int cy = y + SETTINGS_CARD_PADDING + LABEL_SIZE / 2;
             int state_x = left + inner - text_width(activity.label, SMALL_TEXT_SIZE);
             fitted_label(accounts[i].name, left, cy, state_x - left - 22, LABEL_SIZE, clanker_gruber.text);
             DrawCircle(state_x - 10, cy, 3.5f, activity.color);
             label(activity.label, state_x, cy, SMALL_TEXT_SIZE, activity.color);
             label(accounts[i].meta, left, cy + LABEL_SIZE, SMALL_TEXT_SIZE, clanker_gruber.muted);
-            if (message) label(message, left, usage_y + SMALL_TEXT_SIZE / 2,
-                               SMALL_TEXT_SIZE, clanker_gruber.muted);
+            if (message) folder_dialog_paragraph(message, left, usage_y, inner, true);
             for (int j = 0; j < count; ++j) {
                 draw_quota(left, usage_y + j * SETTINGS_QUOTA_HEIGHT, inner, quotas[j], now);
             }
         }
         y += height + SETTINGS_GAP;
     }
-    return y - SETTINGS_GAP - top;
+    return y - top + layout_voice_settings(x, y, width, area, draw, controls);
 }
 
 static void draw_settings(int bottom, bool accept_input) {
@@ -3051,7 +3170,7 @@ static void draw_settings(int bottom, bool accept_input) {
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING;
     int inner = right - left;
     time_t now = time(NULL);
-    int content = layout_settings_body(left, 0, inner, now, false);
+    int content = layout_settings_body(left, 0, inner, now, (Rectangle){0}, false, false);
     int body = clamp(bottom - 2 * margin - header - footer, 1, content + 2 * DIALOG_PADDING);
     int height = header + body + footer, y = (bottom - height) / 2;
     int body_y = y + header, actions_y = body_y + body;
@@ -3078,7 +3197,7 @@ static void draw_settings(int bottom, bool accept_input) {
     settings_scroll = clamp(settings_scroll, 0, max_scroll);
     int content_y = body_y + DIALOG_PADDING - settings_scroll;
     BeginScissorMode(x + 1, body_y, w - 2, body);
-    layout_settings_body(left, content_y, inner, now, true);
+    layout_settings_body(left, content_y, inner, now, area, true, accept_input);
     EndScissorMode();
     if (max_scroll > 0) {
         float thumb = (float)body * body / (body + max_scroll);
@@ -3091,7 +3210,10 @@ static void draw_settings(int bottom, bool accept_input) {
     bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
                               "Done", accept_input, BUTTON_NORMAL);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
-    if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) settings_open = false;
+    if (done || click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) {
+        voice_transcription_cancel(&voice_editor.test);
+        settings_open = false;
+    }
 }
 
 static int folder_path_order(const void *a, const void *b) {
@@ -4553,13 +4675,15 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
 }
 
 static void update(float delta_seconds) {
-    if (!manager && !tried_manager) {
+    if (!tried_manager) {
         tried_manager = true;
-        manager = agent_namespaces_open(chat_resources);
+        if (!manager) manager = agent_namespaces_open(chat_resources);
+        voice_settings_read = voice_settings_load(&voice_settings);
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
     if (manager) agent_namespaces_tick(manager);
     connections_pump(&connections);
+    poll_voice_test();
     poll_voice();
     if (!load_chat_fonts()) return;
     if (chat_file_poll()) {

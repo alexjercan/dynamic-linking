@@ -195,8 +195,10 @@ static void test_exit(const wchar_t *path) {
     assert(extension && !strcmp(extension, ".exe"));
     *extension = '\0'; // A bare command must resolve via PATH and add the .exe extension.
     char *missing[] = {"clanker-test-nonexistent-executable.exe", NULL};
+    assert(platform_executable_available(program) && !platform_executable_available(missing[0]));
     assert(!platform_process_start((Platform_Launch){.argv = missing}) && errno == ENOENT);
     char *batch[] = {"clanker-test.cmd", NULL};
+    assert(!platform_executable_available(batch[0]));
     assert(!platform_process_start((Platform_Launch){.argv = batch}) && errno == ENOEXEC);
     char *merge[] = {program, "--stderr", NULL};
     Platform_Process *process = start((Platform_Launch){.argv = merge,

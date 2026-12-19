@@ -23,6 +23,7 @@ PCM = b"\x34\x12\xcc\xed" * 24000
 TAIL = PCM[:800]
 RECORDER = "pw-record"
 PCM_PATH = "CLANKER_TEST_VOICE_PCM"
+KEY_ENV = "CLANKER_TEST_TRANSCRIPTION_KEY"
 FRAME_LIMIT = 1
 SERVER_LIMIT = 5
 
@@ -34,11 +35,14 @@ def load_voice(library):
         for name, result in (("start", c_int), ("stop", None), ("frame", c_char_p), ("draft", c_char_p),
                              ("buffered", c_size_t), ("active", c_bool), ("change_agent", None),
                              ("question_start", c_int), ("question_stop", None), ("answer", c_char_p),
-                             ("other_answer", c_char_p)):
+                             ("other_answer", c_char_p), ("capture_error", c_char_p)):
             func = getattr(module, f"test_voice_{name}")
             func.restype = result
             func.argtypes = []
             setattr(module, name, func)
+        module.configure = module.test_voice_configure
+        module.configure.restype = c_bool
+        module.configure.argtypes = [c_char_p, c_char_p, c_char_p]
         yield module
     finally:
         dlclose(module._handle)
@@ -84,7 +88,7 @@ def test_voice(work):
             data = self.rfile.read(int(self.headers["Content-Length"]))
             mime = BytesParser(policy=policy.default).parsebytes(
                 f'Content-Type: {self.headers["Content-Type"]}\r\n\r\n'.encode() + data)
-            requests.append((self.path, mime))
+            requests.append((self.path, self.headers["Authorization"], mime))
             status, body = next(responses)
             if status is None:
                 # Hold the response. A cancel must close the real TCP connection.
@@ -122,14 +126,20 @@ signal.pause()
     with HTTPServer(("127.0.0.1", 0), Whisper) as server:
         url = f"http://127.0.0.1:{server.server_port}/inference"
         library = work / "build/test-voice.so"
-        subprocess.run(["make", str(library.relative_to(work)), f'CPPFLAGS=-DVOICE_ENDPOINT=\\"{url}\\"'],
-                       cwd=work, check=True)
+        subprocess.run(["make", str(library.relative_to(work))], cwd=work, check=True)
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
             with patch.dict(os.environ, {"PATH": f"{work}:{os.environ['PATH']}", PCM_PATH: str(pcm_path),
+                                         KEY_ENV: "test-transcription-token",
                                          "XDG_STATE_HOME": str(work / "xdg-state")}):
+                (work / "xdg-state").mkdir()
                 with load_voice(library) as voice:
+                    with patch.dict(os.environ, {"PATH": str(work / "empty-path")}):
+                        assert b"pw-record" in voice.capture_error()
+                    assert voice.capture_error() is None
+                    assert not voice.configure(b"file:///tmp/voice", b"", b"")
+                    assert voice.configure(url.encode(), b"test-model", KEY_ENV.encode())
                     pid = voice.start()
                     assert pid > 0
 
@@ -200,9 +210,11 @@ signal.pause()
             thread.join()
 
     assert len(requests) == 7
-    for (path, mime), pcm in zip(requests, (PCM, TAIL, PCM, PCM, PCM, PCM, PCM), strict=True):
+    for (path, authorization, mime), pcm in zip(requests, (PCM, TAIL, PCM, PCM, PCM, PCM, PCM), strict=True):
         assert path == "/inference"
+        assert authorization == "Bearer test-transcription-token"
         parts = {p.get_param("name", header="Content-Disposition"): p for p in mime.iter_parts()}
+        assert parts["model"].get_payload(decode=True) == b"test-model"
         assert parts["response_format"].get_payload(decode=True) == b"json"
         assert parts["file"].get_filename() == "dictation.wav"
         assert parts["file"].get_content_type() == "audio/wav"

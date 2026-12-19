@@ -1,5 +1,8 @@
 """Exercise the Codex app-server adapter and its authenticated Clanker MCP connection."""
 
+import os
+from unittest.mock import patch
+
 from test_chat import (
     CANCEL, COMPACT, CREATE, GET, PROMPT, chat_window, expect_context, launches, prompt, request, until,
     wait_for_compaction,
@@ -49,6 +52,17 @@ def main():
             child_info = next(a for a in resumed.tool(LIST_AGENTS, {})["agents"] if a["agent_id"] == child)
             assert child_info["harness"] == "codex" and child_info["parent_id"] == owner
             resumed.tool(DELETE_AGENT, {"agent_id": child})
+
+        with patch.dict(os.environ, {"CLANKER_CODEX_ENTRY": str(work / "missing-codex")}), \
+                start(work, display, "codex-unavailable", state_home):
+            saved = request(build, GET, owner)
+            assert b"Codex turn 3" in saved.transcript and not saved.agent(owner).running
+            assert b"CLANKER_CODEX_ENTRY" in saved.status
+            rejected = request(build, CREATE, name=b"Unavailable Codex", **SETTINGS)
+            assert not rejected.ok and rejected.count == 1
+            pi = request(build, CREATE, name=b"Available Pi", provider=b"pi", model=b"test/gpt", thinking=b"minimal")
+            assert pi.ok and pi.count == 2
+            prompt(build, pi.id, b"Continue with Pi", b"pi turn 1")
     print("PASS: Codex launch, streaming, MCP, native compaction, cancellation, and resume")
 
 

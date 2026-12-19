@@ -1,4 +1,5 @@
 #include "voice_transcribe.h"
+#include "platform.h"
 
 #include <curl/curl.h>
 #include <json-c/json.h>
@@ -14,6 +15,17 @@
 #define JSON_FORMAT_FIELD "response_format"
 #define JSON_FORMAT "json"
 #define JSON_TEXT_FIELD "text"
+#define FORM_MODEL_FIELD "model"
+#define VOICE_SETTINGS_APP "clanker"
+#define VOICE_SETTINGS_FILE "voice.json"
+#define VOICE_SETTINGS_TEMP "voice.json.tmp"
+#define VOICE_SETTINGS_LOCK "voice.lock"
+#define VOICE_SETTINGS_LIMIT (6 * sizeof(Voice_Settings) + 128)
+#define VOICE_URL_KEY "url"
+#define VOICE_MODEL_KEY "model"
+#define VOICE_KEY_ENV_KEY "keyEnv"
+#define HTTP_SCHEME "http"
+#define HTTPS_SCHEME "https"
 #define HTTP_BODY_CAP (VOICE_TEXT_CAP * 6 + 256)
 
 struct Voice_Transcription {
@@ -23,6 +35,95 @@ struct Voice_Transcription {
     char body[HTTP_BODY_CAP];
     size_t len;
 };
+
+const char *voice_settings_error(const Voice_Settings *settings) {
+    if (settings->url[0]) {
+        CURLU *url = curl_url();
+        char *scheme = NULL, *host = NULL;
+        bool valid = url && curl_url_set(url, CURLUPART_URL, settings->url, CURLU_DISALLOW_USER) == CURLUE_OK &&
+                     curl_url_get(url, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK &&
+                     (!strcmp(scheme, HTTP_SCHEME) || !strcmp(scheme, HTTPS_SCHEME)) &&
+                     curl_url_get(url, CURLUPART_HOST, &host, 0) == CURLUE_OK;
+        curl_free(host);
+        curl_free(scheme);
+        curl_url_cleanup(url);
+        if (!valid) return "Enter an HTTP or HTTPS endpoint URL without credentials.";
+    }
+    if (settings->key_env[0] &&
+        (strspn(settings->key_env, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strlen(settings->key_env) ||
+         (settings->key_env[0] >= '0' && settings->key_env[0] <= '9')))
+        return "Enter an environment variable name for the API key.";
+    return NULL;
+}
+
+const char *voice_service_unavailable(const Voice_Settings *settings) {
+    if (!settings->url[0]) return "Configure a speech-to-text endpoint in Settings.";
+    const char *error = voice_settings_error(settings);
+    if (error) return error;
+    if (settings->key_env[0]) {
+        const char *token = getenv(settings->key_env);
+        if (!token || !*token) return "The API key environment variable is empty or missing.";
+        if (strpbrk(token, "\r\n")) return "The API key contains a line break.";
+    }
+    return NULL;
+}
+
+static bool read_setting(struct json_object *root, const char *key, char *out, size_t cap) {
+    struct json_object *field;
+    if (!json_object_object_get_ex(root, key, &field) || !json_object_is_type(field, json_type_string)) return false;
+    const char *text = json_object_get_string(field);
+    size_t len = (size_t)json_object_get_string_len(field);
+    if (len >= cap || memchr(text, '\0', len)) return false;
+    memcpy(out, text, len + 1);
+    return true;
+}
+
+bool voice_settings_load(Voice_Settings *settings) {
+    Platform_State *state = platform_state_open(VOICE_SETTINGS_APP, NULL, VOICE_SETTINGS_LOCK);
+    if (!state) return false;
+    char *data;
+    size_t size;
+    bool ok = platform_state_read(state, VOICE_SETTINGS_FILE, &data, &size, VOICE_SETTINGS_LIMIT);
+    platform_state_close(state);
+    if (!ok) return false;
+    Voice_Settings loaded = {0};
+    if (data) {
+        struct json_tokener *parser = json_tokener_new();
+        if (parser) json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+        struct json_object *root = parser ? json_tokener_parse_ex(parser, data, (int)size) : NULL;
+        ok = root && json_tokener_get_error(parser) == json_tokener_success &&
+             read_setting(root, VOICE_URL_KEY, loaded.url, sizeof loaded.url) &&
+             read_setting(root, VOICE_MODEL_KEY, loaded.model, sizeof loaded.model) &&
+             read_setting(root, VOICE_KEY_ENV_KEY, loaded.key_env, sizeof loaded.key_env) &&
+             !voice_settings_error(&loaded);
+        json_object_put(root);
+        if (parser) json_tokener_free(parser);
+        free(data);
+    }
+    if (ok) *settings = loaded;
+    return ok;
+}
+
+bool voice_settings_save(const Voice_Settings *settings) {
+    if (voice_settings_error(settings)) return false;
+    Platform_State *state = platform_state_open(VOICE_SETTINGS_APP, NULL, VOICE_SETTINGS_LOCK);
+    if (!state) return false;
+    struct json_object *root = json_object_new_object();
+    bool ok = root != NULL;
+    const struct { const char *key, *value; } fields[] = {
+        {VOICE_URL_KEY, settings->url}, {VOICE_MODEL_KEY, settings->model}, {VOICE_KEY_ENV_KEY, settings->key_env},
+    };
+    for (size_t i = 0; ok && i < sizeof fields / sizeof *fields; ++i) {
+        struct json_object *value = json_object_new_string(fields[i].value);
+        ok = value && json_object_object_add(root, fields[i].key, value) == 0;
+        if (!ok) json_object_put(value);
+    }
+    const char *data = ok ? json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN) : NULL;
+    ok = data && platform_state_replace(state, VOICE_SETTINGS_FILE, VOICE_SETTINGS_TEMP, data, strlen(data));
+    json_object_put(root);
+    platform_state_close(state);
+    return ok;
+}
 
 static size_t receive_body(char *data, size_t size, size_t count, void *context) {
     Voice_Transcription *v = context;
@@ -67,8 +168,9 @@ void voice_transcription_cancel(Voice_Transcription **request) {
     *request = NULL;
 }
 
-Voice_Transcription *voice_transcription_start(const unsigned char *pcm, size_t bytes) {
-    if (!bytes || bytes > VOICE_CHUNK_BYTES || bytes % VOICE_SAMPLE_BYTES) return NULL;
+Voice_Transcription *voice_transcription_start(const Voice_Settings *settings, const unsigned char *pcm, size_t bytes) {
+    if (!bytes || bytes > VOICE_CHUNK_BYTES || bytes % VOICE_SAMPLE_BYTES ||
+        voice_service_unavailable(settings)) return NULL;
     Voice_Transcription *v = calloc(1, sizeof *v);
     if (!v) return NULL;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
@@ -83,7 +185,8 @@ Voice_Transcription *voice_transcription_start(const unsigned char *pcm, size_t 
     if (v->easy) v->form = curl_mime_init(v->easy);
     curl_mimepart *file = v->form ? curl_mime_addpart(v->form) : NULL;
     curl_mimepart *format = v->form ? curl_mime_addpart(v->form) : NULL;
-    // The endpoint is a numeric loopback address. Disable proxies to avoid DNS.
+    curl_mimepart *model = v->form && settings->model[0] ? curl_mime_addpart(v->form) : NULL;
+    const char *key = settings->key_env[0] ? getenv(settings->key_env) : NULL;
     if (file && format &&
         curl_mime_name(file, JSON_FILE_FIELD) == CURLE_OK &&
         curl_mime_filename(file, WAV_FILENAME) == CURLE_OK &&
@@ -91,7 +194,12 @@ Voice_Transcription *voice_transcription_start(const unsigned char *pcm, size_t 
         curl_mime_data(file, (const char *)wav, WAV_HEADER_BYTES + bytes) == CURLE_OK &&
         curl_mime_name(format, JSON_FORMAT_FIELD) == CURLE_OK &&
         curl_mime_data(format, JSON_FORMAT, CURL_ZERO_TERMINATED) == CURLE_OK &&
-        curl_easy_setopt(v->easy, CURLOPT_URL, VOICE_ENDPOINT) == CURLE_OK &&
+        (!settings->model[0] || (model && curl_mime_name(model, FORM_MODEL_FIELD) == CURLE_OK &&
+                                curl_mime_data(model, settings->model, CURL_ZERO_TERMINATED) == CURLE_OK)) &&
+        (!key || (curl_easy_setopt(v->easy, CURLOPT_HTTPAUTH, (long)CURLAUTH_BEARER) == CURLE_OK &&
+                  curl_easy_setopt(v->easy, CURLOPT_XOAUTH2_BEARER, key) == CURLE_OK)) &&
+        curl_easy_setopt(v->easy, CURLOPT_URL, settings->url) == CURLE_OK &&
+        curl_easy_setopt(v->easy, CURLOPT_PROTOCOLS_STR, HTTP_SCHEME "," HTTPS_SCHEME) == CURLE_OK &&
         curl_easy_setopt(v->easy, CURLOPT_PROXY, "") == CURLE_OK &&
         curl_easy_setopt(v->easy, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
         curl_easy_setopt(v->easy, CURLOPT_TIMEOUT, VOICE_HTTP_TIMEOUT) == CURLE_OK &&

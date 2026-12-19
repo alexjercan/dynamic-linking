@@ -56,7 +56,8 @@ Pi, put `node.exe` on `PATH` and set `CLANKER_PI_ENTRY`
 to the absolute path of `@earendil-works/pi-coding-agent/dist/bundle/cli.js`
 under your global npm modules directory. Clanker runs that entry point directly
 with Node; it does not execute `.cmd` shims. Restart Clanker after changing the
-environment. Real Windows harness sessions and Windows dictation are not yet verified.
+environment. Real Windows harness sessions and microphone capture are not yet
+verified. The Windows ZIP does not include a recorder.
 
 ## GitHub Actions
 

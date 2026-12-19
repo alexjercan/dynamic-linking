@@ -10,6 +10,15 @@ struct json_object;
 #define AGENT_UUID_CAP 37
 #define AGENT_SESSION_CAP 256
 
+/* Both agent sessions and account probes start the Codex app server. */
+#define CODEX_BIN "codex"
+#define CODEX_ENTRY_ENV "CLANKER_CODEX_ENTRY"
+#define CODEX_COMMAND_APP_SERVER "app-server"
+#define CODEX_ARG_STDIO "--stdio"
+#define CODEX_ARG_CONFIG "--config"
+#define CODEX_SANDBOX_FULL_ACCESS "danger-full-access"
+#define CODEX_STARTUP_SANDBOX "sandbox_mode=\"" CODEX_SANDBOX_FULL_ACCESS "\""
+
 typedef struct {
     const char *url;
     const char *authorization;
@@ -104,6 +113,8 @@ void agent_protocol_line(Agent_Protocol *p, const char *line);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);
 bool agent_protocol_needs_client_id(const char *provider);
+/* NULL when the harness and its local dependencies are available. */
+const char *agent_protocol_unavailable(const char *provider, const char *resources);
 bool agent_protocol_valid_session(const char *provider, const char *id);
 /* Use a zero-initialized launch and an absolute repository cwd. Arguments and
  * environment are valid until free_launch; keep model, thinking, and envp alive

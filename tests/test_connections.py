@@ -88,7 +88,7 @@ if name == "claude":
         signal.pause()
     sys.exit(0 if logged_in else 1)
 
-assert name == "codex" and sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+assert name == "codex" and sys.argv[1:] == ["app-server", "--stdio", "--config", 'sandbox_mode="danger-full-access"']
 for line in sys.stdin:
     request = json.loads(line)
     assert "jsonrpc" not in request
@@ -143,11 +143,12 @@ for line in sys.stdin:
 def build(work):
     cc = shlex.split(os.environ.get("CC", "clang"))
     pkg_config = shlex.split(os.environ.get("PKG_CONFIG", "pkg-config"))
-    json_flags = shlex.split(subprocess.check_output([*pkg_config, "--cflags", "--libs", "json-c"], text=True))
+    flags_from_packages = shlex.split(subprocess.check_output([*pkg_config, "--cflags", "--libs", "json-c", "gio-2.0"], text=True))
     flags = ["-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", f"-DCONNECTION_TIMEOUT_MS={TIMEOUT_MS}"]
     harness = work / "test-connections"
     subprocess.run([*cc, *flags, ROOT / "tests/fixtures/connections.c", ROOT / "modules/agent/connection_probe.c",
-                    ROOT / "modules/agent/platform_process_linux.c", "-o", harness, "-pthread", *json_flags], check=True)
+                    ROOT / "modules/agent/platform_process_linux.c", ROOT / "modules/agent/platform_file_linux.c",
+                    "-o", harness, "-pthread", *flags_from_packages], check=True)
     return harness
 
 

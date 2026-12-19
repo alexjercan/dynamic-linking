@@ -15,6 +15,7 @@
 typedef struct {
     Platform_Process *recorder;
     Voice_Transcription *request;
+    Voice_Settings settings;
     bool recording, capture;
     unsigned char pcm[VOICE_CHUNK_BYTES * VOICE_BUFFER_CHUNKS];
     size_t used;
@@ -32,11 +33,21 @@ static void voice_cancel(Voice_Capture *v) {
     v->used = 0;
 }
 
-static int voice_start(Voice_Capture *v) {
+static const char *voice_capture_unavailable(void) {
+    if (platform_executable_available(VOICE_CAPTURE_COMMAND)) return NULL;
+#ifdef _WIN32
+    return "Microphone recorder unavailable. " VOICE_CAPTURE_COMMAND ".exe was not found on PATH.";
+#else
+    return "Install PipeWire tools and put " VOICE_CAPTURE_COMMAND " on PATH.";
+#endif
+}
+
+static int voice_start(Voice_Capture *v, const Voice_Settings *settings) {
     char *argv[] = {VOICE_CAPTURE_COMMAND, "--raw", "--format", "s16", "--rate", VOICE_STRINGIFY(VOICE_SAMPLE_RATE),
                     "--channels", VOICE_STRINGIFY(VOICE_CHANNELS), "-", NULL};
-    v->recorder = platform_process_start((Platform_Launch){.argv = argv});
+    v->recorder = platform_process_start((Platform_Launch){.argv = argv, .input = PLATFORM_STDIN_NULL});
     if (!v->recorder) return errno;
+    v->settings = *settings;
     v->capture = v->recording = true;
     return 0;
 }
@@ -62,7 +73,7 @@ static const char *voice_poll(Voice_Capture *v, Voice_Reply *reply) {
     if (!v->capture) platform_process_reap(&v->recorder, false);
     if (v->used && !v->request && (v->used >= VOICE_CHUNK_BYTES || !v->capture)) {
         size_t bytes = v->used >= VOICE_CHUNK_BYTES ? VOICE_CHUNK_BYTES : v->used;
-        v->request = voice_transcription_start(v->pcm, bytes);
+        v->request = voice_transcription_start(&v->settings, v->pcm, bytes);
         if (!v->request) return "Could not set up transcription request.";
         v->used -= bytes;
         memmove(v->pcm, v->pcm + bytes, v->used);

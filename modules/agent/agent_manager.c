@@ -859,6 +859,11 @@ static bool new_session_uuid(char id[AGENT_SESSION_CAP]) {
 
 static bool start_agent(Agent *a) {
     a->start_on_select = false;
+    const char *unavailable = agent_protocol_unavailable(a->info.provider, a->manager->resources);
+    if (unavailable) {
+        status(a, unavailable);
+        return false;
+    }
     if (a->resume && !agent_protocol_valid_session(a->info.provider, a->session_id)) {
         status(a, "Saved provider session ID is missing or invalid");
         return false;
@@ -1135,6 +1140,10 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     bool restart = config_changed(a, r);
     if (restart && (a->info.busy || a->question.id)) return "Cannot change configuration while the agent is working or waiting for an answer.";
+    if (restart) {
+        const char *unavailable = agent_protocol_unavailable(r->provider, a->manager->resources);
+        if (unavailable) return unavailable;
+    }
     set_name(a, name);
     set_threshold(a, r->compact_threshold);
     if (restart) {
@@ -1289,6 +1298,7 @@ const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agen
                              uint32_t *id) {
     if (!find_agent(&manager->agents, sender)) return UNKNOWN_AGENT;
     const char *error = validate_create(manager, r);
+    if (!error) error = agent_protocol_unavailable(r->provider, manager->resources);
     if (error) return error;
     *id = ++manager->last_id;
     Agent *a = create_agent(manager, r, *id);
@@ -1458,6 +1468,7 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = "Invalid request";
     } else if (r->command == AGENT_CREATE) {
         error = validate_create(manager, r);
+        if (!error) error = agent_protocol_unavailable(r->provider, manager->resources);
         if (!error) {
             Agent *created = create_agent(manager, r, ++*last_id);
             if (!created) error = AGENT_ALLOCATION_FAILED;

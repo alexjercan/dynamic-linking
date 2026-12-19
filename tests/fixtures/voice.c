@@ -6,6 +6,19 @@ static bool shortcut;
 bool test_voice_key_pressed(int key) { return shortcut && key == KEY_R; }
 bool test_voice_key_down(int key) { return shortcut && key == KEY_LEFT_CONTROL; }
 
+bool test_voice_configure(const char *url, const char *model, const char *key_env) {
+    Voice_Settings config = {0};
+    snprintf(config.url, sizeof config.url, "%s", url);
+    snprintf(config.model, sizeof config.model, "%s", model);
+    snprintf(config.key_env, sizeof config.key_env, "%s", key_env);
+    return !voice_settings_error(&config) && voice_settings_save(&config) &&
+           voice_settings_load(&voice_settings);
+}
+
+const char *test_voice_capture_error(void) {
+    return voice_capture_unavailable();
+}
+
 // Drive the chat voice lifecycle without a window or a real microphone.
 pid_t test_voice_start(void) {
     notice = NULL;
@@ -13,7 +26,7 @@ pid_t test_voice_start(void) {
     view.id = 1;
     view.question = (Agent_Question){0};
     voice_question_id = 0;
-    return voice_start(&voice) == 0 ? (int)platform_process_id(voice.recorder) : 0;
+    return voice_start(&voice, &voice_settings) == 0 ? (int)platform_process_id(voice.recorder) : 0;
 }
 
 pid_t test_voice_question_start(void) {

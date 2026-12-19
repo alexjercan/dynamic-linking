@@ -245,6 +245,14 @@ static wchar_t *executable_path(const char *program) {
     return resolved;
 }
 
+bool platform_executable_available(const char *program) {
+    wchar_t *path = executable_path(program);
+    if (!path) return false;
+    DWORD attributes = GetFileAttributesW(path);
+    free(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static void close_handle(HANDLE *handle) {
     if (*handle && *handle != INVALID_HANDLE_VALUE) CloseHandle(*handle);
     *handle = NULL;

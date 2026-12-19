@@ -14,14 +14,9 @@
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
 #define PI_BIN "pi"
-#define CODEX_BIN "codex"
-#define CODEX_ENTRY_ENV "CLANKER_CODEX_ENTRY="
-#define CODEX_COMMAND_APP_SERVER "app-server"
-#define CODEX_ARG_STDIO "--stdio"
-#define CODEX_ARG_CONFIG "--config"
 #define CODEX_MCP_SETTING "mcp_servers." AGENT_MCP_NAME
 #define NODE_BIN "node"
-#define PI_ENTRY_ENV "CLANKER_PI_ENTRY="
+#define PI_ENTRY_ENV "CLANKER_PI_ENTRY"
 #define AGY_BIN "agy"
 
 /* CLI arguments. */
@@ -248,8 +243,6 @@ enum { CLAUDE = 1, PI, AGY, CODEX };
 #define CODEX_APPROVAL_POLICY "approvalPolicy"
 #define CODEX_APPROVAL_NEVER "never"
 #define CODEX_SANDBOX "sandbox"
-#define CODEX_SANDBOX_FULL_ACCESS "danger-full-access"
-#define CODEX_STARTUP_SANDBOX "sandbox_mode=\"" CODEX_SANDBOX_FULL_ACCESS "\""
 #define CODEX_HTTP_HEADERS "http_headers"
 #define CODEX_CONFIG "config"
 #define CODEX_EXCLUDE_TURNS "excludeTurns"
@@ -455,6 +448,44 @@ static char *join_strings(const char *first, const char *second)
     return joined;
 }
 
+const char *agent_protocol_unavailable(const char *provider, const char *resources)
+{
+    switch (backend_id(provider)) {
+    case CLAUDE:
+        return platform_executable_available(CLAUDE_BIN) ? NULL : "Install Claude Code and put claude on PATH.";
+    case AGY:
+        return platform_executable_available(AGY_BIN) ? NULL : "Install Antigravity CLI and put agy on PATH.";
+    case CODEX: {
+        const char *entry = getenv(CODEX_ENTRY_ENV);
+        if (entry && (!platform_path_is_absolute(entry) || !platform_executable_available(entry)))
+            return CODEX_ENTRY_ENV " must point to an executable Codex CLI.";
+        return entry || platform_executable_available(CODEX_BIN) ? NULL : "Install Codex and put codex on PATH.";
+    }
+    case PI: {
+        const char *entry = getenv(PI_ENTRY_ENV);
+        if (entry) {
+            Platform_File *script = platform_path_is_absolute(entry) ? platform_file_open(entry, NULL) : NULL;
+            if (!script) return PI_ENTRY_ENV " must point to the Pi CLI script.";
+            platform_file_close(script);
+            if (!platform_executable_available(NODE_BIN)) return "Put Node.js on PATH to use " PI_ENTRY_ENV ".";
+        } else if (!platform_executable_available(PI_BIN)) {
+#ifdef _WIN32
+            return "Install Pi and set " PI_ENTRY_ENV " to its CLI script.";
+#else
+            return "Install Pi and put pi on PATH.";
+#endif
+        }
+        char *path = join_strings(resources, PI_MCP_EXTENSION_PATH);
+        Platform_File *extension = path ? platform_file_open(path, NULL) : NULL;
+        free(path);
+        if (!extension) return "The Clanker Pi MCP extension is missing or unreadable.";
+        platform_file_close(extension);
+        return NULL;
+    }
+    }
+    return "Unknown harness.";
+}
+
 static bool pi_mcp_env(Agent_Launch *launch, Agent_Mcp mcp, char *const envp[])
 {
     size_t count = 0;
@@ -523,7 +554,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         if (!pi_mcp_env(launch, mcp, envp)) break;
         char *entry = NULL;
         for (size_t i = 0; envp[i]; ++i)
-            if (platform_environment_has(envp[i], PI_ENTRY_ENV)) { entry = envp[i] + sizeof PI_ENTRY_ENV - 1; break; }
+            if (platform_environment_has(envp[i], PI_ENTRY_ENV "=")) { entry = envp[i] + sizeof PI_ENTRY_ENV; break; }
         char **argv = launch->argv;
         if (entry) {
             if (!platform_path_is_absolute(entry)) break;
@@ -541,8 +572,8 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
     case CODEX: {
         char *program = CODEX_BIN;
         for (size_t i = 0; envp[i]; ++i) {
-            if (!platform_environment_has(envp[i], CODEX_ENTRY_ENV)) continue;
-            program = envp[i] + sizeof CODEX_ENTRY_ENV - 1;
+            if (!platform_environment_has(envp[i], CODEX_ENTRY_ENV "=")) continue;
+            program = envp[i] + sizeof CODEX_ENTRY_ENV;
             if (!platform_path_is_absolute(program)) program = NULL;
             break;
         }

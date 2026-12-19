@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include "agent_protocol.h"
 #include "connections.h"
 #include "platform.h"
 #include "../../vendor/aids.h"
@@ -12,12 +13,8 @@
 #include <string.h>
 #include <time.h>
 
-#define CONNECTION_CODEX "codex"
 #define CONNECTION_CLAUDE "claude"
 #define CONNECTION_AGY "agy"
-#define CODEX_APP_SERVER "app-server"
-#define CODEX_LISTEN "--listen"
-#define CODEX_STDIO "stdio://"
 #define CLAUDE_AUTH "auth"
 #define CLAUDE_STATUS "status"
 #define CLAUDE_JSON "--json"
@@ -109,6 +106,7 @@ typedef struct ConnectionProbe Probe;
 
 static bool probe_spawn(Probe *probe, char *const argv[], bool wants_input)
 {
+    if (!platform_executable_available(argv[0])) return false;
     probe->process = platform_process_start((Platform_Launch){
         .argv = argv, .input = wants_input ? PLATFORM_STDIN_PIPE : PLATFORM_STDIN_NULL,
         .error = probe->phase == AGY_USAGE_PROBE ? PLATFORM_STDERR_MERGE : PLATFORM_STDERR_NULL,
@@ -233,7 +231,10 @@ static void codex_window(ConnectionAccount *account, json_object *limits, const 
 
 static bool codex_start(Probe *probe)
 {
-    char *argv[] = {CONNECTION_CODEX, CODEX_APP_SERVER, CODEX_LISTEN, CODEX_STDIO, NULL};
+    char *entry = getenv(CODEX_ENTRY_ENV);
+    if (entry && !platform_path_is_absolute(entry)) return false;
+    char *argv[] = {entry ? entry : CODEX_BIN, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
+                    CODEX_ARG_CONFIG, CODEX_STARTUP_SANDBOX, NULL};
     json_object *params = json_object_new_object();
     json_object *client = json_object_new_object();
     json_object_object_add(client, RPC_NAME, json_object_new_string(RPC_CLIENT_NAME));

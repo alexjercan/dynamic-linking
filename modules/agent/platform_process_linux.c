@@ -8,6 +8,7 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -15,6 +16,41 @@
 #define NULL_DEVICE "/dev/null"
 
 extern char **environ;
+
+static bool executable_file(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode) && access(path, X_OK) == 0;
+}
+
+bool platform_executable_available(const char *program) {
+    if (strchr(program, '/')) return executable_file(program);
+    const char *path = getenv("PATH");
+    char *system_path = NULL;
+    if (!path) {
+        size_t size = confstr(_CS_PATH, NULL, 0);
+        if (!size || !(system_path = malloc(size))) return false;
+        if (!confstr(_CS_PATH, system_path, size)) {
+            free(system_path);
+            return false;
+        }
+        path = system_path;
+    }
+    size_t name_length = strlen(program) + 1;
+    char *candidate = malloc(strlen(path) + name_length + 1);
+    bool found = false;
+    for (const char *entry = path; candidate && entry;) {
+        const char *end = strchr(entry, ':');
+        size_t length = end ? (size_t)(end - entry) : strlen(entry);
+        memcpy(candidate, entry, length);
+        if (length) candidate[length++] = '/';
+        memcpy(candidate + length, program, name_length);
+        if ((found = executable_file(candidate))) break;
+        entry = end ? end + 1 : NULL;
+    }
+    free(candidate);
+    free(system_path);
+    return found;
+}
 
 struct Platform_Process {
     pid_t pid;

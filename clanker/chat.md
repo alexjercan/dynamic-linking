@@ -270,12 +270,10 @@ microphone. Press Ctrl+R again to stop. Text is appended to the draft as each
 three-second audio chunk is transcribed. Wait for the final chunk to finish,
 then review the text and press Enter to send. Dictation never sends the prompt.
 
-This needs `pw-record` on `PATH` and Whisper running at
-`http://127.0.0.1:10301/inference`. Agents sends WAV chunks as multipart
-requests directly to that loopback endpoint. It advances the upload and
-response once per frame without waiting on the network. It uses no API key,
-proxy, or audio files. Changing the selected agent or unloading Agents, including
-on a successful reload, stops the recorder and cancels any active request.
+Dictation needs `pw-record` on `PATH` and a configured
+[speech-to-text endpoint](agent-settings.md#dictation). Clanker streams WAV
+chunks to that endpoint without writing audio files. Changing the selected
+agent or unloading Agents stops the recorder and cancels any active request.
 
 ## Test
 
