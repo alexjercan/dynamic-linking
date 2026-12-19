@@ -30,9 +30,10 @@ def check_payload(payload, sender, recipient, text):
 def test_peers(work, display, state_home):
     build = work / "build"
     with start(work, display, "peer-messages", state_home):
-        for name, kind in ((b"Clanker", "pi"), (b"Worker", "claude"), (b"Review", "agy")):
-            assert request(build, CREATE, name=name, **CONFIGS[kind]).ok
+        assert request(build, CREATE, name=b"Clanker", **CONFIGS["pi"]).ok
         client = Mcp(build, 0, "pi")
+        for name, kind in ((b"Worker", "claude"), (b"Review", "agy")):
+            assert request(build, CREATE, name=name, **CONFIGS[kind]).ok
         prompt(build, 1, b"Exercise peer tools", b"pi turn 1: Exercise peer tools")
 
         def sender_history():
