@@ -333,7 +333,8 @@ for line in sys.stdin:
         send(type="agent_end")
         send(type="agent_settled")
     elif name == "codex":
-        assert sys.argv[1:] == ["app-server", "--stdio"] and "jsonrpc" not in request
+        assert sys.argv[1:] == ["app-server", "--stdio", "--config", 'sandbox_mode="danger-full-access"']
+        assert "jsonrpc" not in request
         method, params, id = request["method"], request.get("params", {}), request.get("id")
         if method == "initialize":
             assert params["clientInfo"]["name"] == "clanker"

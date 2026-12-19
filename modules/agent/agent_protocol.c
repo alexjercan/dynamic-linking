@@ -18,6 +18,7 @@
 #define CODEX_ENTRY_ENV "CLANKER_CODEX_ENTRY="
 #define CODEX_COMMAND_APP_SERVER "app-server"
 #define CODEX_ARG_STDIO "--stdio"
+#define CODEX_ARG_CONFIG "--config"
 #define CODEX_MCP_SETTING "mcp_servers." AGENT_MCP_NAME
 #define NODE_BIN "node"
 #define PI_ENTRY_ENV "CLANKER_PI_ENTRY="
@@ -248,6 +249,7 @@ enum { CLAUDE = 1, PI, AGY, CODEX };
 #define CODEX_APPROVAL_NEVER "never"
 #define CODEX_SANDBOX "sandbox"
 #define CODEX_SANDBOX_FULL_ACCESS "danger-full-access"
+#define CODEX_STARTUP_SANDBOX "sandbox_mode=\"" CODEX_SANDBOX_FULL_ACCESS "\""
 #define CODEX_HTTP_HEADERS "http_headers"
 #define CODEX_CONFIG "config"
 #define CODEX_EXCLUDE_TURNS "excludeTurns"
@@ -545,7 +547,9 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
             break;
         }
         if (!program) break;
-        SET_ARGV(launch->argv, program, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO);
+        // The app server checks sandbox prerequisites before any thread opens.
+        SET_ARGV(launch->argv, program, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
+                 CODEX_ARG_CONFIG, CODEX_STARTUP_SANDBOX);
         return true;
     }
     case AGY:

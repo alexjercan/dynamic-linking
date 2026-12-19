@@ -86,9 +86,9 @@ substituting other values. It starts Claude Code with
 `--dangerously-skip-permissions`, which bypasses Claude Code permission checks.
 Claude Code can run commands and modify files without asking. Use it only in
 an environment where you trust the agent to act without approval. Clanker
-starts Codex threads with approval policy `never` and sandbox
-`danger-full-access`. Codex can also run commands and modify files without
-asking or sandbox limits.
+sets `danger-full-access` when it starts the Codex app server and when it
+opens or resumes a Codex thread. It sets the thread approval policy to
+`never`. Codex can run commands and modify files with your OS permissions.
 
 Clanker starts AGY with `--sandbox=false` and
 `--dangerously-skip-permissions`. AGY can run commands and modify files
