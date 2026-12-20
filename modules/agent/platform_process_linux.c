@@ -198,7 +198,10 @@ bool platform_process_stop(Platform_Process *process, bool force) {
 
 int platform_process_exit(Platform_Process *process, int *code) {
     siginfo_t info = {0};
-    if (waitid(P_PID, (id_t)process->pid, &info, WEXITED | WNOWAIT | WNOHANG) < 0) return -1;
+    int result;
+    do { result = waitid(P_PID, (id_t)process->pid, &info, WEXITED | WNOWAIT | WNOHANG); }
+    while (result < 0 && errno == EINTR);
+    if (result < 0) return -1;
     if (!info.si_pid) return 0;
     if (code) *code = info.si_code == CLD_EXITED ? info.si_status : -1;
     return 1;

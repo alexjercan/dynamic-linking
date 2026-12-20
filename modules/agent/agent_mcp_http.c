@@ -336,7 +336,8 @@ static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
     // Also check queued bytes if the last read ended exactly at the boundary.
     // Future bytes cannot be ruled out; this connection will never dispatch again.
     char extra;
-    n = platform_socket_receive(client->socket, &extra, 1, true);
+    do { n = platform_socket_receive(client->socket, &extra, 1, true); }
+    while (n < 0 && errno == EINTR);
     if (client->used > end || n > 0) {
         queue_response(client, now_ms, 400, NULL);
         return;
