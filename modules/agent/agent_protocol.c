@@ -126,6 +126,7 @@
 #define CLAUDE_KEY_IS_ERROR "is_error"
 #define CLAUDE_KEY_SUBTYPE "subtype"
 #define CLAUDE_KEY_ERRORS "errors"
+#define CLAUDE_RESULT_ERROR_PREFIX "Error:"
 #define CLAUDE_SUBTYPE_SUCCESS "success"
 #define CLAUDE_SUBTYPE_COMPACT_BOUNDARY "compact_boundary"
 #define CLAUDE_KEY_INPUT_TOKENS "input_tokens"
@@ -248,6 +249,7 @@ enum { CLAUDE = 1, PI, AGY, CODEX, COPILOT };
 #define CODEX_CONTEXT_WINDOW "modelContextWindow"
 #define CODEX_COMPACTION_ITEM "contextCompaction"
 #define CODEX_CLIENT_VERSION_KEY "version"
+#define CODEX_CLIENT_VERSION "1.0.0"
 #define CODEX_INITIALIZED "initialized"
 #define CODEX_TOOL_APPROVAL_KEY "default_tools_approval_mode"
 #define CODEX_TOOL_APPROVE "approve"
@@ -268,6 +270,10 @@ enum { CLAUDE = 1, PI, AGY, CODEX, COPILOT };
 #define CODEX_ARGUMENTS "arguments"
 #define CODEX_SEARCH_ITEM "webSearch"
 #define CODEX_RESULTS "results"
+#define CODEX_SHELL_TOOL_NAME "bash"
+#define CODEX_PATCH_TOOL_NAME "apply_patch"
+#define CODEX_SEARCH_TOOL_NAME "web_search"
+#define CODEX_MCP_TOOL_NAME_FORMAT "mcp__%s__%s"
 #define CODEX_FAILED "failed"
 #define CODEX_DECLINED "declined"
 #define CODEX_IS_ERROR "isError"
@@ -864,7 +870,7 @@ static bool codex_initialize(Agent_Protocol *p)
 {
     Json *params = json_object_new_object(), *client = json_object_new_object();
     put_string(client, KEY_NAME, AGENT_MCP_NAME);
-    put_string(client, CODEX_CLIENT_VERSION_KEY, "1.0.0");
+    put_string(client, CODEX_CLIENT_VERSION_KEY, CODEX_CLIENT_VERSION);
     json_object_object_add(params, CODEX_CLIENT_INFO, client);
     p->phase = INITIALIZE;
     return codex_send(p, ACP_METHOD_INITIALIZE, params, true);
@@ -937,24 +943,24 @@ static void codex_tool(Agent_Protocol *p, Json *item, const char *kind, bool com
     Aids_String_Builder mcp_name;
     aids_string_builder_init(&mcp_name);
     if (eq(kind, CODEX_COMMAND_ITEM)) {
-        name = "bash";
+        name = CODEX_SHELL_TOOL_NAME;
         preview = field(item, KEY_COMMAND);
         output = get(item, CODEX_COMMAND_OUTPUT);
         extra = item;
     } else if (eq(kind, CODEX_FILE_ITEM)) {
-        name = "apply_patch";
+        name = CODEX_PATCH_TOOL_NAME;
         output = get(item, CODEX_CHANGES);
     } else if (eq(kind, CODEX_MCP_ITEM)) {
         const char *server = field(item, CODEX_SERVER), *name_only = field(item, CODEX_TOOL);
         if (present(server) && present(name_only) &&
-            aids_string_builder_append(&mcp_name, "mcp__%s__%s", server, name_only) == AIDS_OK &&
+            aids_string_builder_append(&mcp_name, CODEX_MCP_TOOL_NAME_FORMAT, server, name_only) == AIDS_OK &&
             aids_string_builder_appendc(&mcp_name, '\0') == AIDS_OK)
             name = (const char *)mcp_name.items.items;
         input = get(item, CODEX_ARGUMENTS);
         output = get(item, JSONRPC_KEY_RESULT);
         if (!output) output = get(item, KEY_ERROR);
     } else if (eq(kind, CODEX_SEARCH_ITEM)) {
-        name = "web_search";
+        name = CODEX_SEARCH_TOOL_NAME;
         preview = field(item, KEY_QUERY);
         output = get(item, CODEX_RESULTS);
     }
@@ -1348,7 +1354,8 @@ static void claude_line(Agent_Protocol *p, Json *frame)
                 p->phase = COMPACT_CONTEXT;
                 claude_control(p, CLAUDE_SUBTYPE_GET_CONTEXT_USAGE);
             } else if (!success) compact_done(p, false, claude_result_error(frame));
-            else if (result && strncmp(result, "Error:", sizeof "Error:" - 1) == 0) compact_done(p, false, result);
+            else if (result && strncmp(result, CLAUDE_RESULT_ERROR_PREFIX, sizeof CLAUDE_RESULT_ERROR_PREFIX - 1) == 0)
+                compact_done(p, false, result);
             else compact_done(p, false, "Claude did not confirm compaction.");
         }
         return;
