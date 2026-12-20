@@ -1808,7 +1808,12 @@ static void close_enlarged_file(void) {
 }
 
 static void enlarge_file(const char *path) {
-    strcpy(enlarged_file, path);
+    Aids_String_Slice file = aids_string_slice_from_cstr(path);
+    if (file.len >= sizeof enlarged_file) {
+        notice = "File path is too long to preview.";
+        return;
+    }
+    memcpy(enlarged_file, file.str, file.len + 1);
     enlarged_file_scroll = 0;
     if (chat_file_type(path) == FILE_VIDEO) chat_video_open(path);
 }
@@ -2079,27 +2084,31 @@ static void draw_tool_target(Chat_Message message, Tool_Icon icon, int x, int y,
                      x, y, width, SMALL_TEXT_SIZE, clanker_gruber.text);
         return;
     }
-    char preview[AGENT_TOOL_PREVIEW_CAP];
-    snprintf(preview, sizeof preview, "%.*s", (int)message.preview.len, message.preview.str);
+    Aids_String_Slice preview = message.preview;
+    if (preview.len >= AGENT_TOOL_PREVIEW_CAP) preview.len = AGENT_TOOL_PREVIEW_CAP - 1;
     if (icon == TOOL_READ || icon == TOOL_EDIT || icon == TOOL_WRITE) {
-        char *base = strrchr(preview, '/');
-        if (base && base[1]) {
-            ++base;
+        size_t at = preview.len;
+        while (at && preview.str[at - 1] != '/') --at;
+        if (at && at < preview.len) {
+            const char *base = TextFormat("%.*s", (int)(preview.len - at), preview.str + at);
+            const char *prefix = TextFormat("%.*s", (int)at, preview.str);
             int prefix_width = clamp(width - text_width(base, SMALL_TEXT_SIZE), 0, width);
-            prefix_width = clamp(text_width(TextFormat("%.*s", (int)(base - preview), preview), SMALL_TEXT_SIZE), 0, prefix_width);
-            fitted_label(TextFormat("%.*s", (int)(base - preview), preview), x, y, prefix_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+            prefix_width = clamp(text_width(prefix, SMALL_TEXT_SIZE), 0, prefix_width);
+            fitted_label(prefix, x, y, prefix_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
             fitted_label(base, x + prefix_width, y, width - prefix_width, SMALL_TEXT_SIZE, clanker_gruber.text);
             return;
         }
     } else if (icon == TOOL_SHELL) {
-        const char *args = preview + strcspn(preview, " \t");
-        const char *cmd = TextFormat("%.*s", (int)(args - preview), preview);
+        size_t at = 0;
+        while (at < preview.len && preview.str[at] != ' ' && preview.str[at] != '\t') ++at;
+        const char *cmd = TextFormat("%.*s", (int)at, preview.str);
+        const char *args = TextFormat("%.*s", (int)(preview.len - at), preview.str + at);
         int cmd_width = clamp(text_width(cmd, SMALL_TEXT_SIZE), 0, width);
         fitted_label(cmd, x, y, cmd_width, SMALL_TEXT_SIZE, clanker_gruber.accent);
         fitted_label(args, x + cmd_width, y, width - cmd_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
         return;
     }
-    fitted_label(preview, x, y, width, SMALL_TEXT_SIZE, clanker_gruber.text);
+    fitted_label(TextFormat("%.*s", (int)preview.len, preview.str), x, y, width, SMALL_TEXT_SIZE, clanker_gruber.text);
 }
 
 static int draw_tool_meta(const Tool_Display *info, int right, int cy, int max_width) {
@@ -3928,14 +3937,20 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     Agent_Namespace_View folder = agent_namespaces_view(manager, folder_context.confirm);
     if (!folder.path || folder.closed) { confirm_folder_close(false); return; }
     static const char explanation[] = "Closing this folder will stop its running agents. Conversations and agent configurations will be preserved.";
-    char introduction[PATH_MAX];
+    Aids_String_Builder introduction = {.items.item_size = 1};
     size_t count = folder_context.running;
-    snprintf(introduction, sizeof introduction, "The namespace %s has %zu running agent%s.",
-             folder_name(folder.path), count, count == 1 ? "" : "s");
+    if (aids_string_builder_append(&introduction, "The namespace %s has %zu running agent%s.",
+                                   folder_name(folder.path), count, count == 1 ? "" : "s") != AIDS_OK ||
+        aids_string_builder_appendc(&introduction, '\0') != AIDS_OK) {
+        aids_string_builder_free(&introduction);
+        notice = "Could not format the project close confirmation.";
+        confirm_folder_close(false);
+        return;
+    }
     int width = clamp(GetScreenWidth() - 2 * SIDEBAR_PADDING, 1, FOLDER_CONFIRM_WIDTH);
     int pad = DIALOG_PADDING, x = (GetScreenWidth() - width) / 2;
     int inner = width - 2 * pad, heading = 36, button = 34, gap = 10;
-    int first = dialog_paragraph(introduction, 0, 0, inner, false, clanker_gruber.text);
+    int first = dialog_paragraph(builder_text(&introduction), 0, 0, inner, false, clanker_gruber.text);
     int second = dialog_paragraph(explanation, 0, 0, inner, false, clanker_gruber.text);
     int height = heading + first + second + 3 * gap + button;
     int y = clamp((bottom - height) / 2, 0, bottom);
@@ -3944,7 +3959,8 @@ static void draw_folder_confirmation(int bottom, bool accept) {
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, clanker_gruber.border);
     fitted_label("Close Project", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
-    dialog_paragraph(introduction, x + pad, y + heading, inner, true, clanker_gruber.text);
+    dialog_paragraph(builder_text(&introduction), x + pad, y + heading, inner, true, clanker_gruber.text);
+    aids_string_builder_free(&introduction);
     dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true, clanker_gruber.text);
     const char *stop_text = "Stop & Close Project";
     int stop_width = text_width(stop_text, BUTTON_TEXT_SIZE) + 2 * pad;
@@ -4093,8 +4109,8 @@ static void open_todo_editor(uint32_t ns, uint32_t id, uint32_t parent, Todo_Dia
     todo_editor.mode = mode;
     if (task) {
         todo_editor.original = *task;
-        strcpy(todo_editor.title, task->title);
-        strcpy(todo_editor.description, task->description);
+        memcpy(todo_editor.title, task->title, sizeof todo_editor.title);
+        memcpy(todo_editor.description, task->description, sizeof todo_editor.description);
         todo_editor.assigned = task->assigned_to;
         todo_editor.status = task->status;
     }

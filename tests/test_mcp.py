@@ -362,8 +362,9 @@ def check_reload(app, log, work, active, pi, pi_id, claude, claude_id):
 
 def check_queue(path, pi, pi_id, claude, claude_id, reply_to):
     assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok
-    first = queue(claude, pi_id, "Reply", reply_to=reply_to)
-    expected = [["prompt", PI_HOLD], ["steer", peer_prompt(first, claude_id, "Claude", "Reply", reply_to)]]
+    reply = "x" * 4095 + "!"
+    first = queue(claude, pi_id, reply, reply_to=reply_to)
+    expected = [["prompt", PI_HOLD], ["steer", peer_prompt(first, claude_id, "Claude", reply, reply_to)]]
     input_log = path / f"mcp-input-{pi.pid}.jsonl"
 
     def inputs():

@@ -27,7 +27,6 @@
 #define QUESTION_INTERRUPT_MS 5000
 #define QUESTION_ANSWER_HEADER "Clanker user response to your pending question.\n"
 #define QUESTION_DISMISSED "The user dismissed the question without answering.\n"
-#define PEER_ENVELOPE_CAP (AGENT_MESSAGE_CAP + AGENT_NAME_CAP + 160)
 /* Leave room for the JSON envelope, including escaped provider session IDs. */
 #define CLI_TEXT_FRAME_RESERVE 4096
 #define PROMPT_TOO_LARGE "Text is too large to send to the provider CLI."
@@ -35,6 +34,7 @@
 #define ANSWER_INCOMPLETE "Answer each question before submitting."
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
+#define PEER_BODY "\nSender name: %s\n\n"
 
 #define TRANSCRIPT_NO_TEXT "[No text]"
 #define HISTORY_ERROR "Could not allocate chat history."
@@ -1010,19 +1010,20 @@ static void deliver_message(Agent *a) {
     bool steer = a->info.busy == AGENT_ACTIVE && !a->peer_steered && agent_protocol_can_steer(&a->protocol);
     if (a->info.busy != AGENT_IDLE && !steer) return;
     Agent_Message *m = (Agent_Message *)a->messages.items;
-    char prompt[PEER_ENVELOPE_CAP];
-    int n = snprintf(prompt, sizeof prompt, PEER_HEADER, m->id, m->sender);
-    if (m->reply_to) n += snprintf(prompt + n, sizeof prompt - (size_t)n, PEER_REPLY, m->reply_to);
-    snprintf(prompt + n, sizeof prompt - (size_t)n, "\nSender name: %s\n\n%s", m->name, m->text);
+    Aids_String_Builder prompt = {.items.item_size = 1};
+    bool formatted = aids_string_builder_append(&prompt, PEER_HEADER, m->id, m->sender) == AIDS_OK &&
+                     (!m->reply_to || aids_string_builder_append(&prompt, PEER_REPLY, m->reply_to) == AIDS_OK) &&
+                     aids_string_builder_append(&prompt, PEER_BODY, m->name) == AIDS_OK &&
+                     append_text(&prompt, m->text) && aids_string_builder_appendc(&prompt, '\0') == AIDS_OK;
     History_Row peer;
-    const char *error = HISTORY_ERROR;
-    if (make_peer_row(a, &peer, ROW_PEER_IN, AGENT_TOOL_RUNNING, m->name, a->info.name, m->text)) {
+    const char *error = formatted ? HISTORY_ERROR : PROMPT_ALLOCATION_FAILED;
+    if (formatted && make_peer_row(a, &peer, ROW_PEER_IN, AGENT_TOOL_RUNNING, m->name, a->info.name, m->text)) {
         peer.sender = m->sender;
         peer.sender_serial = m->sender_serial;
         Agent *sender = find_agent(&a->manager->agents, m->sender);
         if (sender) redact_history(sender, &peer.text, 0);
         a->protocol.io = protocol_io(a);
-        error = submit_prompt_record(a, prompt, steer, ROW_PEER_IN, &peer);
+        error = submit_prompt_record(a, (const char *)prompt.items.items, steer, ROW_PEER_IN, &peer);
         a->protocol.io = (Agent_Protocol_IO){0};
         aids_string_builder_free(&peer.text);
         if (!error && !steer) {
@@ -1031,6 +1032,7 @@ static void deliver_message(Agent *a) {
             a->handoff.incoming = peer.serial;
         }
     }
+    aids_string_builder_free(&prompt);
     if (error) settle_peer_send(a, m->sender, m->sender_serial, AGENT_TOOL_FAILED);
     // Never re-send a message if the CLI may already have received it.
     if (error && error != a->status) status(a, error);
