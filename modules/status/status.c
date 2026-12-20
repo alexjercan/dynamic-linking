@@ -226,15 +226,15 @@ static bool overlay(const struct ClankerHost *host) {
     text(label, MARGIN + 12, label_y, clanker_gruber.text);
     Rectangle plus = {width - BUTTON_WIDTH - BUTTON_GAP, bar_y + 2,
                       BUTTON_WIDTH, CLANKER_STATUS_HEIGHT - 4};
-    bool open = picker.directory != NULL;
-    if (button(plus, "+", !open)) picker_open(GetWorkingDirectory());
+    Rectangle status = {0, bar_y, label_width + MARGIN * 2, CLANKER_STATUS_HEIGHT};
+    if (button(plus, "+", picker.directory == NULL)) picker_open(GetWorkingDirectory());
     if (picker.directory != NULL) {
         draw_picker(host, bar_y);
-    } else {
-        Rectangle status = {0, bar_y, label_width + MARGIN * 2, CLANKER_STATUS_HEIGHT};
-        if (hovered(status)) draw_targets(host, active, bar_y);
-        else if (picker.notice != NULL) text(picker.notice, MARGIN + label_width + 36,
-                                             label_y, clanker_gruber.accent);
+    } else if (hovered(status)) {
+        draw_targets(host, active, bar_y);
+    } else if (picker.notice != NULL) {
+        // An initial open can fail before the picker has a directory.
+        text(picker.notice, MARGIN + label_width + 36, label_y, clanker_gruber.accent);
     }
     return picker.directory != NULL;
 }
