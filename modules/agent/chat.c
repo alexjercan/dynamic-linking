@@ -818,40 +818,47 @@ static bool append_dictation(const char *text) {
     return inserted;
 }
 
+static bool dictation_shortcut_pressed(void) {
+    return (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_R);
+}
+
+static void toggle_dictation(void) {
+    if (voice.recording) {
+        voice_stop(&voice);
+        return;
+    }
+    if (voice_active(&voice)) return;
+    if (!view.id || action_pending()) {
+        notice = "Select an agent before starting dictation.";
+        return;
+    }
+    if (view.question.id && !view.question.items[question_page].freeform) {
+        notice = "This question does not accept a typed answer.";
+        return;
+    }
+    const char *unavailable = voice_capture_unavailable();
+    if (!unavailable) unavailable = voice_service_unavailable(&voice_settings);
+    if (unavailable) {
+        notice = unavailable;
+        return;
+    }
+    int result = voice_start(&voice, &voice_settings);
+    if (result) {
+        snprintf(voice_notice, sizeof voice_notice, "Could not start %s: %s", VOICE_CAPTURE_COMMAND, strerror(result));
+        notice = voice_notice;
+        return;
+    }
+    notice = NULL;
+    voice_question_id = view.question.id;
+    voice_question_page = question_page;
+    Editor *editor = voice_question_id ? &question_edit : &draft_edit;
+    editor->focused = true;
+    editor->blink_start = GetTime();
+}
+
 static void poll_voice(void) {
     sync_question_draft();
-    if (!chat_modal_open() && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) &&
-        IsKeyPressed(KEY_R)) {
-        if (voice.recording) {
-            voice_stop(&voice);
-        } else if (!voice_active(&voice)) {
-            if (!view.id || action_pending()) {
-                notice = "Select an agent before starting dictation.";
-            } else if (view.question.id && !view.question.items[question_page].freeform) {
-                notice = "This question does not accept a typed answer.";
-            } else {
-                const char *unavailable = voice_capture_unavailable();
-                if (!unavailable) unavailable = voice_service_unavailable(&voice_settings);
-                if (unavailable) {
-                    notice = unavailable;
-                    return;
-                }
-                int result = voice_start(&voice, &voice_settings);
-                if (result) {
-                    snprintf(voice_notice, sizeof voice_notice, "Could not start %s: %s",
-                             VOICE_CAPTURE_COMMAND, strerror(result));
-                    notice = voice_notice;
-                } else {
-                    notice = NULL;
-                    voice_question_id = view.question.id;
-                    voice_question_page = question_page;
-                    Editor *editor = voice_question_id ? &question_edit : &draft_edit;
-                    editor->focused = true;
-                    editor->blink_start = GetTime();
-                }
-            }
-        }
-    }
+    if (!chat_modal_open() && dictation_shortcut_pressed()) toggle_dictation();
     Voice_Reply reply = {0};
     const char *error = voice_poll(&voice, &reply);
     if (!error && reply.ok && !append_dictation(reply.text)) error = "Could not insert dictation into the text field.";
@@ -2678,6 +2685,27 @@ static bool stop_button(Rectangle box, bool enabled) {
                       COMPOSER_STOP_ICON_SIZE, COMPOSER_STOP_ICON_SIZE};
     DrawRectangleRec(icon, !enabled ? clanker_gruber.border : hover ? error_color : clanker_gruber.text);
     return click(hover);
+}
+
+static bool draw_dictation_button(Rectangle box, bool enabled) {
+    bool hover = control_hover(box, enabled && (voice.recording || !voice_active(&voice)));
+    bool pressed = click(hover);
+    if (pressed && !dictation_shortcut_pressed()) toggle_dictation();
+    bool recording = voice.recording;
+    Color ink = recording ? error_color : hover ? clanker_gruber.accent :
+                enabled && !voice_active(&voice) ? clanker_gruber.muted : clanker_gruber.disabled;
+    if (recording || hover) DrawRectangleRec(box, clanker_gruber.hover);
+    if (recording) DrawRectangleLinesEx(box, 1, error_color);
+    int x = (int)(box.x + box.width / 2), y = (int)(box.y + box.height / 2);
+    DrawRectangleRounded((Rectangle){x - 3, y - 8, 6, 11}, 1.0f, 4, ink);
+    DrawLine(x - 5, y, x - 5, y + 3, ink);
+    DrawLine(x - 5, y + 3, x - 2, y + 6, ink);
+    DrawLine(x - 2, y + 6, x + 2, y + 6, ink);
+    DrawLine(x + 2, y + 6, x + 5, y + 3, ink);
+    DrawLine(x + 5, y + 3, x + 5, y, ink);
+    DrawLine(x, y + 6, x, y + 9, ink);
+    DrawLine(x - 3, y + 9, x + 3, y + 9, ink);
+    return pressed;
 }
 
 static size_t thinking_index(size_t h, const char *level) {
@@ -4508,6 +4536,8 @@ static int draw_question(int bottom, bool enabled) {
     if (!q->id) return bottom;
     const Agent_Question_Item *item = &q->items[question_page];
     Question_Draft *answer = &question_answers[question_page];
+    bool was_focused = question_edit.focused;
+    bool show_microphone = item->freeform || voice_active(&voice);
     if (enabled) question_choice_keys(item, answer);
     int left = chat_margin + QUESTION_PAD, width = chat_width - 2 * QUESTION_PAD;
     Text_Layout text = {0};
@@ -4530,7 +4560,11 @@ static int draw_question(int bottom, bool enabled) {
     DrawRectangleRec(panel, clanker_gruber.panel);
     DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
     fitted_label(TextFormat("Question %u of %u%s", question_page + 1, q->count, rows < text.count ? " (scroll)" : ""),
-                 left, y + QUESTION_ROW_HEIGHT / 2, width, SMALL_TEXT_SIZE, clanker_gruber.accent);
+                 left, y + QUESTION_ROW_HEIGHT / 2, width - (show_microphone ? COMPOSER_ICON_WIDTH : 0),
+                 SMALL_TEXT_SIZE, clanker_gruber.accent);
+    if (show_microphone && draw_dictation_button(
+            (Rectangle){left + width - COMPOSER_BUTTON_SIZE, y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE},
+            (enabled && item->freeform) || (!chat_modal_open() && voice.recording))) question_edit.focused |= was_focused;
     y += QUESTION_ROW_HEIGHT;
     if (enabled && CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, y, width, rows * line_height})) {
         float wheel = GetMouseWheelMove();
@@ -4580,7 +4614,7 @@ static int draw_question(int bottom, bool enabled) {
 }
 
 static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent_Summary *agent,
-                          bool draft_enabled, bool modal) {
+                          bool draft_enabled, bool modal, bool was_focused) {
     Rectangle box = {chat_margin, layout->rect.y, chat_width, layout->rect.height};
     bool focused = draft_enabled && editor->focused;
     DrawRectangleRec(box, clanker_gruber.panel);
@@ -4605,10 +4639,12 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     if (view.id) {
         label("\xe2\x86\xb5", (int)send.x + 7, cy, LABEL_SIZE,
               send_hover ? clanker_gruber.accent : clanker_gruber.muted);
+        Rectangle microphone = {send.x - COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
+        if (draw_dictation_button(microphone, controls || (!modal && voice.recording))) editor->focused |= was_focused;
     }
     bool cancel_clicked = false;
     if (agent->busy) {
-        Rectangle stop = {send.x - COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
+        Rectangle stop = {send.x - 2 * COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
         cancel_clicked = stop_button(stop, can_cancel);
     }
     composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
@@ -5114,7 +5150,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     if (showing_question) {
         meta_bottom = draw_question(panel_bottom, !modal && !action_pending());
     } else {
-        int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
+        int field_width = chat_width - (view.id ? 4 : 2) * COMPOSER_ICON_WIDTH;
         update_field(editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
                      draft_enabled && !modal, true, dropped);
         if (toggled) draft_edit.focused = draft_was_focused;
@@ -5136,7 +5172,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     else if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
-    if (!showing_question) draw_composer(editor, layout, agent, draft_enabled, modal);
+    if (!showing_question) draw_composer(editor, layout, agent, draft_enabled, modal, draft_was_focused);
     draw_burger(toggle, !modal);
     if ((tip.agent || tip.text) && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }

@@ -56,7 +56,8 @@ pid_t test_voice_start(void) {
     view.id = 1;
     view.question = (Agent_Question){0};
     voice_question_id = 0;
-    return voice_start(&voice, &voice_settings) == 0 ? (int)platform_process_id(voice.recorder) : 0;
+    toggle_dictation();
+    return voice.recording ? (int)platform_process_id(voice.recorder) : 0;
 }
 
 pid_t test_voice_question_start(void) {
@@ -76,9 +77,7 @@ pid_t test_voice_question_start(void) {
 }
 
 void test_voice_question_stop(void) {
-    shortcut = true;
-    poll_voice();
-    shortcut = false;
+    toggle_dictation();
 }
 
 const char *test_voice_answer(void) {
@@ -90,7 +89,9 @@ const char *test_voice_other_answer(void) {
 }
 
 void test_voice_stop(void) {
-    voice_stop(&voice);
+    shortcut = true;
+    poll_voice();
+    shortcut = false;
 }
 
 const char *test_voice_frame(void) {

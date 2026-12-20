@@ -275,8 +275,9 @@ conversation.
 
 ## Dictate a prompt
 
-Select an agent and press Ctrl+R to start recording from the default PipeWire
-microphone. Press Ctrl+R again to stop. Text is appended to the draft as each
+Select an agent and click the microphone beside Send or press Ctrl+R to record
+from the default microphone. The button turns red during recording. Click it
+or press Ctrl+R to stop. Text is appended to the draft as each
 three-second audio chunk is transcribed. Wait for the final chunk to finish,
 then review the text and press Enter to send. Dictation never sends the prompt.
 

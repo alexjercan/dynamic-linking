@@ -187,7 +187,7 @@ signal.pause()
 
                     until(dictated_answer, "dictation in the first question")
                     voice.question_stop()
-                    until(finished, "question dictation stopped by shortcut")
+                    until(finished, "question dictation stopped by the shared toggle")
                     assert voice.draft() == b"Keep the composer draft" and voice.other_answer() == b""
                     assert_reaped(pid)
                     for error in (b"HTTP 503", b"Invalid transcription response"):
