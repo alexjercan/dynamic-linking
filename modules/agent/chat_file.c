@@ -175,20 +175,16 @@ void chat_file_request(const char *path) {
         file->used = ++clock_used;
         if (now - file->checked < FILE_RECHECK_SECONDS) return;
     }
-    if (load.thread || !path[0] || strlen(path) >= sizeof load.file.path) return;
+    if (load.thread || atomic_load_explicit(&load.done, memory_order_relaxed) ||
+        !path[0] || strlen(path) >= sizeof load.file.path) return;
     load.had_identity = file && file->available && file->size > 0;
     if (load.had_identity) load.identity = file->identity;
     load.unchanged = false;
     strcpy(load.file.path, path);
-    atomic_store_explicit(&load.done, false, memory_order_relaxed);
     load.thread = g_thread_try_new(NULL, load_worker, NULL, NULL);
     if (!load.thread) {
-        Chat_File *slot = file ? file : cache_slot();
-        if (!file) *slot = load.file;
-        slot->status = "Could not start file preview.";
-        slot->checked = now;
-        slot->used = ++clock_used;
-        load.file = (Chat_File){0};
+        load.file.status = "Could not start file preview.";
+        atomic_store_explicit(&load.done, true, memory_order_release);
     }
 }
 
@@ -217,9 +213,10 @@ static void reserve_texture_budget(size_t bytes) {
 }
 
 bool chat_file_poll(void) {
-    if (!load.thread || !atomic_load_explicit(&load.done, memory_order_acquire)) return false;
-    g_thread_join(load.thread);
+    if (!atomic_load_explicit(&load.done, memory_order_acquire)) return false;
+    if (load.thread) g_thread_join(load.thread);
     load.thread = NULL;
+    atomic_store_explicit(&load.done, false, memory_order_relaxed);
     Chat_File *slot = chat_file_find(load.file.path);
     if (load.unchanged) {
         if (slot) slot->checked = GetTime();
@@ -250,6 +247,7 @@ void chat_file_invalidate(void) {
 void chat_file_clear(void) {
     if (load.thread) g_thread_join(load.thread);
     load.thread = NULL;
+    atomic_store_explicit(&load.done, false, memory_order_relaxed);
     discard(&load.file);
     free_pixels();
     chat_file_invalidate();
