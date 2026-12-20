@@ -92,6 +92,7 @@ bool voice_settings_load(Voice_Settings *settings) {
         if (parser) json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
         struct json_object *root = parser ? json_tokener_parse_ex(parser, data, (int)size) : NULL;
         ok = root && json_tokener_get_error(parser) == json_tokener_success &&
+             json_tokener_get_parse_end(parser) == size &&
              read_setting(root, VOICE_URL_KEY, loaded.url, sizeof loaded.url) &&
              read_setting(root, VOICE_MODEL_KEY, loaded.model, sizeof loaded.model) &&
              read_setting(root, VOICE_KEY_ENV_KEY, loaded.key_env, sizeof loaded.key_env) &&
@@ -225,6 +226,7 @@ static bool parse_response(const Voice_Transcription *v, Voice_Reply *reply) {
     struct json_object *text;
     bool ok = false;
     if (json_tokener_get_error(parser) == json_tokener_success &&
+        json_tokener_get_parse_end(parser) == v->len &&
         json_object_object_get_ex(root, JSON_TEXT_FIELD, &text) && json_object_is_type(text, json_type_string)) {
         size_t length = (size_t)json_object_get_string_len(text);
         const char *value = json_object_get_string(text);

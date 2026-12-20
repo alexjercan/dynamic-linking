@@ -396,11 +396,29 @@ static void test_settings_health(void) {
     assert(!settings_open);
 }
 
-static void write_model_file(const char *json) {
+static void write_model_file_bytes(const char *json, size_t length) {
     Platform_State *state = platform_state_open("clanker", NULL, "models.lock");
     assert(state);
-    assert(platform_state_replace(state, MODEL_CATALOG_FILE, "models.test.tmp", json, strlen(json)));
+    assert(platform_state_replace(state, MODEL_CATALOG_FILE, "models.test.tmp", json, length));
     platform_state_close(state);
+}
+
+static void write_model_file(const char *json) {
+    write_model_file_bytes(json, strlen(json));
+}
+
+static void test_voice_settings_json(void) {
+    Voice_Settings saved = {.url = "http://localhost/inference"};
+    Voice_Settings loaded = {0};
+    assert(voice_settings_save(&saved));
+    assert(voice_settings_load(&loaded) && !strcmp(loaded.url, saved.url));
+
+    Platform_State *state = platform_state_open("clanker", NULL, "voice.lock");
+    assert(state);
+    const char malformed[] = "{\"url\":\"http://localhost/changed\",\"model\":\"\",\"keyEnv\":\"\"}\0trailing";
+    assert(platform_state_replace(state, "voice.json", "voice.test.tmp", malformed, sizeof malformed - 1));
+    platform_state_close(state);
+    assert(!voice_settings_load(&loaded) && !strcmp(loaded.url, saved.url));
 }
 
 static void test_model_settings(void) {
@@ -461,7 +479,10 @@ static void test_model_settings(void) {
     assert(!model_catalog.lists[MODEL_HARNESS_CODEX].count);
     assert(model_catalog_change(&model_catalog, MODEL_HARNESS_CODEX, "valid-model", ""));
     assert(model_catalog_load(&model_catalog));
-    write_model_file("{}");
+    const char malformed[] = "{}\0trailing";
+    write_model_file_bytes(malformed, sizeof malformed - 1);
+    assert(model_catalog_load(&model_catalog));
+    write_model_file("{} \r\n\t");
     model_catalog_error = model_catalog_load(&model_catalog);
     assert(!models_health().issue);
     connections_destroy(&connections);
@@ -1090,6 +1111,7 @@ int main(int argc, char **argv) {
     test_auto_compact_threshold();
     test_settings_health();
     test_model_settings();
+    test_voice_settings_json();
     test_provider_errors();
     test_folder_paths();
     puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");

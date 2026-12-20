@@ -1750,15 +1750,16 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     }
 }
 
-void agent_protocol_line(Agent_Protocol *p, const char *line)
+void agent_protocol_line(Agent_Protocol *p, const char *line, size_t length)
 {
     if (!p->backend || p->phase == FAILED) return;
     struct json_tokener *parser = json_tokener_new();
     Json *frame = NULL;
-    if (parser && line && strlen(line) < (size_t)INT_MAX) {
+    if (parser && line && length < (size_t)INT_MAX) {
         json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
-        frame = json_tokener_parse_ex(parser, line, (int)strlen(line));
-        if (json_tokener_get_error(parser) != json_tokener_success) {
+        frame = json_tokener_parse_ex(parser, line, (int)length);
+        if (json_tokener_get_error(parser) != json_tokener_success ||
+            json_tokener_get_parse_end(parser) != length) {
             json_object_put(frame);
             frame = NULL;
         }

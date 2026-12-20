@@ -97,7 +97,12 @@ def test_voice(work):
                 f'Content-Type: {self.headers["Content-Type"]}\r\n\r\n'.encode() + data)
             if self.path.startswith("/check/"):
                 validations.append((self.path, self.headers["Authorization"], mime))
-                status, body = (401, b'{"error":"test-transcription-token"}') if self.path.endswith("/auth") else (200, b'{"text":""}')
+                if self.path.endswith("/auth"):
+                    status, body = 401, b'{"error":"test-transcription-token"}'
+                elif self.path.endswith("/malformed"):
+                    status, body = 200, b'{"text":""}\x00trailing'
+                else:
+                    status, body = 200, b'{"text":""} \r\n'
                 self.send_response(status)
                 self.end_headers()
                 self.wfile.write(body)
@@ -199,6 +204,7 @@ signal.pause()
 
                     healthy_url = f"http://127.0.0.1:{server.server_port}/check/healthy".encode()
                     auth_url = f"http://127.0.0.1:{server.server_port}/check/auth".encode()
+                    malformed_url = f"http://127.0.0.1:{server.server_port}/check/malformed".encode()
 
                     def health_finished():
                         start = time.monotonic()
@@ -221,6 +227,9 @@ signal.pause()
                     until(health_finished, "failed endpoint authentication")
                     assert b"authentication failed (HTTP 401)" in voice.health_issue()
                     assert b"test-transcription-token" not in voice.health_issue()
+                    voice.health_save(malformed_url)
+                    until(health_finished, "malformed endpoint response")
+                    assert b"Invalid transcription response" in voice.service_issue()
                     voice.health_save(healthy_url)
                     until(health_finished, "corrected endpoint")
                     assert voice.health_issue() is None
@@ -271,7 +280,9 @@ signal.pause()
         with wave.open(BytesIO(parts["file"].get_payload(decode=True))) as audio:
             assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 16000)
             assert audio.readframes(audio.getnframes()) == pcm
-    assert [path for path, _, _ in validations] == ["/check/healthy", "/check/healthy", "/check/auth", "/check/healthy"]
+    assert [path for path, _, _ in validations] == [
+        "/check/healthy", "/check/healthy", "/check/auth", "/check/malformed", "/check/healthy",
+    ]
     for _, authorization, mime in validations:
         assert authorization == "Bearer test-transcription-token"
         parts = {p.get_param("name", header="Content-Disposition"): p for p in mime.iter_parts()}

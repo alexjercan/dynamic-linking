@@ -934,13 +934,8 @@ static bool accept_line_bytes(Agent *a, const char *bytes, size_t len) {
 }
 
 static void dispatch_line(Agent *a) {
-    if (a->line.items.count != 0) {
-        if (aids_string_builder_appendc(&a->line, '\0') != AIDS_OK) {
-            protocol_error(a, aids_failure_reason());
-            return;
-        }
-        agent_protocol_line(&a->protocol, (const char *)a->line.items.items);
-    }
+    if (a->line.items.count != 0)
+        agent_protocol_line(&a->protocol, (const char *)a->line.items.items, a->line.items.count);
     aids_string_builder_clear(&a->line);
 }
 

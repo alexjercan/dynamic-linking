@@ -63,7 +63,8 @@ static bool parse_catalog(Model_Catalog *catalog, const char *text, size_t size)
     if (!parser) return false;
     json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
     json_object *root = json_tokener_parse_ex(parser, text, (int)size);
-    bool ok = json_tokener_get_error(parser) == json_tokener_success && json_object_is_type(root, json_type_object);
+    bool ok = json_tokener_get_error(parser) == json_tokener_success &&
+              json_tokener_get_parse_end(parser) == size && json_object_is_type(root, json_type_object);
     json_tokener_free(parser);
     if (ok) {
         json_object_object_foreach(root, key, array) {

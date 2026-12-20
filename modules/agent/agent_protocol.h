@@ -2,6 +2,7 @@
 #define CLANKER_AGENT_PROTOCOL_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct json_object;
@@ -115,7 +116,7 @@ const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, 
 bool agent_protocol_cancel(Agent_Protocol *p);
 bool agent_protocol_can_steer(const Agent_Protocol *p);
 bool agent_protocol_steer(Agent_Protocol *p, const char *message, int64_t *request_id);
-void agent_protocol_line(Agent_Protocol *p, const char *line);
+void agent_protocol_line(Agent_Protocol *p, const char *line, size_t length);
 void agent_protocol_free(Agent_Protocol *p);
 bool agent_protocol_valid_config(const char *provider, const char *model, const char *thinking);
 bool agent_protocol_needs_client_id(const char *provider);

@@ -82,6 +82,15 @@ def main():
             pi = request(build, CREATE, name=b"Available Pi", provider=b"pi", model=b"test/gpt", thinking=b"minimal")
             assert pi.ok and pi.count == 2
             prompt(build, pi.id, b"Continue with Pi", b"pi turn 1")
+
+        malformed = work / "malformed-codex"
+        malformed.write_text("#!/bin/sh\nprintf '{}\\000trailing\\n'\nexec cat >/dev/null\n")
+        malformed.chmod(0o755)
+        with patch.dict(os.environ, {"CLANKER_CODEX_ENTRY": str(malformed)}), \
+                start(work, display, "codex-malformed-frame", state_home):
+            assert request(build, PROMPT, owner, prompt=b"Reject malformed frame").ok
+            until(lambda: b"Backend returned invalid JSON object" in request(build, GET, owner).status,
+                  "rejected frame with bytes after a NUL")
     print("PASS: Codex launch, streaming, MCP, native compaction, cancellation, and resume")
 
 
