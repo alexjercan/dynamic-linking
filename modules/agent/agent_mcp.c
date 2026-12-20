@@ -373,20 +373,25 @@ static Json *tool_result(Json *data, const char *error) {
     return result;
 }
 
-static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
+static const char *list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
     Agent_Reply reply;
     agent_mcp_list(manager, &reply);
     Json *list = json_object_new_array();
     for (size_t i = 0; i < reply.count; ++i) {
         const Agent_Summary *agent = &reply.agents[i];
+        bool pi = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0;
+        const char *separator = pi ? strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
+        if (pi && (!separator || separator == agent->model || !separator[1])) {
+            json_object_put(list);
+            return "A Pi agent has an invalid model ID. Expected provider/model.";
+        }
         Json *item = json_object_new_object();
         put_id(item, ARG_AGENT_ID, agent->id);
         if (agent->parent_id) put_id(item, OUT_PARENT, agent->parent_id);
         put_string(item, MCP_NAME, agent->name);
         put_string(item, ARG_HARNESS, agent->provider);
-        if (strcmp(agent->provider, AGENT_PROVIDER_PI) == 0) {
-            size_t n = (size_t)(strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) - agent->model);
-            json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)n));
+        if (separator) {
+            json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)(separator - agent->model)));
         } else {
             const char *provider = native_model_provider(agent->provider);
             if (provider) put_string(item, ARG_PROVIDER, provider);
@@ -399,6 +404,7 @@ static void list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
     }
     put_id(data, OUT_SELF, caller);
     json_object_object_add(data, OUT_AGENTS, list);
+    return NULL;
 }
 
 static bool read_todo_fields(Json *args, Todo_Change *change, size_t *known) {
@@ -473,7 +479,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     if (strcmp(name, MCP_LIST) == 0) {
         if (count) goto invalid;
         data = json_object_new_object();
-        list_agents(manager, caller, data);
+        error = list_agents(manager, caller, data);
     } else if (strcmp(name, MCP_SEND) == 0) {
         const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
         uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;
