@@ -29,7 +29,7 @@ LOADER_HDR = src/module.h src/command.h src/ui.h
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
-CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_editor.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
+CHAT_SRC = $(AGENT_SRC) modules/agent/voice_capture.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_editor.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
 CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_editor.h modules/agent/chat_settings.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
 CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS) $(VIDEO_CFLAGS)
