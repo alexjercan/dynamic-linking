@@ -49,6 +49,8 @@
 #define AGY_ARG_NO_SANDBOX "--sandbox=false"
 #define COPILOT_ARG_MODEL "--model"
 #define COPILOT_ARG_EFFORT "--effort"
+#define COPILOT_ARG_ALLOW_TOOLS "--allow-all-tools"
+#define COPILOT_ARG_ALLOW_PATHS "--allow-all-paths"
 
 /* MCP registration values. */
 #define MCP_TYPE_HTTP "http"
@@ -597,10 +599,11 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         return true;
     case COPILOT:
         if (eq(thinking, AGENT_THINKING_DEFAULT))
-            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m);
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_ALLOW_TOOLS,
+                     COPILOT_ARG_ALLOW_PATHS, COPILOT_ARG_MODEL, m);
         else
-            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m,
-                     COPILOT_ARG_EFFORT, t);
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_ALLOW_TOOLS,
+                     COPILOT_ARG_ALLOW_PATHS, COPILOT_ARG_MODEL, m, COPILOT_ARG_EFFORT, t);
         return true;
     }
     agent_protocol_free_launch(launch);

@@ -96,7 +96,9 @@ with the permissions of your OS user.
 
 Clanker starts GitHub Copilot CLI in ACP mode with the selected model and
 thinking setting. **Default** uses Copilot's reasoning setting for the model.
-Clanker declines interactive permission requests from Copilot.
+Clanker passes `--allow-all-tools` and `--allow-all-paths` so Copilot can run
+tools and access files outside the workspace without individual approvals.
+Copilot still applies its deny rules and managed policy.
 
 ## Talk to agents
 

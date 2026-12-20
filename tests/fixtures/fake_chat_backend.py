@@ -400,7 +400,7 @@ for line in sys.stdin:
             assert "--sandbox=false" in sys.argv
             assert "--dangerously-skip-permissions" in sys.argv
         else:
-            assert sys.argv[1:] == ["--acp", "--stdio", "--model", "auto"]
+            assert sys.argv[1:] == ["--acp", "--stdio", "--allow-all-tools", "--allow-all-paths", "--model", "auto"]
         assert request["jsonrpc"] == "2.0"
         params = request.get("params", {})
         match request["method"]:
@@ -473,10 +473,11 @@ for line in sys.stdin:
                         "update": {"sessionUpdate": "agent_message_chunk", "content": PARTIAL},
                     })
                     continue
-                send(jsonrpc="2.0", id="permission", method="session/request_permission", params={})
-                response = json.loads(sys.stdin.readline())
-                assert response["id"] == "permission"
-                assert response["result"]["outcome"]["outcome"] == "cancelled"
+                if name == "agy" or params["prompt"][0]["text"] == "Request restricted permission":
+                    send(jsonrpc="2.0", id="permission", method="session/request_permission", params={})
+                    response = json.loads(sys.stdin.readline())
+                    assert response["id"] == "permission"
+                    assert response["result"]["outcome"]["outcome"] == "cancelled"
                 text = reply(params["prompt"][0]["text"])
                 if params["prompt"][0]["text"] == "First message":
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {

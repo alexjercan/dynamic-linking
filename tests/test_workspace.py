@@ -379,6 +379,7 @@ def test_copilot(work, display, state_home):
     with start(work, display, "copilot", state_home):
         used = request(build, CREATE, name=b"Copilot conversation", **config).id
         prompt(build, used, b"First message", b"copilot turn 1: First message")
+        assert b"requested permission" not in request(build, GET, used).transcript
         idle = request(build, CREATE, name=b"Unused Copilot agent", **config).id
         until(lambda: request(build, GET, idle).status == b"Ready", "empty Copilot session ready")
         used_session, idle_session = session_open(build, 0), session_open(build, 1)
@@ -393,6 +394,8 @@ def test_copilot(work, display, state_home):
         assert session_open(build, 2)["session"] != idle_session["session"]
         assert session_open(build, 3) == used_session | {"resume": True}
         assert b"Replayed AGY text" not in request(build, GET, used).transcript
+        prompt(build, used, b"Request restricted permission", b"copilot turn 3: Request restricted permission")
+        assert b"Copilot requested permission" in request(build, GET, used).transcript
         assert request(build, PROMPT, used, prompt=b"Wait for cancellation").ok
         until(lambda: b"Partial answer" in request(build, GET, used).transcript, "Copilot partial reply")
         assert request(build, CANCEL, used).ok
