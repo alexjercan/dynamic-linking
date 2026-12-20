@@ -43,9 +43,12 @@ if name == "copilot":
         with open("copilot.methods", "a") as out:
             print(method, file=out)
 
-    def send_frame(**message):
+    def frame_for(**message):
         body = json.dumps(dict(jsonrpc="2.0", **message))
-        frame = f"Content-Length: {len(body)}\r\n\r\n{body}"
+        return f"Content-Length: {len(body)}\r\n\r\n{body}"
+
+    def send_frame(**message):
+        frame = frame_for(**message)
         for offset in range(0, len(frame), 17):
             print(frame[offset:offset + 17], end="", flush=True)
             time.sleep(0.01)
@@ -67,7 +70,12 @@ if name == "copilot":
                 quota.update(entitlementRequests=-1)
             if mode == "invalid_quota":
                 quota.update(remainingPercentage=200)
-            send_frame(id=2, result={"quotaSnapshots": {"premium_interactions": quota}})
+            reply = {"quotaSnapshots": {"premium_interactions": quota}}
+            if mode == "buffered_eof":
+                notification = frame_for(method="probe/update", params={})
+                print(notification * 2 + frame_for(id=2, result=reply), end="", flush=True)
+            else:
+                send_frame(id=2, result=reply)
     sys.exit(0)
 if name == "pi":
     assert sys.argv[1:4] == ["auth", "check", "--model"]
@@ -259,7 +267,8 @@ def check_connections(work):
         lines = output.splitlines()
         accounts = 5
         assert len(lines) % accounts == 0
-        copilot_status = {"yes": "3 1 27.5 2678400 4070908800", "out": "2 0", "exhausted": "3 1 100 0 0",
+        copilot_status = {"yes": "3 1 27.5 2678400 4070908800", "buffered_eof": "3 1 27.5 2678400 4070908800",
+                          "out": "2 0", "exhausted": "3 1 100 0 0",
                           "quota_error": "3 0", "quota_hang": "3 0", "unlimited": "3 0", "invalid_quota": "3 0"}.get(copilot, "0 0")
         assert lines[accounts - 1::accounts] == [copilot_status] * (len(lines) // accounts)
         return [line for index, line in enumerate(lines, 1) if index % accounts], path
@@ -304,7 +313,7 @@ def check_connections(work):
     assert result == ["3 0", "0 0", "0 0", "0 0"]
     result, _ = run("quota-timeout", "quota_hang", "quota_hang", copilot="quota_hang")
     assert result == ["3 0", "3 0", "0 0", "0 0"]
-    for mode in ("exhausted", "unlimited", "invalid_quota"):
+    for mode in ("exhausted", "unlimited", "invalid_quota", "buffered_eof"):
         run("copilot-" + mode, "missing", "missing", copilot=mode)
     result, _ = run("missing-providers", "missing", "missing")
     assert result == ["0 0"] * 4

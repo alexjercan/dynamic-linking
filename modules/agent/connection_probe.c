@@ -150,12 +150,12 @@ static bool would_retry(void)
 
 static bool probe_read(Probe *probe)
 {
-    if (!probe->output_open) return true;
     if (probe->head > 0) {
         probe->end -= probe->head;
         memmove(probe->data, probe->data + probe->head, probe->end);
         probe->head = 0;
     }
+    if (!probe->output_open) return true;
     size_t room = sizeof(probe->data) - probe->end;
     if (!room) return true; // Consume buffered lines before reading more.
     ptrdiff_t n = platform_process_read(probe->process, probe->data + probe->end,
