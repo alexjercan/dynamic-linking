@@ -1794,7 +1794,10 @@ static bool save_state(Agent_Manager *manager) {
 
 static void free_manager(Agent_Manager *manager) {
     Agent **items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) free_agent(items[i]);
+    size_t count = manager->agents.count;
+    // Steering cleanup must not find agents that have already been freed.
+    manager->agents.count = 0;
+    for (size_t i = 0; i < count; ++i) free_agent(items[i]);
     aids_array_free(&manager->agents);
     todo_clear(&manager->todos);
     agent_workspace_close(manager->workspace);
