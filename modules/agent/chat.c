@@ -851,7 +851,7 @@ static void toggle_dictation(void) {
     }
     int result = voice_start(&voice, &voice_settings);
     if (result) {
-        snprintf(voice_notice, sizeof voice_notice, "Could not start %s: %s", VOICE_CAPTURE_COMMAND, strerror(result));
+        snprintf(voice_notice, sizeof voice_notice, "Could not start %s recording: %s", VOICE_RECORDER_NAME, strerror(result));
         notice = voice_notice;
         return;
     }

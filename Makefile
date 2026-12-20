@@ -30,7 +30,7 @@ LOADER_HDR = src/module.h src/command.h src/ui.h
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
 CHAT_SRC = $(AGENT_SRC) modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
-CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
+CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(LOADER_HDR) vendor/aids.h
 CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS) $(VIDEO_CFLAGS)
 CHAT_COMMON_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) $(VIDEO_LIBS) -lm
@@ -42,7 +42,7 @@ WINDOWS_RC ?= windres
 WINDOWS_LLHTTP_DIR ?= build/windows-deps/llhttp
 WINDOWS_LLHTTP_OBJ = $(addprefix build/windows/llhttp-,api.o http.o llhttp.o)
 WINDOWS_PLATFORM_SRC = modules/agent/platform_process_windows.c modules/agent/platform_file_windows.c modules/agent/platform_socket_windows.c
-WINDOWS_CHAT_SRC = $(filter-out $(AGENT_PLATFORM_SRC),$(CHAT_SRC)) $(WINDOWS_PLATFORM_SRC)
+WINDOWS_CHAT_SRC = $(filter-out $(AGENT_PLATFORM_SRC),$(CHAT_SRC)) $(WINDOWS_PLATFORM_SRC) modules/agent/voice_recorder_windows.c
 WINDOWS_BIN = build/windows/bin
 WINDOWS_SHARE = build/windows/share/clanker
 
@@ -111,7 +111,7 @@ $(WINDOWS_BIN)/agents.dll: $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) $(CHAT_HDR) $(LOAD
 	mkdir -p $(WINDOWS_BIN)
 	$(CC) $(CHAT_COMMON_CFLAGS) -DCLANKER_BUILD_DLL -I$(WINDOWS_LLHTTP_DIR)/include $(LDFLAGS) -shared \
 	    -Wl,--out-implib,build/windows/libagents.dll.a $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) \
-	    $(WINDOWS_LLHTTP_OBJ) -o $@ $(CHAT_COMMON_LIBS) -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32
+	    $(WINDOWS_LLHTTP_OBJ) -o $@ $(CHAT_COMMON_LIBS) -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -lwinmm
 
 build/windows/clanker-res.o: projects/clanker/windows.rc projects/clanker/windows.manifest
 	mkdir -p build/windows

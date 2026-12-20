@@ -282,8 +282,9 @@ or press Ctrl+R to stop. Text is appended to the draft as each
 three-second audio chunk is transcribed. Wait for the final chunk to finish,
 then review the text and press Enter to send. Dictation never sends the prompt.
 
-Dictation needs `pw-record` on `PATH` and a configured
-[speech-to-text endpoint](agent-settings.md#dictation). Clanker streams WAV
+Dictation needs a configured [speech-to-text endpoint](agent-settings.md#dictation).
+Linux also needs `pw-record` on `PATH`. Windows uses built-in audio capture.
+Clanker streams WAV
 chunks to that endpoint without writing audio files. Changing the selected
 agent or unloading Agents stops the recorder and cancels any active request.
 

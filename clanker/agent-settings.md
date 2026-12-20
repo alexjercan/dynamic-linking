@@ -121,8 +121,10 @@ the model ID you enter.
 ## Dictation
 
 On Linux, Clanker records from the default microphone with PipeWire's
-`pw-record`. Install the PipeWire utilities if Settings shows the recorder
-as unavailable. The Windows ZIP does not include a recorder.
+`pw-record`. Install the PipeWire utilities if Settings reports a missing
+recorder. On Windows, Clanker uses the built-in Windows audio recorder.
+If the microphone check fails, check the default input and allow desktop
+apps to access the microphone in Windows settings.
 
 Click the **Dictation** card in Settings to see recorder, microphone, and
 speech-to-text health. Enter the full speech-to-text URL and click **Save**.
