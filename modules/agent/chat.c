@@ -5341,32 +5341,24 @@ static void update(float delta_seconds) {
     bool todo_menu_was_open = todo_menu.ns != 0, todo_editor_was_open = todo_editor.mode != TODO_DIALOG_NONE;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
+    if (file_was_enlarged || chat_modal_open()) over_control = over_message = over_field = false;
     if (file_was_enlarged) {
-        over_control = over_message = over_field = false;
         draw_enlarged_file(bottom);
     } else if (todo_editor.mode) {
-        over_control = over_message = over_field = false;
         draw_todo_editor(bottom, todo_editor_was_open);
     } else if (todo_menu.ns) {
-        over_control = over_message = over_field = false;
         draw_todo_menu(bottom, todo_menu_was_open);
     } else if (job_confirm.job) {
-        over_control = over_message = over_field = false;
         draw_job_confirmation(bottom, job_confirm_was_open);
     } else if (folder_context.confirm) {
-        over_control = over_message = over_field = false;
         draw_folder_confirmation(bottom, folder_confirm_was_open);
     } else if (folder_context.menu) {
-        over_control = false;
         draw_folder_menu(bottom, folder_menu_was_open);
     } else if (settings_open) {
-        over_control = false;
         draw_settings(bottom, settings_was_open);
     } else if (folder_picker.path) {
-        over_control = false;
         draw_folder_picker(bottom, picker_was_open);
     } else if (agent_editor.open) {
-        over_control = false;
         draw_editor(bottom, editor_was_open);
     }
     while (GetCharPressed()) {}
