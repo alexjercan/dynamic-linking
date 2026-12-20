@@ -401,6 +401,20 @@ def test_copilot(work, display, state_home):
         assert request(build, CANCEL, used).ok
         until(lambda: request(build, GET, used).status == b"Ready", "Copilot turn cancelled")
 
+        edited = config | {"model": b"gpt-5.4", "thinking": b"high"}
+        assert request(build, EDIT, used, name=b"Copilot conversation", **edited).ok
+        until(lambda: request(build, GET, used).status == b"Ready", "Copilot model change")
+        assert session_open(build, 4) == used_session | {"resume": True}
+        prompt(build, used, b"After model change", b"copilot turn 4: After model change")
+        assert request(build, EDIT, used, name=b"Copilot conversation", **(edited | {"thinking": b"default"})).ok
+        until(lambda: request(build, GET, used).status == b"Ready", "Copilot reset to Default")
+        assert session_open(build, 5) == used_session | {"resume": True}
+        prompt(build, used, b"After thinking change", b"copilot turn 5: After thinking change")
+        pid = launches(build)[5].split()[1]
+        assert (build / f"mcp-input-{pid}.jsonl").read_text().splitlines() == [
+            '["set_config_option", "default"]', '["prompt", "After thinking change"]',
+        ]
+
 
 def main():
     with chat_window() as (work, display, state_home):

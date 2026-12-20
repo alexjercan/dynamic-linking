@@ -3154,6 +3154,8 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     if (confirming && !status) status = "Also stops and deletes all descendants.";
     if (!status) status = unavailable;
+    if (!status && agent_editor.id && h != agent_editor.existing_harness)
+        status = "New harness starts a fresh session. Chat stays visible.";
     if (status) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);

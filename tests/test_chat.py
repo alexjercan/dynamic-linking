@@ -335,10 +335,10 @@ def test_chat(work, display, state_home):
             prompt(path, 2, b"After rename", b"pi turn 3: After rename")
             expect_context(path, 2, 369, 300000)
 
-            for config, message, expected in (
-                (other_pi, b"New model", (123, 100000)),
-                (other_pi | {"thinking": b"high"}, b"New thinking", (223, 100000)),
-                (agy, b"New harness", (314, 1048576)),
+            for config, message, turn, expected in (
+                (other_pi, b"New model", b"4", (492, 100000)),
+                (other_pi | {"thinking": b"high"}, b"New thinking", b"5", (715, 100000)),
+                (agy, b"New harness", b"1", (314, 1048576)),
             ):
                 before = request(path, GET, 2)
                 edited = request(path, EDIT, 2, name=b"Primary agent", **config)
@@ -348,7 +348,7 @@ def test_chat(work, display, state_home):
                 assert all(getattr(summary, key) == value for key, value in config.items())
                 assert edited.transcript == before.transcript and context_of(edited, 2) == (0, 0)
                 until(lambda: request(path, GET, 2).status == b"Ready", "edited agent ready")
-                prompt(path, 2, message, config["provider"] + b" turn 1: " + message)
+                prompt(path, 2, message, config["provider"] + b" turn " + turn + b": " + message)
                 expect_context(path, 2, *expected)
             expect_context(path, 4, 246, 100000)
 

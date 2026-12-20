@@ -1,10 +1,11 @@
 """Exercise the Codex app-server adapter and its authenticated Clanker MCP connection."""
 
+import json
 import os
 from unittest.mock import patch
 
 from test_chat import (
-    CANCEL, COMPACT, CREATE, GET, PROMPT, chat_window, expect_context, launches, prompt, request, until,
+    CANCEL, COMPACT, CREATE, EDIT, GET, PROMPT, chat_window, expect_context, launches, prompt, request, until,
     wait_for_compaction,
 )
 from test_mcp import CREATE_AGENT, DELETE_AGENT, LIST_AGENTS, Mcp, TODO_LIST
@@ -38,11 +39,23 @@ def main():
             until(lambda: b"Codex partial" in request(build, GET, owner).transcript, "Codex partial reply")
             assert request(build, CANCEL, owner).ok
             until(lambda: not request(build, GET, owner).agent(owner).busy, "Codex interrupt")
+            changed = SETTINGS | {"model": b"gpt-6.2-luna", "thinking": b"high"}
+            before = request(build, GET, owner).transcript
+            assert request(build, EDIT, owner, name=b"Codex owner", **changed).ok
+            until(lambda: request(build, GET, owner).status == b"Ready", "Codex settings applied")
+            assert session_open(build, 1) == first | {"resume": True}
+            pid = launches(build)[1].split()[1]
+            assert json.loads((build / f"codex-settings-{pid}.json").read_text()) == {
+                field: changed[field].decode() for field in ("model", "thinking")
+            }
+            after = request(build, GET, owner)
+            assert after.transcript == before and after.agent(owner).model == changed["model"]
+            prompt(build, owner, b"After settings change", b"Codex turn 3")
 
         index = len(launches(build))
         with start(work, display, "codex-resumed", state_home):
             assert request(build, GET, owner).ok
-            prompt(build, owner, b"Continue", b"Codex turn 3")
+            prompt(build, owner, b"Continue", b"Codex turn 4")
             assert session_open(build, index) == {"session": first["session"], "resume": True}
             resumed = Mcp(build, index, "codex")
             assert resumed.tool(TODO_LIST, {})["tasks"][0]["title"] == "Codex work"
@@ -56,7 +69,7 @@ def main():
         with patch.dict(os.environ, {"CLANKER_CODEX_ENTRY": str(work / "missing-codex")}), \
                 start(work, display, "codex-unavailable", state_home):
             saved = request(build, GET, owner)
-            assert b"Codex turn 3" in saved.transcript and not saved.agent(owner).running
+            assert b"Codex turn 4" in saved.transcript and not saved.agent(owner).running
             assert b"CLANKER_CODEX_ENTRY" in saved.status
             rejected = request(build, CREATE, name=b"Unavailable Codex", **SETTINGS)
             assert not rejected.ok and rejected.count == 1

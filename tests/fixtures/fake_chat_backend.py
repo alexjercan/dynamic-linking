@@ -352,10 +352,12 @@ for line in sys.stdin:
         elif method == "initialized":
             assert id is None
         elif method in ("thread/start", "thread/resume"):
-            assert params["cwd"] == str(Path.cwd()) and params["model"] == "gpt-6.2-sol"
+            assert params["cwd"] == str(Path.cwd())
             assert params["modelProvider"] == "openai"
             config = params["config"]
-            assert config["model_reasoning_effort"] == "medium"
+            assert (params["model"], config["model_reasoning_effort"]) in (
+                ("gpt-6.2-sol", "medium"), ("gpt-6.2-luna", "high"),
+            )
             server = config["mcp_servers.clanker"]
             assert server["default_tools_approval_mode"] == "approve"
             assert params["approvalPolicy"] == "never" and params["sandbox"] == "danger-full-access"
@@ -365,6 +367,9 @@ for line in sys.stdin:
             if reopening:
                 assert params["excludeTurns"] is True
             assert open_session(codex_thread_id, reopening)
+            (BUILD / f"codex-settings-{PID}.json").write_text(json.dumps({
+                "model": params["model"], "thinking": config["model_reasoning_effort"],
+            }))
             send(id=id, result={"thread": {"id": codex_thread_id}})
         elif method in ("turn/start", "thread/compact/start"):
             assert params["threadId"] == codex_thread_id
@@ -410,7 +415,9 @@ for line in sys.stdin:
             assert "--sandbox=false" in sys.argv
             assert "--dangerously-skip-permissions" in sys.argv
         else:
-            assert sys.argv[1:] == ["--acp", "--stdio", "--allow-all-tools", "--allow-all-paths", "--model", "auto"]
+            assert sys.argv[1:6] == ["--acp", "--stdio", "--allow-all-tools", "--allow-all-paths", "--model"]
+            assert sys.argv[6] in ("auto", "gpt-5.4")
+            assert sys.argv[7:] in ([], ["--effort", "high"])
         assert request["jsonrpc"] == "2.0"
         params = request.get("params", {})
         match request["method"]:
@@ -438,6 +445,8 @@ for line in sys.stdin:
                         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Replayed AGY text"},
                     }})
                 opened = {} if name == "copilot" and resume else {"sessionId": session_id}
+                if name == "copilot" and sys.argv[6] == "gpt-5.4":
+                    opened["configOptions"] = [{"id": "reasoning_effort", "currentValue": "high"}]
                 send(jsonrpc="2.0", id=request["id"], result=opened)
                 if resume:
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
@@ -449,11 +458,15 @@ for line in sys.stdin:
                 }})
                 continue
             case "session/set_config_option":
-                assert name == "agy"
                 assert params["sessionId"] == session_id and session
                 config = params["configId"]
-                assert params["value"] == {"model": "gemini-4-neon", "thought_level": "xhigh"}[config]
-                result = {"configOptions": [{"id": config, "currentValue": params["value"]}]}
+                if name == "copilot":
+                    assert config == "reasoning_effort" and params["value"] == "default"
+                    record_input("set_config_option", params["value"])
+                    result = {"configOptions": [{"id": config, "currentValue": "medium"}]}
+                else:
+                    assert params["value"] == {"model": "gemini-4-neon", "thought_level": "xhigh"}[config]
+                    result = {"configOptions": [{"id": config, "currentValue": params["value"]}]}
             case "session/cancel":
                 assert held and "id" not in request and params["sessionId"] == session_id
                 held_id, held_text = held

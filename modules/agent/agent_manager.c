@@ -1190,7 +1190,8 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     bool restart = config_changed(a, r);
-    if (restart && (a->info.busy || a->question.id)) return "Cannot change configuration while the agent is working or waiting for an answer.";
+    if (restart && (a->info.busy || a->question.id || a->opening_prompt))
+        return "Cannot change configuration while the agent is working or waiting for an answer.";
     if (restart) {
         const char *unavailable = agent_protocol_unavailable(r->provider, a->manager->resources);
         if (unavailable) return unavailable;
@@ -1202,10 +1203,13 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (restart) {
         a->auto_compact_attempted = false;
         bool running = a->info.running;
+        bool same_harness = strcmp(a->info.provider, r->provider) == 0;
         stop_agent(a);
         set_config(a, r);
-        a->resume = false;
-        a->session_id[0] = '\0';
+        if (!same_harness) {
+            a->resume = false;
+            a->session_id[0] = '\0';
+        }
         status(a, AGENT_STATUS_STOPPED);
         if (running) start_agent(a);
     }

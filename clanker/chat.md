@@ -73,11 +73,12 @@ changing the selected conversation. Folding a row or folder does not
 stop any agent or reset its children's expansion states. Expansion states
 are saved with the workspace.
 
-Click the three dots on a card to open **Edit Agent**. Name changes keep the
-session. Changing the harness, model, or thinking level clears the session and
-keeps the visible messages. A stopped agent stays stopped until the next prompt.
-The fresh session does not get the old conversation as input. Wait until the current turn finishes before
-changing the session settings. Changing only **Auto-compact at** keeps the session.
+Click the three dots on a card to open **Edit Agent**. Name and
+**Auto-compact at** changes keep the current process. Model and thinking
+changes restart the CLI and reopen its saved conversation with the new
+settings. Changing the harness starts a fresh provider session. The old
+messages stay visible in Clanker. Wait until the current turn finishes
+before changing session settings. A stopped agent stays stopped.
 
 To remove an agent and its chat history, click the three dots on its card,
 click **Delete**, then confirm with **Delete Agent**. Stop the agent's current

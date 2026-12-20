@@ -208,6 +208,7 @@
 #define ACP_KEY_SIZE "size"
 #define ACP_CONFIG_MODEL "model"
 #define ACP_CONFIG_THINKING "thought_level"
+#define COPILOT_CONFIG_REASONING_EFFORT "reasoning_effort"
 #define ACP_UPDATE_MESSAGE_CHUNK "agent_message_chunk"
 #define ACP_UPDATE_USAGE "usage_update"
 #define ACP_UPDATE_COMMANDS "available_commands_update"
@@ -1516,15 +1517,15 @@ static void pi_line(Agent_Protocol *p, Json *frame)
     }
 }
 
-static bool config_applied(Json *result, const char *id, const char *value)
+static const char *config_current_value(Json *result, const char *id)
 {
     Json *options = get(result, ACP_KEY_CONFIG_OPTIONS);
-    if (!json_object_is_type(options, json_type_array)) return false;
+    if (!json_object_is_type(options, json_type_array)) return NULL;
     for (size_t i = 0; i < json_object_array_length(options); ++i) {
         Json *option = json_object_array_get_idx(options, i);
-        if (eq(field(option, ACP_KEY_OPTION_ID), id) && eq(field(option, ACP_KEY_CURRENT_VALUE), value)) return true;
+        if (eq(field(option, ACP_KEY_OPTION_ID), id)) return field(option, ACP_KEY_CURRENT_VALUE);
     }
-    return false;
+    return NULL;
 }
 
 static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
@@ -1678,16 +1679,23 @@ static void acp_line(Agent_Protocol *p, Json *frame)
         }
         p->session_id = returned_id ? json_object_get(returned_id) : json_object_new_string(id);
         if (!p->session_id) fail(p, "Could not retain the ACP session ID");
-        else if (copilot) ready(p);
+        else if (copilot && p->resume_id && eq(p->thinking, AGENT_THINKING_DEFAULT) &&
+                 config_current_value(result, COPILOT_CONFIG_REASONING_EFFORT)) {
+            // Copilot restores the old effort when --effort is omitted. Reset it explicitly.
+            acp_config(p, SET_THINKING, COPILOT_CONFIG_REASONING_EFFORT, AGENT_THINKING_DEFAULT);
+        } else if (copilot) ready(p);
         else acp_config(p, SET_MODEL, ACP_CONFIG_MODEL, p->model);
         break;
     }
     case SET_MODEL:
-        if (!config_applied(result, ACP_CONFIG_MODEL, p->model)) fail(p, "AGY did not apply the model");
+        if (!eq(config_current_value(result, ACP_CONFIG_MODEL), p->model)) fail(p, "AGY did not apply the model");
         else acp_config(p, SET_THINKING, ACP_CONFIG_THINKING, p->thinking);
         break;
     case SET_THINKING:
-        if (!config_applied(result, ACP_CONFIG_THINKING, p->thinking)) fail(p, "AGY did not apply the thinking level");
+        if (copilot && !present(config_current_value(result, COPILOT_CONFIG_REASONING_EFFORT)))
+            fail(p, "Copilot did not reset the thinking level to Default.");
+        else if (!copilot && !eq(config_current_value(result, ACP_CONFIG_THINKING), p->thinking))
+            fail(p, "AGY did not apply the thinking level");
         else ready(p);
         break;
     case TURN: {
