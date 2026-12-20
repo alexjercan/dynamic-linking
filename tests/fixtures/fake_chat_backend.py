@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
@@ -25,6 +26,7 @@ MCP_URL = "CLANKER_MCP_URL"
 MCP_AUTH = "CLANKER_MCP_AUTHORIZATION"
 AUTHORIZATION = "Authorization"
 MCP_EXTENSION = Path(__file__).resolve().parents[1] / "modules/agent/agent-mcp.ts"
+AGY_POLICY = MCP_EXTENSION.parent / "agy-policy/linux"
 MCP_HOLD = "Hold for MCP steering"
 MCP_EXIT = "Exit for MCP revocation"
 MCP_RELEASE = BUILD / "mcp-release"
@@ -111,6 +113,20 @@ elif name == "pi":
     extensions = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "-e"]
     assert extensions == ["builtin:mcp", str(MCP_EXTENSION)] and MCP_EXTENSION.is_file()
     record_mcp(os.environ[MCP_URL], os.environ[MCP_AUTH])
+elif name == "agy":
+    assert sys.argv[1:] == ["acp", "--stdio", "--sandbox=false", "--dangerously-skip-permissions",
+                            "--add-dir", str(AGY_POLICY)]
+    policy = json.loads((AGY_POLICY / ".agents/hooks.json").read_text())
+    gate, = policy["clanker-delegation"]["PreToolUse"]
+    for tool in ("invoke_subagent", "start_subagent", "define_subagent", "manage_subagents",
+                 "send_message", "run_workflow", "swarm"):
+        assert re.fullmatch(gate["matcher"], tool)
+    for tool in ("call_mcp_tool", "mcp_clanker_create_agent", "mcp_clanker_send_message", "run_command"):
+        assert not re.fullmatch(gate["matcher"], tool)
+    handler, = gate["hooks"]
+    assert handler["type"] == "command"
+    decision = subprocess.check_output(handler["command"], shell=True)
+    assert json.loads(decision)["decision"] == "deny"
 
 if name in ("pi", "claude"):
     resume_flag = {"pi": "--session", "claude": "--resume"}[name]
@@ -416,10 +432,7 @@ for line in sys.stdin:
         else:
             raise AssertionError(request)
     elif name in ("agy", "copilot"):
-        if name == "agy":
-            assert "--sandbox=false" in sys.argv
-            assert "--dangerously-skip-permissions" in sys.argv
-        else:
+        if name == "copilot":
             assert sys.argv[1:6] == ["--acp", "--stdio", "--allow-all-tools", "--allow-all-paths", "--model"]
             assert sys.argv[6] in ("auto", "gpt-5.4")
             assert sys.argv[7:] in ([], ["--effort", "high"])

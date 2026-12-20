@@ -45,6 +45,14 @@
 #define AGY_COMMAND_ACP "acp"
 #define AGY_ARG_STDIO "--stdio"
 #define AGY_ARG_NO_SANDBOX "--sandbox=false"
+#define AGY_ARG_ADD_DIR "--add-dir"
+#ifdef _WIN32
+#define AGY_POLICY_DIR "/modules/agent/agy-policy/windows"
+#define AGY_POLICY_DECISION AGY_POLICY_DIR "/.agents/deny.json"
+#else
+#define AGY_POLICY_DIR "/modules/agent/agy-policy/linux"
+#endif
+#define AGY_POLICY_FILE AGY_POLICY_DIR "/.agents/hooks.json"
 #define COPILOT_ARG_MODEL "--model"
 #define COPILOT_ARG_EFFORT "--effort"
 #define COPILOT_ARG_ALLOW_TOOLS "--allow-all-tools"
@@ -87,6 +95,25 @@ static char *join_strings(const char *first, const char *second)
     return joined;
 }
 
+static bool agent_resource_readable(const char *resources, const char *relative)
+{
+    if (!resources || !platform_path_is_absolute(resources)) return false;
+    char *path = join_strings(resources, relative);
+    Platform_File *file = path ? platform_file_open(path, NULL) : NULL;
+    free(path);
+    if (!file) return false;
+    platform_file_close(file);
+    return true;
+}
+
+static bool agy_policy_available(const char *resources)
+{
+#ifdef _WIN32
+    if (!agent_resource_readable(resources, AGY_POLICY_DECISION)) return false;
+#endif
+    return agent_resource_readable(resources, AGY_POLICY_FILE);
+}
+
 const char *agent_protocol_unavailable(const char *provider, const char *resources)
 {
     switch (protocol_backend_id(provider)) {
@@ -94,7 +121,8 @@ const char *agent_protocol_unavailable(const char *provider, const char *resourc
     case PROTOCOL_CLAUDE:
         return platform_executable_available(CLAUDE_BIN) ? NULL : "Install Claude Code and put claude on PATH.";
     case PROTOCOL_AGY:
-        return platform_executable_available(AGY_BIN) ? NULL : "Install Antigravity CLI and put agy on PATH.";
+        if (!platform_executable_available(AGY_BIN)) return "Install Antigravity CLI and put agy on PATH.";
+        return agy_policy_available(resources) ? NULL : "The Clanker AGY delegation hook is missing or unreadable.";
     case PROTOCOL_COPILOT:
         return platform_executable_available(COPILOT_BIN) ? NULL : "Install GitHub Copilot CLI and put copilot on PATH.";
     case PROTOCOL_CODEX: {
@@ -241,9 +269,12 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         return true;
     }
     case PROTOCOL_AGY:
+        if (!agy_policy_available(resources)) break;
+        launch->config_or_extension = join_strings(resources, AGY_POLICY_DIR);
+        if (!launch->config_or_extension) break;
         // AGY receives model, thinking, and MCP configuration through ACP.
         SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO,
-                 AGY_ARG_NO_SANDBOX, CLI_ARG_SKIP_PERMISSIONS);
+                 AGY_ARG_NO_SANDBOX, CLI_ARG_SKIP_PERMISSIONS, AGY_ARG_ADD_DIR, launch->config_or_extension);
         return true;
     case PROTOCOL_COPILOT:
         if (protocol_eq(thinking, AGENT_THINKING_DEFAULT))

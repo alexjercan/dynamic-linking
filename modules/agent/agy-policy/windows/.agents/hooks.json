@@ -1,0 +1,15 @@
+{
+  "clanker-delegation": {
+    "PreToolUse": [
+      {
+        "matcher": "^(invoke_subagent|start_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "type deny.json"
+          }
+        ]
+      }
+    ]
+  }
+}

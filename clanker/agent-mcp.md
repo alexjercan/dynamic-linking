@@ -43,6 +43,8 @@ under the caller in the sidebar tree when it starts.
 Clanker-managed Claude Code sessions delegate through `create_agent` and
 `send_message`. Clanker disables Claude Code's native delegation tools,
 including the Skill tool, which can run skills in separate agents.
+Clanker-managed AGY sessions also delegate through MCP. A bundled Antigravity
+hook blocks native subagents, swarms, and workflows that can launch agents.
 
 `edit_agent` leaves omitted settings unchanged. For Pi, an unqualified model
 keeps the current Pi provider unless you supply another. A qualified model ID

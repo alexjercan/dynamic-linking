@@ -38,7 +38,9 @@ def package(app, prefix, output, objdump):
             pending.append(installed[name])
 
     resources = [path for path in (app / "share").rglob("*") if path.is_file()]
-    for relative in ("assets/Iosevka-Term.ttf", "assets/Iosevka-LICENSE.md", "modules/agent/agent-mcp.ts"):
+    for relative in ("assets/Iosevka-Term.ttf", "assets/Iosevka-LICENSE.md", "modules/agent/agent-mcp.ts",
+                     "modules/agent/agy-policy/windows/.agents/hooks.json",
+                     "modules/agent/agy-policy/windows/.agents/deny.json"):
         if not (app / "share/clanker" / relative).is_file():
             raise SystemExit(f"Missing app resource {relative}")
     output.parent.mkdir(parents=True, exist_ok=True)

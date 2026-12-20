@@ -16,6 +16,7 @@
 #define RPC_INITIALIZE "initialize"
 #define RPC_INITIALIZED "notifications/initialized"
 #define RPC_CANCELLED "notifications/cancelled"
+#define RPC_ROOTS_CHANGED "notifications/roots/list_changed"
 #define RPC_PING "ping"
 #define RPC_TOOLS_LIST "tools/list"
 #define RPC_TOOLS_CALL "tools/call"
@@ -854,7 +855,8 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
         *response = rpc_error(id, -32602, "Invalid params");
     } else if (!has_id) {
         // Never execute tool calls sent as notifications.
-        int status = strcmp(method, RPC_INITIALIZED) == 0 || strcmp(method, RPC_CANCELLED) == 0 ? 202 : 400;
+        int status = strcmp(method, RPC_INITIALIZED) == 0 || strcmp(method, RPC_CANCELLED) == 0 ||
+                     strcmp(method, RPC_ROOTS_CHANGED) == 0 ? 202 : 400;
         json_object_put(frame);
         return status;
     } else if (strcmp(method, RPC_TOOLS_CALL) == 0) {

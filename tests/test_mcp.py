@@ -562,6 +562,7 @@ def test_mcp(work, display, state_home):
             assert request(path, LIST).agent(agy_id).compact_threshold == 250_000
             agy = Mcp(path, 1, "agy")
             agy.initialize()
+            agy.post("notifications/roots/list_changed", {}, notification=True, status=202)
             check_schema(pi, pi_id, agy_id)
             assert pi.agents(pi_id).keys() == {pi_id, agy_id}
             assert request(path, GET, agy_id).transcript == b""
