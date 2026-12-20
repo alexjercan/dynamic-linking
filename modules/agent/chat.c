@@ -4006,35 +4006,23 @@ typedef struct {
 } Sidebar_Agent_Tree;
 
 static void sidebar_tree_walk(Sidebar_Agent_Tree *tree, const Agent_Summary *const *agents,
-                              const size_t *parents, size_t count, size_t parent, int depth, bool visible) {
+                              size_t count, uint32_t parent_id, int depth, bool visible) {
     for (size_t i = 0; i < count; ++i) {
-        if (parents[i] != parent) continue;
+        const Agent_Summary *agent = agents[i];
+        if (agent->parent_id != parent_id) continue;
         bool branch = false;
-        for (size_t j = 0; j < count; ++j) branch |= parents[j] == i;
+        for (size_t j = 0; j < count; ++j) branch |= agents[j]->parent_id == agent->id;
         if (depth > tree->max_depth) tree->max_depth = depth;
-        if (visible) tree->rows[tree->count++] = (Sidebar_Agent_Row){agents[i], depth, branch};
-        if (branch) sidebar_tree_walk(tree, agents, parents, count, i, depth + 1,
-                                      visible && !agents[i]->collapsed);
+        if (visible) tree->rows[tree->count++] = (Sidebar_Agent_Row){agent, depth, branch};
+        if (branch) sidebar_tree_walk(tree, agents, count, agent->id, depth + 1, visible && !agent->collapsed);
     }
 }
 
 static Sidebar_Agent_Tree sidebar_agent_tree(uint32_t ns, Agent_Namespace_View folder) {
     Sidebar_Agent_Tree tree = {0};
     const Agent_Summary *agents[AGENT_LIMIT];
-    size_t parents[AGENT_LIMIT];
     for (size_t i = 0; i < folder.count; ++i) agents[i] = agent_namespaces_agent(manager, ns, i);
-    for (size_t i = 0; i < folder.count; ++i) {
-        // A parent deleted by an older version leaves its workers at the root.
-        // Only use older IDs in this namespace. Keep the creator ID unchanged.
-        parents[i] = folder.count;
-        uint32_t parent = agents[i]->parent_id;
-        if (parent && parent < agents[i]->id) {
-            for (size_t j = 0; j < folder.count; ++j) {
-                if (agents[j]->id == parent) { parents[i] = j; break; }
-            }
-        }
-    }
-    sidebar_tree_walk(&tree, agents, parents, folder.count, folder.count, 0, folder.expanded);
+    sidebar_tree_walk(&tree, agents, folder.count, 0, 0, folder.expanded);
     return tree;
 }
 

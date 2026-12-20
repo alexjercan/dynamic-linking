@@ -1383,10 +1383,8 @@ const char *agent_mcp_edit(Agent_Manager *manager, const Agent_Request *r) {
 const char *agent_mcp_ask(Agent_Manager *manager, uint32_t id, Agent_Question *question) {
     Agent *a = find_agent(&manager->agents, id);
     if (!a) return UNKNOWN_AGENT;
-    if (a->info.parent_id) {
-        if (!find_agent(&manager->agents, a->info.parent_id)) return "Your parent agent is no longer registered.";
+    if (a->info.parent_id)
         return "Ask your parent agent with send_message. Find its ID with list_agents.";
-    }
     if (a->question.id) return "An unanswered question already blocks this agent.";
     if (a->info.busy != AGENT_ACTIVE) return "Ask a question during an active turn.";
     if (manager->last_question == UINT32_MAX) return "Question ID limit reached";
@@ -1723,6 +1721,11 @@ static bool load_state(Agent_Manager *manager, Json *state) {
                     !json_object_is_type(session, json_type_boolean) || json_object_get_boolean(session);
         if (a->resume) read_text(entry, STATE_SESSION, a->session_id, sizeof a->session_id);
         a->start_on_select = true;
+    }
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        uint32_t parent_id = items[i]->info.parent_id;
+        if (parent_id && !find_agent(&manager->agents, parent_id)) return false;
     }
     if (manager->agents.count ? !find_agent(&manager->agents, (uint32_t)selected) : selected != AGENT_SELECTED_ID)
         return false;

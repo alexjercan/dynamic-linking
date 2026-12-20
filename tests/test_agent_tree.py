@@ -142,16 +142,22 @@ def test_tree(work, display, state_home):
         assert list_agents().count == 0
         extra_resumed.revoked()
 
-    # Older installs could delete a parent without deleting its children.
-    # Keep these workers and their explicit creator IDs.
-    saved["agents"] = [state[id] for id in (grandchild, sibling, child, other)]
+    # Parent lookups do not depend on the order of the saved records.
+    saved["agents"] = [state[id] for id in (grandchild, sibling, child, other, root)]
     valid_tree = json.dumps(saved)
     path.write_text(valid_tree)
-    with start(work, display, "legacy-orphans", state_home):
-        legacy = request(build, GET, other, namespace_id=1)
-        assert legacy.count == 4 and legacy.agent(child).parent_id == root
-        assert not legacy.agent(sibling).collapsed and legacy.agent(other).parent_id == 0
-        assert request(build, DELETE, child).count == 2
+    with start(work, display, "tree-unordered", state_home):
+        restored = request(build, GET, other, namespace_id=1)
+        assert restored.count == 5 and restored.agent(child).parent_id == root
+        assert restored.agent(grandchild).parent_id == child
+
+    missing_parent = json.loads(valid_tree)
+    missing_parent["agents"].pop()
+    saved_invalid = json.dumps(missing_parent)
+    path.write_text(saved_invalid)
+    with start(work, display, "tree-missing-parent", state_home) as (app, log):
+        wait_for(app, log, "Could not decode workspace state")
+    assert path.read_text() == saved_invalid
 
     for key in ("compactThreshold", "autoClaimTodos", "parentId", "collapsed"):
         invalid_tree = json.loads(valid_tree)
@@ -174,7 +180,7 @@ def test_tree(work, display, state_home):
 def main():
     with chat_window() as (work, display, state_home):
         test_tree(work, display, state_home)
-    print("PASS: sidebar agent trees, namespace scope, persistence, orphan handling, and subtree deletion")
+    print("PASS: sidebar agent trees, namespace scope, persistence, parent validation, and subtree deletion")
 
 
 if __name__ == "__main__":
