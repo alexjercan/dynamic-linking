@@ -4858,7 +4858,7 @@ static bool job_detail_text(Job_Panel_Row *row, const Background_Job *job) {
            (!j.has_exit_code || aids_string_builder_append(&row->text, " | Exit code %d", j.exit_code) == AIDS_OK) &&
            (!*j.error || aids_string_builder_append(&row->text, "\n%s", j.error) == AIDS_OK) &&
            aids_string_builder_append(&row->text, "\nCombined output%s:\n", j.truncated ? " (tail)" : "") == AIDS_OK &&
-           background_append_output(job, &row->text);
+           background_append_output(job, &row->text) && aids_string_builder_appendc(&row->text, '\0') == AIDS_OK;
 }
 
 static void measure_job_panel(Job_Panel_Layout *panel, int bottom, int workspace_bottom) {

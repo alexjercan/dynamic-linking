@@ -67,8 +67,8 @@ static void probe_job_panel(void) {
                                        (jobs.content_height > jobs.body_height ? JOB_SCROLL_WIDTH : 0));
             json_object_object_add(row, "command", json_object_new_string(r->view.command));
             json_object_object_add(row, "status", json_object_new_string(job_label(r->view.state)));
-            json_object_object_add(row, "details", json_object_new_string_len(r->text.items.count ? (const char *)r->text.items.items : "",
-                                                                              (int)r->text.items.count));
+            Aids_String_Slice details = builder_slice(&r->text);
+            json_object_object_add(row, "details", json_object_new_string_len((const char *)details.str, (int)details.len));
             aids_string_builder_free(&r->text);
         }
     }

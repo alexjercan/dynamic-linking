@@ -65,7 +65,7 @@ def test_panel(work, display, state_home):
         child = Mcp(build, 1, "pi")
         choose(owner, 115)
         assert "header_y" not in snapshot()
-        held = launch(root, "import time; print('initial output', flush=True); time.sleep(60)")
+        held = launch(root, "import time; print('initial output \\u03a9', end='', flush=True); time.sleep(60)")
         assert held == 1
         p = panel(lambda p: p.get("running") == 1 and p.get("body_height"), "new job automatically visible")
         first = p["rows"][0]
@@ -73,7 +73,8 @@ def test_panel(work, display, state_home):
         panel(lambda p: p["rows"][0]["duration"] > first["duration"], "running duration updates")
 
         click(190, first["y"])
-        panel(lambda p: p["rows"][0]["expanded"] and "initial output" in p["rows"][0]["details"], "expanded live output")
+        panel(lambda p: p["rows"][0]["expanded"] and p["rows"][0]["details"].endswith("initial output \u03a9"),
+              "expanded live output preserves its last character")
         click(190, snapshot()["header_y"])
         panel(lambda p: p["body_height"] == 0, "entire panel collapsed")
 
