@@ -236,8 +236,7 @@ static const char *get_text(struct json_object *obj, const char *key) {
 }
 
 bool todo_load(Todo_Tree *tree, struct json_object *saved) {
-    aids_array_init(&tree->tasks, sizeof(Todo));
-    if (!saved) return true; // Workspaces saved before to-dos have no tree yet.
+    if (!json_object_is_type(saved, json_type_object)) return false;
     struct json_object *tasks = json_object_object_get(saved, KEY_TASKS), *hidden = json_object_object_get(saved, KEY_COLLAPSED);
     if (!get_id(saved, KEY_LAST, &tree->last_id) || !json_object_is_type(hidden, json_type_boolean) ||
         !json_object_is_type(tasks, json_type_array) || json_object_array_length(tasks) > TODO_LIMIT) return false;

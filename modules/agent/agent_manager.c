@@ -1680,7 +1680,7 @@ static bool read_text(Json *entry, const char *key, char *out, size_t capacity) 
 }
 
 static bool load_state(Agent_Manager *manager, Json *state) {
-    if (!state) return todo_load(&manager->todos, NULL);
+    if (!state) return true;
     uint64_t version, selected, last_id, last_message;
     Json *agents = json_object_object_get(state, STATE_AGENTS);
     if (!read_uint(state, STATE_VERSION, WORKSPACE_VERSION, &version) || version != WORKSPACE_VERSION ||
@@ -1729,9 +1729,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
     manager->last_id = (uint32_t)last_id;
     manager->selected = (uint32_t)selected;
     manager->last_message = (uint32_t)last_message;
-    Json *todos = NULL;
-    bool has_todos = json_object_object_get_ex(state, STATE_TODOS, &todos);
-    if ((has_todos && !todos) || !todo_load(&manager->todos, todos)) return false;
+    if (!todo_load(&manager->todos, json_object_object_get(state, STATE_TODOS))) return false;
     Todo *tasks = (Todo *)manager->todos.tasks.items;
     for (size_t i = 0; i < manager->todos.tasks.count; ++i)
         if (tasks[i].assigned_to && !find_agent(&manager->agents, tasks[i].assigned_to)) return false;
@@ -1812,6 +1810,7 @@ static Agent_Manager *agent_manager_create(const char *cwd, const char *resource
     memcpy(manager->cwd, cwd, strlen(cwd) + 1);
     manager->resources = resources;
     aids_array_init(&manager->agents, sizeof(Agent *));
+    aids_array_init(&manager->todos.tasks, sizeof(Todo));
     if (!agent_workspace_open(&manager->workspace, manager->cwd)) {
         aids_log(AIDS_ERROR, "Agents: Could not lock workspace state: %s", strerror(errno));
         goto failed;

@@ -12,6 +12,7 @@ from test_chat import (
 from test_mcp import (
     CREATE_AGENT, DELETE_AGENT, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
 )
+from test_reload import wait_for
 from test_workspace import CONFIGS, start, state_file
 
 
@@ -173,6 +174,17 @@ def test_todos(work, display, state_home):
         resumed.tool(TODO_DELETE, {"id": parent, "recursive": True})
         assert not any(t["id"] in chain for t in listed(resumed))
         assert create(resumed, "Stable ID after deletion") > deepest
+
+    invalid_state = json.loads(store.read_bytes())
+    del invalid_state["todos"]
+    for label in ("missing", "null"):
+        if label == "null":
+            invalid_state["todos"] = None
+        invalid_json = json.dumps(invalid_state)
+        store.write_text(invalid_json)
+        with start(work, display, f"todos-{label}", state_home) as (app, log):
+            wait_for(app, log, "Could not decode workspace state")
+        assert store.read_text() == invalid_json
 
 
 def test_todo_claim(work, display, state_home):
