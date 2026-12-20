@@ -18,13 +18,17 @@ SETTINGS = {"provider": b"codex", "model": b"gpt-6.2-sol", "thinking": b"medium"
 def main():
     with chat_window() as (work, display, state_home):
         build = work / "build"
-        with start(work, display, "codex", state_home):
+        with patch.dict(os.environ, {"RUST_LOG": ""}), start(work, display, "codex", state_home):
             owner = request(build, CREATE, name=b"Codex owner", **SETTINGS).id
             assert owner
             client = Mcp(build, 0, "codex")
             client.initialize()
             assert client.tool(LIST_AGENTS, {})["agents"][0]["provider"] == "openai"
             first = session_open(build, 0)
+            pid = launches(build)[0].split()[1]
+            assert (build / f"codex-rust-log-{pid}.txt").read_text().split(",") == [
+                "error", "codex_app_server::legacy_cli=warn", "codex_core::tools::router=off",
+            ]
             prompt(build, owner, b"Track a to-do", b"Codex turn 1")
             result = request(build, GET, owner)
             assert result.transcript.count(b"Codex turn 1") == 1
@@ -53,10 +57,12 @@ def main():
             prompt(build, owner, b"After settings change", b"Codex turn 3")
 
         index = len(launches(build))
-        with start(work, display, "codex-resumed", state_home):
+        with patch.dict(os.environ, {"RUST_LOG": "debug"}), start(work, display, "codex-resumed", state_home):
             assert request(build, GET, owner).ok
             prompt(build, owner, b"Continue", b"Codex turn 4")
             assert session_open(build, index) == {"session": first["session"], "resume": True}
+            pid = launches(build)[index].split()[1]
+            assert (build / f"codex-rust-log-{pid}.txt").read_text() == "debug"
             resumed = Mcp(build, index, "codex")
             assert resumed.tool(TODO_LIST, {})["tasks"][0]["title"] == "Codex work"
             worker = {"name": "Codex worker", "harness": "codex", "model_id": "gpt-6.2-sol", "thinking": "medium"}

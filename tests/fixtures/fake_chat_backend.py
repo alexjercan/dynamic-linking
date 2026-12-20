@@ -352,6 +352,7 @@ for line in sys.stdin:
         method, params, id = request["method"], request.get("params", {}), request.get("id")
         if method == "initialize":
             assert params["clientInfo"]["name"] == "clanker"
+            (BUILD / f"codex-rust-log-{PID}.txt").write_text(os.environ.get("RUST_LOG", ""))
             send(id=id, result={"userAgent": "offline-codex"})
         elif method == "initialized":
             assert id is None

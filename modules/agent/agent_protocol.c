@@ -14,6 +14,8 @@
 /* CLI commands. */
 #define CLAUDE_BIN "claude"
 #define CODEX_MCP_SETTING "mcp_servers." AGENT_MCP_NAME
+#define CODEX_LOG_ENV "RUST_LOG="
+#define CODEX_LOG_FILTER "error,codex_app_server::legacy_cli=warn,codex_core::tools::router=off"
 #define AGY_BIN "agy"
 
 /* CLI arguments. */
@@ -507,7 +509,8 @@ static bool agent_launch_env(Agent_Launch *launch, char *const envp[],
     if (!launch->child_env) return false;
     size_t out = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (!platform_environment_has(envp[i], first_prefix) && !platform_environment_has(envp[i], second_prefix))
+        if (!platform_environment_has(envp[i], first_prefix) &&
+            (!second_prefix || !platform_environment_has(envp[i], second_prefix)))
             launch->child_env[out++] = envp[i];
     }
     launch->child_env[out++] = first;
@@ -591,16 +594,20 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         return true;
     }
     case CODEX: {
-        char *program = CODEX_BIN;
+        char *entry = NULL;
+        bool custom_logging = false;
         for (size_t i = 0; envp[i]; ++i) {
-            if (!platform_environment_has(envp[i], CODEX_ENTRY_ENV "=")) continue;
-            program = envp[i] + sizeof CODEX_ENTRY_ENV;
-            if (!platform_path_is_absolute(program)) program = NULL;
-            break;
+            if (platform_environment_has(envp[i], CODEX_ENTRY_ENV "="))
+                entry = envp[i] + sizeof CODEX_ENTRY_ENV;
+            if (platform_environment_has(envp[i], CODEX_LOG_ENV))
+                custom_logging = envp[i][sizeof CODEX_LOG_ENV - 1] != '\0';
         }
-        if (!program) break;
+        if (entry && !platform_path_is_absolute(entry)) break;
+        // Hide internal tool errors from stderr. Tool calls still use the app-server stream.
+        if (!custom_logging &&
+            !agent_launch_env(launch, envp, CODEX_LOG_ENV, CODEX_LOG_ENV CODEX_LOG_FILTER, NULL, NULL)) break;
         // The app server checks sandbox prerequisites before any thread opens.
-        SET_ARGV(launch->argv, program, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
+        SET_ARGV(launch->argv, entry ? entry : CODEX_BIN, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
                  CODEX_ARG_CONFIG, CODEX_STARTUP_SANDBOX);
         return true;
     }
