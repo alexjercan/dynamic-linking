@@ -804,8 +804,9 @@ typedef struct {
 } Peer_Display;
 
 static const char *peer_field(struct json_object *payload, const char *key) {
-    struct json_object *field = json_object_object_get(payload, key);
-    return json_object_is_type(field, json_type_string) ? json_object_get_string(field) : NULL;
+    struct json_object *field;
+    if (!json_object_object_get_ex(payload, key, &field) || !json_object_is_type(field, json_type_string)) return NULL;
+    return json_object_get_string(field);
 }
 
 static struct json_object *parse_transcript_payload(Aids_String_Slice text) {

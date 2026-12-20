@@ -337,14 +337,20 @@ static bool send_tool_name(const char *name) {
 static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state);
 static Agent *find_agent(const Aids_Array *agents, uint32_t id);
 
+static Json *json_field(Json *obj, const char *key) {
+    Json *value = NULL;
+    json_object_object_get_ex(obj, key, &value);
+    return value;
+}
+
 static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
     const char *name = chat_todo_tool(aids_string_slice_from_cstr(call->name));
     if (!name) return false;
     if (!input) return true;
     char text[512];
-    int64_t id = json_object_get_int64(json_object_object_get(input, TODO_ID));
+    int64_t id = json_object_get_int64(json_field(input, TODO_ID));
     if (!strcmp(name, TODO_CREATE_TOOL)) {
-        const char *title = json_object_get_string(json_object_object_get(input, TODO_TITLE));
+        const char *title = json_object_get_string(json_field(input, TODO_TITLE));
         snprintf(text, sizeof text, "Create to-do%s%.*s", title ? ": " : "", TODO_TITLE_MAX, title ? title : "");
     } else if (!strcmp(name, TODO_LIST_TOOL)) snprintf(text, sizeof text, "List project to-dos");
     else if (!strcmp(name, TODO_UPDATE_TOOL)) {
@@ -356,7 +362,7 @@ static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
             if (target || !assignment) snprintf(text, sizeof text, "Assign to-do #%" PRId64 " to %s", id,
                                                 target ? target->info.name : "Unassigned");
             else snprintf(text, sizeof text, "Assign to-do #%" PRId64 " to agent #%" PRId64, id, assigned);
-        } else if (todo_parse_status(json_object_get_string(json_object_object_get(input, TODO_STATUS)), &state))
+        } else if (todo_parse_status(json_object_get_string(json_field(input, TODO_STATUS)), &state))
             snprintf(text, sizeof text, "Update to-do #%" PRId64 ": %s", id, todo_status_label(state));
         else snprintf(text, sizeof text, "Update to-do #%" PRId64, id);
     } else {
@@ -529,9 +535,9 @@ static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *inpu
     Tool_Call *call = (Tool_Call *)a->tools.items + index;
     History_Row *row = live_peer(a, call->peer_serial);
     if (!row && input) {
-        Json *target_arg = json_object_object_get(input, AGENT_MCP_TARGET_ARG);
-        Json *reply_arg = json_object_object_get(input, AGENT_MCP_REPLY_ARG);
-        Json *text_arg = json_object_object_get(input, AGENT_MCP_MESSAGE_ARG);
+        Json *target_arg = json_field(input, AGENT_MCP_TARGET_ARG);
+        Json *reply_arg = json_field(input, AGENT_MCP_REPLY_ARG);
+        Json *text_arg = json_field(input, AGENT_MCP_MESSAGE_ARG);
         if (!json_object_is_type(target_arg, json_type_int) || !json_object_is_type(text_arg, json_type_string) ||
             (reply_arg && !json_object_is_type(reply_arg, json_type_int))) return;
         int64_t target = json_object_get_int64(target_arg), reply = json_object_get_int64(reply_arg);
@@ -1669,7 +1675,7 @@ static bool read_string(Json *field, const char **text, size_t *length) {
 static bool read_text(Json *entry, const char *key, char *out, size_t capacity) {
     const char *text;
     size_t length;
-    if (!read_string(json_object_object_get(entry, key), &text, &length) || length >= capacity) return false;
+    if (!read_string(json_field(entry, key), &text, &length) || length >= capacity) return false;
     memcpy(out, text, length + 1);
     return true;
 }
@@ -1677,7 +1683,7 @@ static bool read_text(Json *entry, const char *key, char *out, size_t capacity) 
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return true;
     uint64_t version, selected, last_id, last_message;
-    Json *agents = json_object_object_get(state, STATE_AGENTS);
+    Json *agents = json_field(state, STATE_AGENTS);
     if (!read_uint(state, STATE_VERSION, WORKSPACE_VERSION, &version) || version != WORKSPACE_VERSION ||
         !read_uint(state, STATE_SELECTED, UINT32_MAX, &selected) ||
         !read_uint(state, STATE_LAST_ID, UINT32_MAX, &last_id) ||
@@ -1687,8 +1693,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
         Agent_Request r = {0};
         uint64_t id, serial, threshold, parent;
-        Json *auto_claim = json_object_object_get(entry, STATE_AUTO_CLAIM_TODOS);
-        Json *collapsed = json_object_object_get(entry, STATE_COLLAPSED);
+        Json *auto_claim = json_field(entry, STATE_AUTO_CLAIM_TODOS);
+        Json *collapsed = json_field(entry, STATE_COLLAPSED);
         const char *transcript;
         size_t length;
         if (!read_uint(entry, STATE_ID, last_id, &id) || id == AGENT_SELECTED_ID ||
@@ -1698,7 +1704,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_text(entry, STATE_PROVIDER, r.provider, sizeof r.provider) ||
             !read_text(entry, STATE_MODEL, r.model, sizeof r.model) ||
             !read_text(entry, STATE_THINKING, r.thinking, sizeof r.thinking) ||
-            !read_string(json_object_object_get(entry, STATE_TRANSCRIPT), &transcript, &length) ||
+            !read_string(json_field(entry, STATE_TRANSCRIPT), &transcript, &length) ||
             !read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold) ||
             !read_uint(entry, STATE_PARENT, id - 1, &parent) ||
             !json_object_is_type(auto_claim, json_type_boolean) ||
@@ -1729,7 +1735,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
     manager->last_id = (uint32_t)last_id;
     manager->selected = (uint32_t)selected;
     manager->last_message = (uint32_t)last_message;
-    if (!todo_load(&manager->todos, json_object_object_get(state, STATE_TODOS))) return false;
+    if (!todo_load(&manager->todos, json_field(state, STATE_TODOS))) return false;
     Todo *tasks = (Todo *)manager->todos.tasks.items;
     for (size_t i = 0; i < manager->todos.tasks.count; ++i)
         if (tasks[i].assigned_to && !find_agent(&manager->agents, tasks[i].assigned_to)) return false;
@@ -1772,7 +1778,7 @@ static bool save_project(Agent_Manager *manager, const Todo_Tree *todos, uint32_
         !put(state, STATE_TODOS, todo_save(todos)) ||
         !put(state, STATE_LAST_ID, json_object_new_uint64(manager->last_id)) ||
         !put(state, STATE_LAST_MESSAGE, json_object_new_uint64(manager->last_message))) goto failed;
-    Json *agents = json_object_object_get(state, STATE_AGENTS);
+    Json *agents = json_field(state, STATE_AGENTS);
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
         if (!agent_in_subtree(manager, items[i], deleted_root) && !save_agent(agents, items[i])) goto failed;
@@ -2024,7 +2030,7 @@ static bool catalog_read(Agent_Workspace *store, Json **document, Json **folders
         *document = json_object_new_object();
         if (!*document || !put(*document, NAMESPACE_FOLDERS, json_object_new_array())) return false;
     }
-    *folders = json_object_object_get(*document, NAMESPACE_FOLDERS);
+    *folders = json_field(*document, NAMESPACE_FOLDERS);
     return json_object_is_type(*folders, json_type_array) && json_object_array_length(*folders) <= NAMESPACE_LIMIT;
 }
 
@@ -2033,7 +2039,7 @@ static Json *catalog_find(Json *folders, const char *path) {
         Json *entry = json_object_array_get_idx(folders, i);
         const char *value;
         size_t length;
-        if (read_string(json_object_object_get(entry, NAMESPACE_PATH), &value, &length) && !strcmp(path, value)) return entry;
+        if (read_string(json_field(entry, NAMESPACE_PATH), &value, &length) && !strcmp(path, value)) return entry;
     }
     return NULL;
 }
@@ -2057,7 +2063,7 @@ static bool catalog_update(const char *path, bool add, const char *key, Json *va
         Json *entry = catalog_find(folders, path);
         if (add) {
             if (!entry) ok = catalog_append(folders, path) && agent_workspace_write(store, document);
-            else if (json_object_get_boolean(json_object_object_get(entry, NAMESPACE_CLOSED)))
+            else if (json_object_get_boolean(json_field(entry, NAMESPACE_CLOSED)))
                 ok = put(entry, NAMESPACE_CLOSED, json_object_new_boolean(false)) && agent_workspace_write(store, document);
         } else if (entry) {
             ok = put(entry, key, value) && agent_workspace_write(store, document);
@@ -2089,9 +2095,9 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         Json *entry = json_object_array_get_idx(folders, i);
         const char *path;
         size_t length;
-        Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED);
-        Json *closed = json_object_object_get(entry, NAMESPACE_CLOSED);
-        if (!read_string(json_object_object_get(entry, NAMESPACE_PATH), &path, &length) || !platform_path_is_absolute(path) ||
+        Json *expanded = json_field(entry, NAMESPACE_EXPANDED);
+        Json *closed = json_field(entry, NAMESPACE_CLOSED);
+        if (!read_string(json_field(entry, NAMESPACE_PATH), &path, &length) || !platform_path_is_absolute(path) ||
             length >= PATH_MAX || namespace_find(spaces, path) || !json_object_is_type(expanded, json_type_boolean) ||
             !json_object_is_type(closed, json_type_boolean)) {
             ok = false;
@@ -2111,7 +2117,7 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         Json *entry = catalog_find(folders, cwd);
         const char *path;
         size_t length;
-        saved_selection = read_string(json_object_object_get(entry, NAMESPACE_SELECTED), &path, &length);
+        saved_selection = read_string(json_field(entry, NAMESPACE_SELECTED), &path, &length);
         if (saved_selection) active = namespace_find(spaces, path);
     }
     json_object_put(document);

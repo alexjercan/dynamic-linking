@@ -211,7 +211,8 @@ struct json_object *todo_save(const Todo_Tree *tree) {
     if (!obj || !save_field(obj, KEY_LAST, json_object_new_int64(tree->last_id)) ||
         !save_field(obj, KEY_COLLAPSED, json_object_new_boolean(tree->collapsed)) ||
         !save_field(obj, KEY_TASKS, json_object_new_array())) goto fail;
-    struct json_object *tasks = json_object_object_get(obj, KEY_TASKS);
+    struct json_object *tasks;
+    if (!json_object_object_get_ex(obj, KEY_TASKS, &tasks)) goto fail;
     const Todo *items = (const Todo *)tree->tasks.items;
     for (size_t i = 0; i < tree->tasks.count; ++i) if (!save_task(tasks, items + i)) goto fail;
     return obj;
@@ -221,36 +222,40 @@ fail:
 }
 
 static bool get_id(struct json_object *obj, const char *key, uint32_t *id) {
-    struct json_object *v = json_object_object_get(obj, key);
+    struct json_object *v;
+    if (!json_object_object_get_ex(obj, key, &v) || !json_object_is_type(v, json_type_int)) return false;
     int64_t n = json_object_get_int64(v);
-    if (!json_object_is_type(v, json_type_int) || n < 0 || n > UINT32_MAX) return false;
+    if (n < 0 || n > UINT32_MAX) return false;
     *id = (uint32_t)n;
     return true;
 }
 
 static const char *get_text(struct json_object *obj, const char *key) {
-    struct json_object *v = json_object_object_get(obj, key);
-    if (!json_object_is_type(v, json_type_string)) return NULL;
+    struct json_object *v;
+    if (!json_object_object_get_ex(obj, key, &v) || !json_object_is_type(v, json_type_string)) return NULL;
     const char *text = json_object_get_string(v);
     return strlen(text) == (size_t)json_object_get_string_len(v) ? text : NULL;
 }
 
 bool todo_load(Todo_Tree *tree, struct json_object *saved) {
     if (!json_object_is_type(saved, json_type_object)) return false;
-    struct json_object *tasks = json_object_object_get(saved, KEY_TASKS), *hidden = json_object_object_get(saved, KEY_COLLAPSED);
-    if (!get_id(saved, KEY_LAST, &tree->last_id) || !json_object_is_type(hidden, json_type_boolean) ||
-        !json_object_is_type(tasks, json_type_array) || json_object_array_length(tasks) > TODO_LIMIT) return false;
+    struct json_object *tasks, *hidden;
+    if (!get_id(saved, KEY_LAST, &tree->last_id) ||
+        !json_object_object_get_ex(saved, KEY_COLLAPSED, &hidden) || !json_object_is_type(hidden, json_type_boolean) ||
+        !json_object_object_get_ex(saved, KEY_TASKS, &tasks) || !json_object_is_type(tasks, json_type_array) ||
+        json_object_array_length(tasks) > TODO_LIMIT) return false;
     tree->collapsed = json_object_get_boolean(hidden);
     uint32_t previous = 0;
     for (size_t i = 0; i < json_object_array_length(tasks); ++i) {
         struct json_object *obj = json_object_array_get_idx(tasks, i);
-        hidden = json_object_object_get(obj, KEY_COLLAPSED);
+        if (!json_object_object_get_ex(obj, KEY_COLLAPSED, &hidden) || !json_object_is_type(hidden, json_type_boolean))
+            return false;
         const char *title = get_text(obj, TODO_TITLE), *description = get_text(obj, TODO_DESCRIPTION);
         Todo t = {0};
         if (!get_id(obj, TODO_ID, &t.id) || t.id <= previous || t.id > tree->last_id ||
             !get_id(obj, TODO_PARENT, &t.parent_id) || t.parent_id >= t.id ||
             !get_id(obj, TODO_ASSIGNED, &t.assigned_to) || !get_id(obj, KEY_CREATOR, &t.created_by) ||
-            !todo_parse_status(get_text(obj, TODO_STATUS), &t.status) || !json_object_is_type(hidden, json_type_boolean) ||
+            !todo_parse_status(get_text(obj, TODO_STATUS), &t.status) ||
             !title || !description || !valid_text(title, true) || !valid_text(description, false)) return false;
         t.collapsed = json_object_get_boolean(hidden);
         strcpy(t.title, title);
