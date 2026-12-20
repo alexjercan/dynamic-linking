@@ -12,7 +12,7 @@ bool test_voice_configure(const char *url, const char *model, const char *key_en
     snprintf(config.model, sizeof config.model, "%s", model);
     snprintf(config.key_env, sizeof config.key_env, "%s", key_env);
     return !voice_settings_error(&config) && voice_settings_save(&config) &&
-           voice_settings_load(&voice_settings);
+           voice_settings_load(&settings.speech);
 }
 
 const char *test_voice_capture_error(void) {
@@ -20,39 +20,37 @@ const char *test_voice_capture_error(void) {
 }
 
 void test_voice_health_refresh(void) {
-    voice_settings_read = voice_settings_load(&voice_settings);
-    voice_microphone_start(&microphone_check);
-    voice_validation_start(&speech_check, &voice_settings);
+    settings.speech_read = voice_settings_load(&settings.speech);
+    chat_settings_refresh_voice(&settings);
 }
 
 void test_voice_health_save(const char *url) {
-    voice_editor.draft = voice_settings;
-    snprintf(voice_editor.draft.url, sizeof voice_editor.draft.url, "%s", url);
+    settings_view.voice.draft = settings.speech;
+    snprintf(settings_view.voice.draft.url, sizeof settings_view.voice.draft.url, "%s", url);
     save_dictation_settings();
 }
 
 bool test_voice_health_pending(void) {
-    voice_microphone_poll(&microphone_check);
-    voice_validation_poll(&speech_check);
-    return microphone_check.checking || microphone_check.queued || speech_check.request;
+    chat_settings_poll(&settings);
+    return settings.microphone.checking || settings.microphone.queued || settings.validation.request;
 }
 
 const char *test_voice_health_issue(void) {
-    return dictation_health().issue;
+    return chat_settings_dictation_health(&settings).issue;
 }
 
 const char *test_voice_microphone_issue(void) {
-    return microphone_health().issue;
+    return chat_settings_microphone_health(&settings).issue;
 }
 
 const char *test_voice_service_issue(void) {
-    return speech_health().issue;
+    return chat_settings_speech_health(&settings).issue;
 }
 
 // Drive the chat voice lifecycle without a window or a real microphone.
 pid_t test_voice_start(void) {
     notice = NULL;
-    clear_editor_text(&draft);
+    editor_clear_text(&editing, &draft);
     view.id = 1;
     view.question = (Agent_Question){0};
     voice_question_id = 0;
@@ -62,9 +60,9 @@ pid_t test_voice_start(void) {
 
 pid_t test_voice_question_start(void) {
     notice = NULL;
-    clear_editor_text(&draft);
+    editor_clear_text(&editing, &draft);
     Editor insert = {0};
-    if (!replace_selection(&insert, (Text_Buffer){.grow = &draft},
+    if (!editor_replace_selection(&editing, &insert, (Text_Buffer){.grow = &draft},
                            aids_string_slice_from_cstr("Keep the composer draft"))) return 0;
     view.id = 1;
     view.question = (Agent_Question){.id = 4, .count = 2, .items = {{.freeform = 1}, {.freeform = 1}}};

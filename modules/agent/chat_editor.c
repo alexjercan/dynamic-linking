@@ -1,0 +1,430 @@
+#include "chat_editor.h"
+#include "../../src/ui.h"
+
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CARET_PERIOD 1.0
+
+static const char text_limit_notice[] = "Text field is full.";
+static const char text_memory_notice[] = "Could not allocate text field memory.";
+
+const char *editor_buffer_text(Text_Buffer field) {
+    return field.grow ? builder_text(field.grow) : field.fixed;
+}
+
+void editor_clear_text(Editor_Context *context, Aids_String_Builder *text) {
+    if (text->items.count) {
+        text->items.items[0] = '\0';
+        text->items.count = 1;
+        ++context->revision;
+    }
+}
+
+/* Unlike append, a failed reserve must leave the old text intact. */
+static bool reserve_editor_array(Aids_Array *array, size_t count, size_t item_size) {
+    if (count <= array->capacity) return true;
+    const size_t max = SIZE_MAX / item_size;
+    if (count > max) return false;
+    size_t cap = array->capacity ? array->capacity : 16;
+    while (cap < count) cap = cap > max / 2 ? count : cap * 2;
+    void *bytes = realloc(array->items, cap * item_size);
+    if (!bytes) return false;
+    array->items = bytes;
+    array->item_size = item_size;
+    array->capacity = cap;
+    return true;
+}
+
+static float approach(float value, float target, float step) {
+    float distance = target - value;
+    if (distance > step) return value + step;
+    if (distance < -step) return value - step;
+    return target;
+}
+
+static int editor_clamp(int value, int low, int high) {
+    return value < low ? low : value > high ? high : value;
+}
+
+size_t editor_next_char(const char *text, size_t pos) {
+    if (!text[pos]) return pos;
+    int bytes;
+    GetCodepointNext(text + pos, &bytes);
+    return pos + (size_t)bytes;
+}
+
+size_t editor_prev_char(const char *text, size_t pos) {
+    if (pos > 0) {
+        do { --pos; } while (pos > 0 && ((unsigned char)text[pos] & 0xc0) == 0x80);
+    }
+    return pos;
+}
+
+enum Word_Class { SPACE, WORD, PUNCTUATION };
+
+static enum Word_Class word_class(const char *text, size_t pos) {
+    int bytes;
+    int cp = GetCodepointNext(text + pos, &bytes);
+    if (cp == ' ' || cp == '\n' || cp == '\t' || cp == 0xa0 ||
+        (cp >= 0x2000 && cp <= 0x200a)) return SPACE;
+    if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+        (cp >= '0' && cp <= '9') || cp == '_' || cp >= 0x80) return WORD;
+    return PUNCTUATION;
+}
+
+static size_t word_left(const char *text, size_t pos) {
+    while (pos && word_class(text, editor_prev_char(text, pos)) == SPACE) pos = editor_prev_char(text, pos);
+    if (pos) {
+        enum Word_Class kind = word_class(text, editor_prev_char(text, pos));
+        do { pos = editor_prev_char(text, pos); }
+        while (pos && word_class(text, editor_prev_char(text, pos)) == kind);
+    }
+    return pos;
+}
+
+static size_t word_right(const char *text, size_t pos) {
+    if (text[pos]) {
+        enum Word_Class kind = word_class(text, pos);
+        while (text[pos] && word_class(text, pos) == kind) pos = editor_next_char(text, pos);
+        while (text[pos] && word_class(text, pos) == SPACE) pos = editor_next_char(text, pos);
+    }
+    return pos;
+}
+
+static size_t editor_selection_start(const Editor *e) { return e->caret < e->anchor ? e->caret : e->anchor; }
+static size_t editor_selection_end(const Editor *e) { return e->caret > e->anchor ? e->caret : e->anchor; }
+
+bool editor_replace_selection(Editor_Context *context, Editor *e, Text_Buffer field, Aids_String_Slice insert) {
+    size_t start = editor_selection_start(e), end = editor_selection_end(e);
+    size_t length = field.grow ? builder_slice(field.grow).len : strlen(field.fixed);
+    size_t remaining = length - (end - start);
+    char *text = field.fixed;
+    if (field.grow) {
+        Aids_Array *bytes = &field.grow->items;
+        if (insert.len >= SIZE_MAX - remaining ||
+            !reserve_editor_array(bytes, remaining + insert.len + 1, sizeof(char))) {
+            *context->notice = text_memory_notice;
+            return false;
+        }
+        text = (char *)bytes->items;
+        if (!bytes->count) text[0] = '\0';
+        bytes->count = remaining + insert.len + 1;
+        ++context->revision;
+    } else if (insert.len >= field.capacity - remaining) {
+        *context->notice = text_limit_notice;
+        return false;
+    }
+    if (*context->notice == text_limit_notice || *context->notice == text_memory_notice) *context->notice = NULL;
+    memmove(text + start + insert.len, text + end, length - end + 1);
+    if (insert.len) memcpy(text + start, insert.str, insert.len);
+    e->caret = e->anchor = start + insert.len;
+    e->row_end = false;
+    return true;
+}
+
+static bool insert_file_paths(Editor_Context *context, Editor *editor, Text_Buffer field, const FilePathList *files) {
+    if (!files || !files->count) return false;
+    Aids_String_Builder paths = {.items.item_size = 1};
+    const char *text = editor_buffer_text(field);
+    size_t start = editor_selection_start(editor), end = editor_selection_end(editor);
+    char separator = files->count == 1 ? ' ' : '\n';
+    bool ok = true;
+    if (start && !strchr(" \t\r\n", text[start - 1]))
+        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+    for (unsigned int i = 0; ok && i < files->count; ++i) {
+        if (i) ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+        if (ok) ok = aids_string_builder_append_slice(&paths, aids_string_slice_from_cstr(files->paths[i])) == AIDS_OK;
+    }
+    if (ok && text[end] && !strchr(" \t\r\n", text[end]))
+        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
+    bool inserted = false;
+    if (ok) inserted = editor_replace_selection(context, editor, field, aids_string_slice_from_parts(paths.items.items, paths.items.count));
+    else *context->notice = text_memory_notice;
+    aids_string_builder_free(&paths);
+    return inserted;
+}
+
+static void paste(Editor_Context *context, Editor *e, Text_Buffer field, bool multiline) {
+    const char *clipboard = GetClipboardText();
+    if (!clipboard || !*clipboard) return;
+    // Normalization never increases the byte count.
+    unsigned char *buffer = malloc(strlen(clipboard));
+    if (!buffer) {
+        *context->notice = text_memory_notice;
+        return;
+    }
+    size_t length = 0;
+    for (const char *p = clipboard; *p;) {
+        int bytes;
+        int cp = GetCodepointNext(p, &bytes);
+        if (cp == '\r' || cp == '\n' || cp == '\t') {
+            buffer[length++] = multiline && cp != '\t' ? '\n' : ' ';
+            if (cp == '\r' && p[1] == '\n') ++p;
+        } else if (cp >= 32 && cp != 127 && (cp != '?' || *p == '?')) {
+            memcpy(buffer + length, p, (size_t)bytes);
+            length += (size_t)bytes;
+        }
+        p += bytes;
+    }
+    if (length) editor_replace_selection(context, e, field, (Aids_String_Slice){buffer, length});
+    free(buffer);
+}
+
+static bool reflow_field(Editor_Context *context, Text_Layout *l, const char *text, bool multiline) {
+    size_t start = 0, end = 0;
+    l->count = 0;
+    for (size_t col = 0;;) {
+        if (!text[end] || text[end] == '\n' || (multiline && col == (size_t)l->columns)) {
+            if (l->count == INT_MAX || !reserve_editor_array(&l->storage, (size_t)l->count + 1, sizeof(Text_Row))) {
+                static Text_Row empty;
+                l->rows = &empty;
+                l->count = 1;
+                *context->notice = text_memory_notice;
+                return false;
+            }
+            l->rows = (Text_Row *)l->storage.items;
+            l->rows[l->count++] = (Text_Row){start, end};
+            if (!text[end]) break;
+            if (text[end] == '\n') ++end;
+            start = end;
+            col = 0;
+        } else {
+            end = editor_next_char(text, end);
+            ++col;
+        }
+    }
+    return true;
+}
+
+bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, int y, int width, bool multiline,
+                   const Aids_String_Builder *source) {
+    int columns = editor_clamp((width - 2 * FIELD_PADDING - 2) / context->cell_width, 1, INT_MAX);
+    bool cached = multiline && source && l->source == source && l->revision == context->revision &&
+                  columns == l->columns;
+    l->columns = columns;
+    bool ok = cached || reflow_field(context, l, text, multiline);
+    l->source = ok && multiline ? source : NULL;
+    l->revision = context->revision;
+    int max_rows = l->max_visible ? l->max_visible : PROMPT_MAX_ROWS;
+    l->visible = editor_clamp(l->count, 1, multiline ? max_rows : 1);
+    int height = (l->rect.height > 0 && !multiline ? (int)l->rect.height : FIELD_HEIGHT) +
+                 (l->visible - 1) * context->line_height;
+    l->rect.y = multiline ? y - height : y;
+    l->rect.width = width;
+    l->rect.height = height;
+    return ok;
+}
+
+void editor_free_layout(Text_Layout *layout) {
+    aids_array_free(&layout->storage);
+    *layout = (Text_Layout){0};
+}
+
+static int editor_caret_row(const Text_Layout *l, const Editor *e) {
+    // A soft wrap shares one byte offset between the end of one row and the next start.
+    int lo = 0, hi = l->count - 1;
+    while (lo < hi) {
+        int mid = lo + (hi - lo + 1) / 2;
+        if (l->rows[mid].start <= e->caret) lo = mid;
+        else hi = mid - 1;
+    }
+    if (e->row_end && lo > 0 && l->rows[lo - 1].end == e->caret) --lo;
+    return lo;
+}
+
+int editor_column_at(const char *text, size_t start, size_t end) {
+    int col = 0;
+    for (; start < end; start = editor_next_char(text, start)) ++col;
+    return col;
+}
+
+static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
+    e->caret = row.start;
+    for (int i = 0; i < col && e->caret < row.end; ++i) e->caret = editor_next_char(text, e->caret);
+    e->row_end = e->caret == row.end;
+}
+
+bool editor_shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
+bool editor_key_step(int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); }
+
+static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
+    const char *text = editor_buffer_text(field);
+    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    bool shift = editor_shift_down(), changed = true;
+    size_t start = editor_selection_start(e), end = editor_selection_end(e);
+    int row = editor_caret_row(l, e);
+    if (ctrl && IsKeyPressed(KEY_A)) {
+        e->anchor = 0;
+        e->caret = strlen(text);
+        e->row_end = false;
+    } else if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X))) {
+        if (start != end) {
+            Aids_String_Slice slice = aids_string_slice_from_parts((const unsigned char *)text + start, end - start);
+            char *selection;
+            if (aids_string_slice_to_cstr(&slice, &selection) == AIDS_OK) {
+                SetClipboardText(selection);
+                free(selection);
+                if (IsKeyPressed(KEY_X)) editor_replace_selection(context, e, field, (Aids_String_Slice){0});
+                else changed = false;
+            } else *context->notice = text_memory_notice;
+        }
+    } else if (ctrl && IsKeyPressed(KEY_V)) {
+        paste(context, e, field, multiline);
+    } else if (editor_key_step(KEY_LEFT) || editor_key_step(KEY_RIGHT)) {
+        bool left = editor_key_step(KEY_LEFT);
+        if (!shift && start != end) e->caret = left ? start : end;
+        else if (left) e->caret = ctrl ? word_left(text, e->caret) : editor_prev_char(text, e->caret);
+        else e->caret = ctrl ? word_right(text, e->caret) : editor_next_char(text, e->caret);
+        e->row_end = false;
+        if (!shift) e->anchor = e->caret;
+    } else if (editor_key_step(KEY_HOME) || editor_key_step(KEY_END) ||
+               (multiline && (editor_key_step(KEY_UP) || editor_key_step(KEY_DOWN)))) {
+        if (editor_key_step(KEY_HOME)) {
+            e->caret = ctrl ? 0 : l->rows[row].start;
+            e->row_end = false;
+        } else if (editor_key_step(KEY_END)) {
+            e->caret = ctrl ? strlen(text) : l->rows[row].end;
+            e->row_end = true;
+        } else {
+            int col = editor_column_at(text, l->rows[row].start, e->caret);
+            int target = editor_clamp(row + (editor_key_step(KEY_UP) ? -1 : 1), 0, l->count - 1);
+            if (target != row) point_caret(e, text, l->rows[target], col);
+        }
+        if (!shift) e->anchor = e->caret;
+    } else if (editor_key_step(KEY_BACKSPACE) || editor_key_step(KEY_DELETE)) {
+        if (start == end) {
+            if (editor_key_step(KEY_BACKSPACE)) e->anchor = ctrl ? word_left(text, start) : editor_prev_char(text, start);
+            else e->anchor = ctrl ? word_right(text, end) : editor_next_char(text, end);
+        }
+        editor_replace_selection(context, e, field, (Aids_String_Slice){0});
+    } else if (multiline && shift && (editor_key_step(KEY_ENTER) || editor_key_step(KEY_KP_ENTER))) {
+        unsigned char newline = '\n';
+        editor_replace_selection(context, e, field, (Aids_String_Slice){&newline, 1});
+    } else {
+        changed = false;
+    }
+    for (int cp = GetCharPressed(); cp; cp = GetCharPressed()) {
+        if (ctrl || cp < 32 || cp == 127) continue;
+        int bytes;
+        const char *utf8 = CodepointToUTF8(cp, &bytes);
+        changed |= editor_replace_selection(context, e, field, (Aids_String_Slice){
+            (unsigned char *)utf8, (size_t)bytes});
+    }
+    return changed;
+}
+
+void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_Layout *l,
+                   int y, int width, bool enabled, bool multiline, const FilePathList *dropped) {
+    const char *text = editor_buffer_text(field);
+    if (!editor_layout(context, l, text, y, width, multiline, field.grow)) {
+        e->top = e->left = 0;
+        return;
+    }
+    Vector2 mouse = GetMousePosition();
+    bool hover = enabled && CheckCollisionPointRec(mouse, l->rect);
+    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (pressed) e->focused = e->dragging = hover;
+    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
+    int old_caret_row = editor_caret_row(l, e);
+    int max_top = l->count - l->visible;
+    float wheel = hover && multiline ? GetMouseWheelMove() : 0;
+    if (wheel) e->top += wheel > 0 ? -1 : 1;
+    if (e->dragging && !pressed) {
+        if (mouse.y < l->rect.y) --e->top;
+        if (mouse.y >= l->rect.y + l->rect.height) ++e->top;
+    }
+    e->top = editor_clamp(e->top, 0, max_top);
+    bool reveal = e->columns != l->columns;
+    e->columns = l->columns;
+    if (e->dragging) {
+        e->blink_start = GetTime();
+        float x = mouse.x - l->rect.x - FIELD_PADDING;
+        float y_in = mouse.y - l->rect.y -
+                     (l->rect.height - (l->visible - 1) * context->line_height - context->line_height) / 2;
+        int row = e->top + editor_clamp((int)(y_in / context->line_height), 0, l->visible - 1);
+        if (!multiline && !pressed) {
+            if (x < 0 && e->left > 0) --e->left;
+            if (x >= l->columns * context->cell_width) ++e->left;
+        }
+        int col = e->left + editor_clamp((int)(x / context->cell_width + 0.5f), 0, l->columns);
+        size_t before = e->caret;
+        point_caret(e, text, l->rows[row], col);
+        if (pressed && !editor_shift_down()) e->anchor = e->caret;
+        reveal |= pressed || before != e->caret;
+    }
+    bool changed = enabled && e->focused && edit_keys(context, e, field, l, multiline);
+    if (hover && insert_file_paths(context, e, field, dropped)) {
+        changed = true;
+        e->focused = true;
+        e->dragging = false;
+    }
+    if (changed) {
+        text = editor_buffer_text(field);
+        if (!editor_layout(context, l, text, y, width, multiline, field.grow)) {
+            e->top = e->left = 0;
+            return;
+        }
+        reveal = true;
+    }
+    int row = editor_caret_row(l, e), col = editor_column_at(text, l->rows[row].start, e->caret);
+    if (reveal || row != old_caret_row) {
+        if (row < e->top) e->top = row;
+        if (row >= e->top + l->visible) e->top = row - l->visible + 1;
+        e->blink_start = GetTime();
+    }
+    e->top = editor_clamp(e->top, 0, l->count - l->visible);
+    e->left = multiline ? 0 : editor_clamp(e->left, editor_clamp(col - l->columns, 0, col), col);
+    e->highlight = approach(e->highlight, enabled && e->focused ? 1.0f : hover ? 0.45f : 0.0f, context->animation_step);
+    context->over_field = enabled && CheckCollisionPointRec(mouse, l->rect);
+}
+
+static int editor_pixels(float scale, int pixels) {
+    return (int)(pixels * scale + 0.5f);
+}
+
+void editor_draw(const Editor_Context *context, Font font, float scale,
+                 const Editor *e, const Text_Layout *l, const char *text,
+                 const char *placeholder, bool enabled) {
+    Rectangle r = l->rect;
+    int first_height = (int)r.height - (l->visible - 1) * context->line_height;
+    int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - font.baseSize) / 2;
+    BeginScissorMode(x, (int)r.y, (int)r.width - 2 * FIELD_PADDING, (int)r.height);
+    if (!*text) DrawTextEx(font, placeholder, (Vector2){x, y}, font.baseSize, 0,
+                           enabled ? clanker_gruber.muted : clanker_gruber.disabled);
+    size_t start = editor_selection_start(e), end = editor_selection_end(e);
+    Color selection = ColorLerp(clanker_gruber.hover, clanker_gruber.selected, e->highlight);
+    int cursor_row = editor_caret_row(l, e);
+    double elapsed = GetTime() - e->blink_start;
+    bool show_caret = enabled && e->focused &&
+        elapsed - (long)(elapsed / CARET_PERIOD) * CARET_PERIOD < CARET_PERIOD / 2;
+    for (int row = e->top; row < e->top + l->visible; ++row, y += context->line_height) {
+        Text_Row line = l->rows[row];
+        int px = x - e->left * context->cell_width;
+        for (size_t pos = line.start; pos < line.end; px += context->cell_width) {
+            int bytes;
+            int cp = GetCodepointNext(text + pos, &bytes);
+            if (pos >= start && pos < end) DrawRectangle(px, y - 1, context->cell_width, context->line_height, selection);
+            DrawTextCodepoint(font, cp, (Vector2){px, y}, font.baseSize,
+                              enabled ? clanker_gruber.text : clanker_gruber.muted);
+            pos += (size_t)bytes;
+        }
+        if (text[line.end] == '\n' && line.end >= start && line.end < end) {
+            DrawRectangle(px, y - 1, context->cell_width, context->line_height, selection);
+        }
+        if (show_caret && row == cursor_row) {
+            int col = editor_column_at(text, line.start, e->caret) - e->left;
+            DrawRectangle(x + col * context->cell_width, y - 1, editor_pixels(scale, 2), font.baseSize + 2, clanker_gruber.accent);
+        }
+    }
+    EndScissorMode();
+    if (l->count > l->visible) {
+        float track = r.height - 4;
+        float thumb = track * l->visible / l->count;
+        if (thumb < editor_pixels(scale, 8)) thumb = editor_pixels(scale, 8);
+        float offset = (track - thumb) * e->top / (l->count - l->visible);
+        DrawRectangleRec((Rectangle){r.x + r.width - editor_pixels(scale, 4), r.y + 2 + offset, editor_pixels(scale, 2), thumb},
+                         clanker_gruber.accent);
+    }
+}

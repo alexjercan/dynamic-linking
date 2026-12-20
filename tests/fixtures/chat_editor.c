@@ -11,6 +11,8 @@
 #define GetMouseWheelMove test_get_wheel
 #define GetTime test_get_time
 #include "../../modules/agent/chat.c"
+// Compile the editor here so it uses the same input and clock as the fixture.
+#include "../../modules/agent/chat_editor.c"
 
 #include <assert.h>
 #include <unistd.h>
@@ -43,13 +45,13 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
     key = pressed;
     ctrl = control;
     shift = extend;
-    update_field(&editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline, NULL);
+    editor_update(&editing, &editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline, NULL);
 }
 
 static void set_editor_text(Aids_String_Builder *builder, const char *value) {
-    clear_editor_text(builder);
+    editor_clear_text(&editing, builder);
     Editor insert = {0};
-    assert(replace_selection(&insert, (Text_Buffer){.grow = builder}, aids_string_slice_from_cstr(value)));
+    assert(editor_replace_selection(&editing, &insert, (Text_Buffer){.grow = builder}, aids_string_slice_from_cstr(value)));
 }
 
 static void test_dropped_file_paths(void) {
@@ -64,21 +66,21 @@ static void test_dropped_file_paths(void) {
     key = 0;
     mouse_pressed = false;
     mouse = (Vector2){10, 0};
-    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
-    assert(strcmp(buffer_text(field), "Readthis") == 0);
+    editor_update(&editing, &edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(editor_buffer_text(field), "Readthis") == 0);
     mouse.y = input.rect.y + 2;
-    update_field(&edit, field, &input, bottom, 260, false, true, &dropped);
-    assert(strcmp(buffer_text(field), "Readthis") == 0);
-    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
-    assert(strcmp(buffer_text(field), "Read /tmp/a file.txt this") == 0 && edit.focused);
+    editor_update(&editing, &edit, field, &input, bottom, 260, false, true, &dropped);
+    assert(strcmp(editor_buffer_text(field), "Readthis") == 0);
+    editor_update(&editing, &edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(editor_buffer_text(field), "Read /tmp/a file.txt this") == 0 && edit.focused);
     assert(edit.caret == strlen("Read /tmp/a file.txt "));
     edit.anchor = 0;
-    edit.caret = strlen(buffer_text(field));
+    edit.caret = strlen(editor_buffer_text(field));
     dropped.count = 2;
-    update_field(&edit, field, &input, bottom, 260, true, true, &dropped);
-    assert(strcmp(buffer_text(field), "/tmp/a file.txt\n/tmp/caf\xc3\xa9.md") == 0);
-    assert(input.count == 2 && edit.caret == strlen(buffer_text(field)) && !queued.command);
-    free_field_layout(&input);
+    editor_update(&editing, &edit, field, &input, bottom, 260, true, true, &dropped);
+    assert(strcmp(editor_buffer_text(field), "/tmp/a file.txt\n/tmp/caf\xc3\xa9.md") == 0);
+    assert(input.count == 2 && edit.caret == strlen(editor_buffer_text(field)) && !queued.command);
+    editor_free_layout(&input);
     aids_string_builder_free(&buf);
 }
 
@@ -162,7 +164,7 @@ static void test_question_keys(void) {
     set_editor_text(&question_answers[1].text, "earlier draft");
     question_action(true, false, false, false, true);
     assert(question_page == 0 && !queued.command);
-    clear_editor_text(&question_answers[1].text);
+    editor_clear_text(&editing, &question_answers[1].text);
     key = KEY_ENTER;
     question_action(true, false, false, false, false);
     assert(question_page == 1 && !queued.command);
@@ -171,8 +173,8 @@ static void test_question_keys(void) {
     shift = true;
     Text_Layout input = {0};
     Text_Buffer question_buffer = {.grow = &question_answers[1].text};
-    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
-    assert(input.count == 2 && !strcmp(buffer_text(question_buffer), "\n"));
+    editor_update(&editing, &question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
+    assert(input.count == 2 && !strcmp(editor_buffer_text(question_buffer), "\n"));
     set_editor_text(&question_answers[1].text, "typed answer");
     question_action(true, false, false, false, false);
     assert(!queued.command);
@@ -183,16 +185,16 @@ static void test_question_keys(void) {
     assert(queued.command == AGENT_ANSWER && queued.question_id == 7);
     assert(queued.answers[0].choices == 3 && !strcmp(queued.answers[1].text, "typed answer"));
     queued.command = 0;
-    clear_editor_text(&question_answers[1].text);
+    editor_clear_text(&editing, &question_answers[1].text);
     question_edit = (Editor){.focused = true};
     for (size_t i = 0; i < sizeof clipboard - 1; ++i) clipboard[i] = i % 2 ? '\n' : 'x';
     clipboard[sizeof clipboard - 1] = '\0';
     ctrl = true;
     key = KEY_V;
-    update_field(&question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
-    assert(strlen(buffer_text(question_buffer)) == sizeof clipboard - 1);
+    editor_update(&editing, &question_edit, question_buffer, &input, bottom, 200, true, true, NULL);
+    assert(strlen(editor_buffer_text(question_buffer)) == sizeof clipboard - 1);
     assert(input.count > 4096 && input.visible == PROMPT_MAX_ROWS && question_edit.top > 0);
-    free_field_layout(&input);
+    editor_free_layout(&input);
     ctrl = false;
     key = KEY_ESCAPE;
     question_action(true, false, false, false, false);
@@ -343,12 +345,9 @@ static void test_auto_compact_threshold(void) {
 }
 
 static void test_settings_health(void) {
-    size_t codex = harness_index(AGENT_PROVIDER_CODEX);
-    const char *previous = harness_unavailable[codex];
     ConnectionAccount account = {.status = CONNECTION_CONNECTED, .quota_count = 1,
                                  .quotas = {{.percent_used = 100, .period_seconds = 604800, .reset_unix = 1835481600}}};
-    harness_unavailable[codex] = NULL;
-    Settings_Health health = provider_health(AGENT_PROVIDER_CODEX, &account);
+    Settings_Health health = chat_settings_provider_health(&settings, AGENT_PROVIDER_CODEX, NULL, &account);
     assert(!health.issue && !health.checking);
     Rectangle box = {0, 0, 600, 0};
     int with_quota = layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL);
@@ -359,41 +358,37 @@ static void test_settings_health(void) {
     assert(with_quota - layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL)
            == SETTINGS_GAP + SETTINGS_QUOTA_HEIGHT);
     account.status = CONNECTION_CHECKING;
-    assert(provider_health(AGENT_PROVIDER_CODEX, &account).checking);
+    assert(chat_settings_provider_health(&settings, AGENT_PROVIDER_CODEX, NULL, &account).checking);
     account.status = CONNECTION_SIGNED_OUT;
-    assert(strstr(provider_health(AGENT_PROVIDER_CODEX, &account).issue, "Sign in"));
+    health = chat_settings_provider_health(&settings, AGENT_PROVIDER_CODEX, NULL, &account);
+    assert(strstr(health.issue, "Sign in"));
     account.status = CONNECTION_CONNECTED;
-    harness_unavailable[codex] = "Install Codex.";
-    assert(!strcmp(provider_health(AGENT_PROVIDER_CODEX, &account).issue, "Install Codex."));
-    harness_unavailable[codex] = previous;
+    health = chat_settings_provider_health(&settings, AGENT_PROVIDER_CODEX, "Install Codex.", &account);
+    assert(!strcmp(health.issue, "Install Codex."));
 
-    size_t copilot = harness_index(AGENT_PROVIDER_COPILOT);
-    previous = harness_unavailable[copilot];
-    harness_unavailable[copilot] = NULL;
     account.quota_count = 1;
     account.quotas[0] = (ConnectionQuota){.percent_used = 100, .label = "Monthly allowance"};
-    health = provider_health(AGENT_PROVIDER_COPILOT, &account);
+    health = chat_settings_provider_health(&settings, AGENT_PROVIDER_COPILOT, NULL, &account);
     assert(!health.issue && !health.checking);
     assert(layout_health_card("GitHub Copilot", health, &account, box, 0, box, false, false, false, NULL) == with_quota);
-    harness_unavailable[copilot] = previous;
 
-    settings_open = true;
-    settings_page = SETTINGS_HEALTH;
-    settings_scroll = 40;
+    settings_view.open = true;
+    settings_view.page = SETTINGS_HEALTH;
+    settings_view.scroll = 40;
     open_dictation_settings();
-    assert(settings_open && settings_page == SETTINGS_DICTATION && !settings_scroll);
+    assert(settings_view.open && settings_view.page == SETTINGS_DICTATION && !settings_view.scroll);
     leave_settings_page();
-    assert(settings_open && settings_page == SETTINGS_HEALTH && settings_scroll == 40);
+    assert(settings_view.open && settings_view.page == SETTINGS_HEALTH && settings_view.scroll == 40);
     open_dictation_settings();
     close_settings();
-    assert(!settings_open);
-    settings_open = true;
-    settings_page = SETTINGS_HEALTH;
+    assert(!settings_view.open);
+    settings_view.open = true;
+    settings_view.page = SETTINGS_HEALTH;
     close_settings();
-    assert(!settings_open);
-    settings_open = true;
+    assert(!settings_view.open);
+    settings_view.open = true;
     leave_settings_page();
-    assert(!settings_open);
+    assert(!settings_view.open);
 }
 
 static void write_model_file_bytes(const char *json, size_t length) {
@@ -422,22 +417,22 @@ static void test_voice_settings_json(void) {
 }
 
 static void test_model_settings(void) {
-    model_catalog_error = model_catalog_load(&model_catalog);
-    assert(!models_health().issue);
-    assert(model_catalog.lists[MODEL_HARNESS_CODEX].count == 2);
-    assert(model_catalog.lists[MODEL_HARNESS_PI].count == 1);
-    assert(!strcmp(model_catalog.lists[MODEL_HARNESS_COPILOT].items[0].id, "auto"));
-    settings_open = true;
-    settings_page = SETTINGS_HEALTH;
-    settings_scroll = 20;
+    settings.models_error = model_catalog_load(&settings.models);
+    assert(!chat_settings_models_health(&settings).issue);
+    assert(settings.models.lists[MODEL_HARNESS_CODEX].count == 2);
+    assert(settings.models.lists[MODEL_HARNESS_PI].count == 1);
+    assert(!strcmp(settings.models.lists[MODEL_HARNESS_COPILOT].items[0].id, "auto"));
+    settings_view.open = true;
+    settings_view.page = SETTINGS_HEALTH;
+    settings_view.scroll = 20;
     open_model_settings();
-    assert(settings_page == SETTINGS_MODELS && !settings_scroll);
-    strcpy(model_editor.draft.id, "custom-codex");
-    strcpy(model_editor.draft.label, "Custom Codex");
-    save_model_change(model_editor.draft.id, model_editor.draft.label);
-    assert(!model_editor.error && !model_editor.draft.id[0]);
+    assert(settings_view.page == SETTINGS_MODELS && !settings_view.scroll);
+    strcpy(settings_view.models.draft.id, "custom-codex");
+    strcpy(settings_view.models.draft.label, "Custom Codex");
+    save_model_change(settings_view.models.draft.id, settings_view.models.draft.label);
+    assert(!settings_view.models.error && !settings_view.models.draft.id[0]);
     leave_settings_page();
-    assert(settings_open && settings_page == SETTINGS_HEALTH && settings_scroll == 20);
+    assert(settings_view.open && settings_view.page == SETTINGS_HEALTH && settings_view.scroll == 20);
     close_settings();
 
     open_editor(0, NULL);
@@ -447,16 +442,16 @@ static void test_model_settings(void) {
     select_harness(MODEL_HARNESS_COPILOT);
     assert(!strcmp(model_option(0).id, "auto"));
     assert(!strcmp(harnesses[MODEL_HARNESS_COPILOT].levels[agent_editor.thinking], AGENT_THINKING_DEFAULT));
-    assert(!model_catalog_change(&model_catalog, MODEL_HARNESS_AGY, "custom-agy", ""));
-    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
-    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_PI, "missing-provider", ""));
+    assert(!model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", ""));
+    assert(model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
+    assert(model_catalog_change(&settings.models, MODEL_HARNESS_PI, "missing-provider", ""));
     agent_editor.harness = MODEL_HARNESS_AGY;
     assert(model_count() == 2 && !strcmp(model_option(1).label, "custom-agy"));
     close_editor();
 
     open_model_settings();
     save_model_change("custom-codex", NULL);
-    assert(!model_editor.error);
+    assert(!settings_view.models.error);
     close_settings();
     Agent_Summary saved = {.id = 33, .model = "custom-codex", .provider = AGENT_PROVIDER_CODEX,
                            .thinking = AGENT_THINKING_MEDIUM};
@@ -467,25 +462,25 @@ static void test_model_settings(void) {
     write_model_file("{\"claude\":[{\"id\":\"custom-claude\"}]}");
     open_editor(0, NULL);
     agent_editor.harness = MODEL_HARNESS_CLAUDE;
-    assert(!model_catalog_error && model_count() == 1 && !strcmp(model_option(0).id, "custom-claude"));
+    assert(!settings.models_error && model_count() == 1 && !strcmp(model_option(0).id, "custom-claude"));
     agent_editor.harness = MODEL_HARNESS_CODEX;
     assert(!model_count());
     close_editor();
 
     write_model_file("{\"codex\":[{\"id\":\"bad id\"}]}");
-    model_catalog_error = model_catalog_load(&model_catalog);
-    assert(models_health().issue && strstr(models_health().issue, MODEL_CATALOG_FILE));
-    assert(!models_health().checking);
-    assert(!model_catalog.lists[MODEL_HARNESS_CODEX].count);
-    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_CODEX, "valid-model", ""));
-    assert(model_catalog_load(&model_catalog));
+    settings.models_error = model_catalog_load(&settings.models);
+    assert(chat_settings_models_health(&settings).issue && strstr(chat_settings_models_health(&settings).issue, MODEL_CATALOG_FILE));
+    assert(!chat_settings_models_health(&settings).checking);
+    assert(!settings.models.lists[MODEL_HARNESS_CODEX].count);
+    assert(model_catalog_change(&settings.models, MODEL_HARNESS_CODEX, "valid-model", ""));
+    assert(model_catalog_load(&settings.models));
     const char malformed[] = "{}\0trailing";
     write_model_file_bytes(malformed, sizeof malformed - 1);
-    assert(model_catalog_load(&model_catalog));
+    assert(model_catalog_load(&settings.models));
     write_model_file("{} \r\n\t");
-    model_catalog_error = model_catalog_load(&model_catalog);
-    assert(!models_health().issue);
-    connections_destroy(&connections);
+    settings.models_error = model_catalog_load(&settings.models);
+    assert(!chat_settings_models_health(&settings).issue);
+    connections_destroy(&settings.accounts);
 }
 
 static void test_provider_errors(void) {
@@ -745,11 +740,11 @@ static void test_message_selection(void) {
     Rectangle area = {chat_margin, 0, chat_width, 200};
     Rectangle box = message_text_box(row, row->y);
 
-    mouse = (Vector2){box.x + 10 * cell_width, box.y + 5};
+    mouse = (Vector2){box.x + 10 * editing.cell_width, box.y + 5};
     mouse_down = mouse_pressed = true;
     update_message_selection(area, true, false);
     assert(message_selection.dragging && message_selection.anchor == 10);
-    mouse = (Vector2){box.x + 4 * cell_width, box.y + 5};
+    mouse = (Vector2){box.x + 4 * editing.cell_width, box.y + 5};
     mouse_down = mouse_pressed = false;
     update_message_selection(area, true, false);
     assert(!message_selection.dragging && message_selection.caret == 4);
@@ -946,9 +941,9 @@ int main(int argc, char **argv) {
     }
     assert(!view.id && prompt_metadata(bottom, selected_agent(), false) == bottom);
     ui_scale = 1;
-    cell_width = 8;
-    line_height = BASE_LINE_HEIGHT;
-    animation_step = 0.1f;
+    editing.cell_width = 8;
+    editing.line_height = BASE_LINE_HEIGHT;
+    editing.animation_step = 0.1f;
     strcpy(text, "one caf\xc3\xa9 cat");
     frame(KEY_END, true, false, true);
     frame(KEY_LEFT, true, false, true);
@@ -966,7 +961,7 @@ int main(int argc, char **argv) {
     frame(KEY_V, true, false, true);
     assert(strcmp(text, "caf\xc3\xa9 ") == 0);
     frame(KEY_ENTER, false, true, true);
-    assert(layout.count == 2 && layout.rect.height == FIELD_HEIGHT + line_height);
+    assert(layout.count == 2 && layout.rect.height == FIELD_HEIGHT + editing.line_height);
 
     strcpy(clipboard, "1234567890\r\nb\nc\nd\ne\nf");
     frame(KEY_A, true, false, true);
@@ -1092,7 +1087,7 @@ int main(int argc, char **argv) {
     set_editor_text(&draft, clipboard);
     assert(append_dictation(" more"));
     assert(strlen(builder_text(&draft)) == sizeof clipboard + 4);
-    free_field_layout(&layout);
+    editor_free_layout(&layout);
     test_transcript_scroll();
     test_dropped_file_paths();
     test_composer_actions();

@@ -8,7 +8,6 @@
 #include <string.h>
 
 #define VOICE_BUFFER_CHUNKS 5
-#define VOICE_MICROPHONE_TIMEOUT_MS 3000
 
 typedef struct {
     Voice_Recorder *recorder;
@@ -18,14 +17,6 @@ typedef struct {
     unsigned char pcm[VOICE_CHUNK_BYTES * VOICE_BUFFER_CHUNKS];
     size_t used;
 } Voice_Capture;
-
-typedef struct {
-    Voice_Recorder *recorder;
-    const char *recorder_name, *recorder_error, *microphone_error;
-    int64_t deadline;
-    size_t bytes;
-    bool checking, queued, ready;
-} Voice_Microphone_Check;
 
 static bool voice_active(const Voice_Capture *v) {
     return v->request || v->recorder || v->used > 0;
@@ -37,71 +28,6 @@ static void voice_cancel(Voice_Capture *v) {
     voice_recorder_reap(&v->recorder, true);
     v->capture = v->recording = false;
     v->used = 0;
-}
-
-static void voice_microphone_stop(Voice_Microphone_Check *check, bool wait) {
-    check->queued = false;
-    if (check->checking) {
-        voice_recorder_stop(check->recorder, true);
-        voice_recorder_close_output(check->recorder);
-        check->checking = false;
-    }
-    voice_recorder_reap(&check->recorder, wait);
-}
-
-static void voice_microphone_start(Voice_Microphone_Check *check) {
-    if (check->checking) return;
-    check->queued = false;
-    check->recorder_error = voice_capture_unavailable();
-    check->recorder_name = check->recorder_error ? NULL : VOICE_RECORDER_NAME;
-    check->ready = false;
-    check->bytes = 0;
-    check->microphone_error = "Microphone not detected. Check the default audio input.";
-    if (check->recorder_error) {
-        check->microphone_error = "Install the recorder to check the microphone.";
-        return;
-    }
-    if (!voice_recorder_reap(&check->recorder, false)) {
-        check->queued = true;
-        return;
-    }
-    int64_t now = platform_monotonic_ms();
-    if (now < 0 || !(check->recorder = voice_recorder_open(PLATFORM_STDERR_NULL))) {
-#ifdef _WIN32
-        check->microphone_error = "Could not open the default microphone. Check Windows microphone access and input settings.";
-#else
-        check->recorder_error = "Could not start the audio recorder.";
-#endif
-        return;
-    }
-    check->checking = true;
-    check->deadline = now + VOICE_MICROPHONE_TIMEOUT_MS;
-}
-
-static void voice_microphone_poll(Voice_Microphone_Check *check) {
-    if (!check->checking) {
-        if (voice_recorder_reap(&check->recorder, false) && check->queued) {
-            check->queued = false;
-            voice_microphone_start(check);
-        }
-        return;
-    }
-    // Audio is discarded locally. Reading a complete sample confirms that the
-    // same input used by dictation can deliver audio, including from a quiet mic.
-    unsigned char sample[VOICE_SAMPLE_BYTES];
-    ptrdiff_t bytes = voice_recorder_read(check->recorder, sample, sizeof sample - check->bytes);
-    if (bytes > 0) {
-        check->bytes += (size_t)bytes;
-        if (check->bytes == sizeof sample) {
-            check->ready = true;
-            check->microphone_error = NULL;
-            voice_microphone_stop(check, false);
-        }
-        return;
-    }
-    int64_t now = platform_monotonic_ms();
-    if (bytes == 0 || (errno != EAGAIN && errno != EINTR) || now < 0 || now >= check->deadline)
-        voice_microphone_stop(check, false);
 }
 
 static int voice_start(Voice_Capture *v, const Voice_Settings *settings) {

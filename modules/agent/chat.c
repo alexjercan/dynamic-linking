@@ -7,12 +7,12 @@
 #include "agent_protocol.h"
 #include "agent_todo.h"
 #include "chat.h"
+#include "chat_editor.h"
+#include "chat_settings.h"
 #include "chat_file.h"
 #include "chat_markdown.h"
 #include "chat_tool.h"
 #include "chat_video.h"
-#include "connections.h"
-#include "model_catalog.h"
 #include "platform.h"
 #include "voice_capture.h"
 
@@ -105,7 +105,6 @@ enum {
 };
 #define METADATA_SIZE CHAT_TEXT_SIZE
 #define CONTEXT_SIZE CHAT_TEXT_SIZE
-#define FIELD_HEIGHT 43
 #define DIALOG_WIDTH 450
 #define DIALOG_PADDING 18
 #define DIALOG_LABEL_SIZE SMALL_TEXT_SIZE
@@ -124,10 +123,7 @@ enum {
 #define MIN_UI_SCALE 0.8f
 #define MAX_UI_SCALE 1.4f
 #define REFRESH_SECONDS 0.25
-#define PROMPT_MAX_ROWS 5
-#define FIELD_PADDING 4
 #define CONTROL_FADE_RATE 12.0f
-#define CARET_PERIOD 1.0
 #define PROVIDER_ERROR_HTTP_PREFIX "HTTP "
 #define PROVIDER_ERROR_BODY_PREFIX ": "
 #define PROVIDER_ERROR_CODE_KEY "code"
@@ -183,69 +179,16 @@ static Aids_String_Builder transcript_tool_text = {.items.item_size = 1};
 static int transcript_layout_width, transcript_height;
 static const char *registry_notice;
 static const char *notice;
-static const char text_limit_notice[] = "Text field is full.";
-static const char text_memory_notice[] = "Could not allocate text field memory.";
+static Editor_Context editing = {.notice = &notice};
 static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
 static Voice_Capture voice;
-static Voice_Settings voice_settings;
-static bool voice_settings_read;
 static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
 static Aids_String_Builder draft;
-static uint64_t editor_text_revision;
 static void free_composer_layouts(void);
-
-typedef struct {
-    char *fixed;
-    size_t capacity;
-    Aids_String_Builder *grow;
-} Text_Buffer;
-
-static const char *builder_text(const Aids_String_Builder *text) {
-    return text->items.count ? (const char *)text->items.items : "";
-}
-
-static Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
-    return aids_string_slice_from_parts((const unsigned char *)builder_text(text),
-                                        text->items.count ? text->items.count - 1 : 0);
-}
-
-static const char *buffer_text(Text_Buffer field) {
-    return field.grow ? builder_text(field.grow) : field.fixed;
-}
-
-static void clear_editor_text(Aids_String_Builder *text) {
-    if (text->items.count) {
-        text->items.items[0] = '\0';
-        text->items.count = 1;
-        ++editor_text_revision;
-    }
-}
-
-/* Unlike append, a failed reserve must leave the old text intact. */
-static bool reserve_editor_array(Aids_Array *array, size_t count, size_t item_size) {
-    if (count <= array->capacity) return true;
-    const size_t max = SIZE_MAX / item_size;
-    if (count > max) return false;
-    size_t cap = array->capacity ? array->capacity : 16;
-    while (cap < count) cap = cap > max / 2 ? count : cap * 2;
-    void *bytes = realloc(array->items, cap * item_size);
-    if (!bytes) return false;
-    array->items = bytes;
-    array->item_size = item_size;
-    array->capacity = cap;
-    return true;
-}
-typedef struct {
-    size_t caret, anchor;
-    int top, left, columns;
-    bool focused, dragging, row_end;
-    float highlight;
-    double blink_start;
-} Editor;
 
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
@@ -260,26 +203,23 @@ static struct {
     size_t existing_harness;
     Editor name_edit, threshold_edit;
 } agent_editor;
-static Connections connections;
-static bool settings_open;
-static enum { SETTINGS_HEALTH, SETTINGS_DICTATION, SETTINGS_MODELS } settings_page;
-static int settings_scroll, settings_overview_scroll;
-static int settings_card_focus;
-static Voice_Microphone_Check microphone_check;
-static Voice_Validation speech_check;
+static Chat_Settings settings;
 static struct {
-    Voice_Settings draft;
-    Editor fields[3];
-    const char *save_error;
-} voice_editor;
-static Model_Catalog model_catalog;
-static const char *model_catalog_error;
-static struct {
-    Model_Harness harness;
-    Catalog_Model draft;
-    Editor id_edit, label_edit;
-    const char *error;
-} model_editor;
+    bool open;
+    enum { SETTINGS_HEALTH, SETTINGS_DICTATION, SETTINGS_MODELS } page;
+    int scroll, overview_scroll, card_focus;
+    struct {
+        Voice_Settings draft;
+        Editor fields[3];
+        const char *save_error;
+    } voice;
+    struct {
+        Model_Harness harness;
+        Catalog_Model draft;
+        Editor id_edit, label_edit;
+        const char *error;
+    } models;
+} settings_view;
 static struct {
     char *path;
     FilePathList files;
@@ -335,7 +275,7 @@ static struct {
 static struct { uint32_t ns; Todo_Change change; bool from_dialog; } todo_action;
 
 static bool chat_modal_open(void) {
-    return agent_editor.open || settings_open || folder_picker.path || enlarged_file[0] ||
+    return agent_editor.open || settings_view.open || folder_picker.path || enlarged_file[0] ||
            folder_context.menu || folder_context.confirm || job_confirm.job || todo_menu.ns || todo_editor.mode;
 }
 
@@ -379,10 +319,9 @@ static bool tried_font, font_ready, shut_down;
 static const char *chat_resources = ".";
 static int host_bottom_inset = CLANKER_STATUS_HEIGHT;
 static float ui_scale;
-static int chat_width, chat_margin, line_height, cell_width;
+static int chat_width, chat_margin;
 static int sidebar_width;
-static float animation_step;
-static bool over_field, over_message, over_control;
+static bool over_message, over_control;
 static struct { size_t byte; double until; } copied_message;
 
 static bool load_chat_fonts(void) {
@@ -424,8 +363,8 @@ static void layout_chat(void) {
     sidebar_width = width <= NARROW_WIDTH ? NARROW_SIDEBAR_WIDTH :
                     width <= COMPACT_WIDTH ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
     chat_width = width - 2 * chat_margin - (sidebar_open ? sidebar_width : 0);
-    line_height = BASE_LINE_HEIGHT;
-    cell_width = chat_cell_advance(chat_fonts[CHAT_TEXT_SIZE]);
+    editing.line_height = BASE_LINE_HEIGHT;
+    editing.cell_width = chat_cell_advance(chat_fonts[CHAT_TEXT_SIZE]);
 }
 
 static void draw_text(const char *text, int x, int y, Color color) {
@@ -494,9 +433,7 @@ static Model_Info model_info(const Agent_Summary *agent) {
 void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
-    connections_destroy(&connections);
-    voice_microphone_stop(&microphone_check, true);
-    voice_transcription_cancel(&speech_check.request);
+    chat_settings_shutdown(&settings);
     close_enlarged_file();
     chat_file_clear();
     aids_array_free(&file_states);
@@ -573,7 +510,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         close_enlarged_file();
         chat_file_invalidate();
         follow_transcript();
-        clear_editor_text(&draft);
+        editor_clear_text(&editing, &draft);
     }
     if (switched || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
@@ -585,7 +522,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         draft_edit.blink_start = now;
     }
     if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
-        clear_editor_text(&draft);
+        editor_clear_text(&editing, &draft);
     }
     if (reply->ok && request->command == AGENT_ADD_FOLDER) close_folder_picker();
     if (is_action(request) && !reply->ok) {
@@ -644,7 +581,7 @@ static void refresh_registry(Agent_Request request, double now) {
             snprintf(action_status, sizeof action_status, "%s", reply.status);
             notice = action_status;
         }
-        if (reply.ok && (request.command == AGENT_PROMPT || request.command == AGENT_COMPACT)) clear_editor_text(&draft);
+        if (reply.ok && (request.command == AGENT_PROMPT || request.command == AGENT_COMPACT)) editor_clear_text(&editing, &draft);
         if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
@@ -662,113 +599,8 @@ static bool queue_action(enum Agent_Command command, uint32_t id) {
     return true;
 }
 
-static float approach(float value, float target) {
-    float distance = target - value;
-    if (distance > animation_step) return value + animation_step;
-    if (distance < -animation_step) return value - animation_step;
-    return target;
-}
-
 static int clamp(int value, int low, int high) {
     return value < low ? low : value > high ? high : value;
-}
-
-static size_t next_char(const char *text, size_t pos) {
-    if (!text[pos]) return pos;
-    int bytes;
-    GetCodepointNext(text + pos, &bytes);
-    return pos + (size_t)bytes;
-}
-
-static size_t prev_char(const char *text, size_t pos) {
-    if (pos > 0) {
-        do { --pos; } while (pos > 0 && ((unsigned char)text[pos] & 0xc0) == 0x80);
-    }
-    return pos;
-}
-
-enum Word_Class { SPACE, WORD, PUNCTUATION };
-
-static enum Word_Class word_class(const char *text, size_t pos) {
-    int bytes;
-    int cp = GetCodepointNext(text + pos, &bytes);
-    if (cp == ' ' || cp == '\n' || cp == '\t' || cp == 0xa0 ||
-        (cp >= 0x2000 && cp <= 0x200a)) return SPACE;
-    if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
-        (cp >= '0' && cp <= '9') || cp == '_' || cp >= 0x80) return WORD;
-    return PUNCTUATION;
-}
-
-static size_t word_left(const char *text, size_t pos) {
-    while (pos && word_class(text, prev_char(text, pos)) == SPACE) pos = prev_char(text, pos);
-    if (pos) {
-        enum Word_Class kind = word_class(text, prev_char(text, pos));
-        do { pos = prev_char(text, pos); }
-        while (pos && word_class(text, prev_char(text, pos)) == kind);
-    }
-    return pos;
-}
-
-static size_t word_right(const char *text, size_t pos) {
-    if (text[pos]) {
-        enum Word_Class kind = word_class(text, pos);
-        while (text[pos] && word_class(text, pos) == kind) pos = next_char(text, pos);
-        while (text[pos] && word_class(text, pos) == SPACE) pos = next_char(text, pos);
-    }
-    return pos;
-}
-
-static size_t selection_start(const Editor *e) { return e->caret < e->anchor ? e->caret : e->anchor; }
-static size_t selection_end(const Editor *e) { return e->caret > e->anchor ? e->caret : e->anchor; }
-
-static bool replace_selection(Editor *e, Text_Buffer field, Aids_String_Slice insert) {
-    size_t start = selection_start(e), end = selection_end(e);
-    size_t length = field.grow ? builder_slice(field.grow).len : strlen(field.fixed);
-    size_t remaining = length - (end - start);
-    char *text = field.fixed;
-    if (field.grow) {
-        Aids_Array *bytes = &field.grow->items;
-        if (insert.len >= SIZE_MAX - remaining ||
-            !reserve_editor_array(bytes, remaining + insert.len + 1, sizeof(char))) {
-            notice = text_memory_notice;
-            return false;
-        }
-        text = (char *)bytes->items;
-        if (!bytes->count) text[0] = '\0';
-        bytes->count = remaining + insert.len + 1;
-        ++editor_text_revision;
-    } else if (insert.len >= field.capacity - remaining) {
-        notice = text_limit_notice;
-        return false;
-    }
-    if (notice == text_limit_notice || notice == text_memory_notice) notice = NULL;
-    memmove(text + start + insert.len, text + end, length - end + 1);
-    if (insert.len) memcpy(text + start, insert.str, insert.len);
-    e->caret = e->anchor = start + insert.len;
-    e->row_end = false;
-    return true;
-}
-
-static bool insert_file_paths(Editor *editor, Text_Buffer field, const FilePathList *files) {
-    if (!files || !files->count) return false;
-    Aids_String_Builder paths = {.items.item_size = 1};
-    const char *text = buffer_text(field);
-    size_t start = selection_start(editor), end = selection_end(editor);
-    char separator = files->count == 1 ? ' ' : '\n';
-    bool ok = true;
-    if (start && !strchr(" \t\r\n", text[start - 1]))
-        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
-    for (unsigned int i = 0; ok && i < files->count; ++i) {
-        if (i) ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
-        if (ok) ok = aids_string_builder_append_slice(&paths, aids_string_slice_from_cstr(files->paths[i])) == AIDS_OK;
-    }
-    if (ok && text[end] && !strchr(" \t\r\n", text[end]))
-        ok = aids_string_builder_appendc(&paths, separator) == AIDS_OK;
-    bool inserted = false;
-    if (ok) inserted = replace_selection(editor, field, aids_string_slice_from_parts(paths.items.items, paths.items.count));
-    else notice = text_memory_notice;
-    aids_string_builder_free(&paths);
-    return inserted;
 }
 
 static void focus_question_page(uint32_t page) {
@@ -786,7 +618,7 @@ static void sync_question_draft(void) {
         question_draft_id = view.question.id;
         for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
             question_answers[i].choices = 0;
-            clear_editor_text(&question_answers[i].text);
+            editor_clear_text(&editing, &question_answers[i].text);
         }
         focus_question_page(0);
     }
@@ -804,7 +636,7 @@ static bool append_dictation(const char *text) {
     while (text < end && (*text == ' ' || *text == '\n' || *text == '\r' || *text == '\t')) ++text;
     while (end > text && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\r' || end[-1] == '\t')) --end;
     if (text == end) return true;
-    const char *before = buffer_text(field);
+    const char *before = editor_buffer_text(field);
     size_t tail = strlen(before), len = (size_t)(end - text);
     bool separator = tail && before[tail - 1] != ' ' && before[tail - 1] != '\n' && before[tail - 1] != '\t';
     unsigned char *normalized = malloc(len + separator);
@@ -815,7 +647,7 @@ static bool append_dictation(const char *text) {
         normalized[i + separator] = c < 32 || c == 127 ? ' ' : c;
     }
     Editor append = {.caret = tail, .anchor = tail};
-    bool inserted = replace_selection(&append, field, (Aids_String_Slice){normalized, len + separator});
+    bool inserted = editor_replace_selection(&editing, &append, field, (Aids_String_Slice){normalized, len + separator});
     free(normalized);
     if (inserted && editor && editor->caret == tail && editor->anchor == tail) {
         editor->caret = editor->anchor = append.caret;
@@ -844,12 +676,12 @@ static void toggle_dictation(void) {
         return;
     }
     const char *unavailable = voice_capture_unavailable();
-    if (!unavailable) unavailable = voice_service_unavailable(&voice_settings);
+    if (!unavailable) unavailable = voice_service_unavailable(&settings.speech);
     if (unavailable) {
         notice = unavailable;
         return;
     }
-    int result = voice_start(&voice, &voice_settings);
+    int result = voice_start(&voice, &settings.speech);
     if (result) {
         snprintf(voice_notice, sizeof voice_notice, "Could not start %s recording: %s", VOICE_RECORDER_NAME, strerror(result));
         notice = voice_notice;
@@ -876,298 +708,11 @@ static void poll_voice(void) {
     }
 }
 
-static void paste(Editor *e, Text_Buffer field, bool multiline) {
-    const char *clipboard = GetClipboardText();
-    if (!clipboard || !*clipboard) return;
-    // Normalization never increases the byte count.
-    unsigned char *buffer = malloc(strlen(clipboard));
-    if (!buffer) {
-        notice = text_memory_notice;
-        return;
-    }
-    size_t length = 0;
-    for (const char *p = clipboard; *p;) {
-        int bytes;
-        int cp = GetCodepointNext(p, &bytes);
-        if (cp == '\r' || cp == '\n' || cp == '\t') {
-            buffer[length++] = multiline && cp != '\t' ? '\n' : ' ';
-            if (cp == '\r' && p[1] == '\n') ++p;
-        } else if (cp >= 32 && cp != 127 && (cp != '?' || *p == '?')) {
-            memcpy(buffer + length, p, (size_t)bytes);
-            length += (size_t)bytes;
-        }
-        p += bytes;
-    }
-    if (length) replace_selection(e, field, (Aids_String_Slice){buffer, length});
-    free(buffer);
-}
-
-typedef struct { size_t start, end; } Text_Row;
-typedef struct {
-    Aids_Array storage;
-    Text_Row *rows;
-    const Aids_String_Builder *source;
-    uint64_t revision;
-    int count, columns, visible, max_visible;
-    Rectangle rect;
-} Text_Layout;
-
 static Text_Layout composer_layout, question_input_layout;
 
-static bool reflow_field(Text_Layout *l, const char *text, bool multiline) {
-    size_t start = 0, end = 0;
-    l->count = 0;
-    for (size_t col = 0;;) {
-        if (!text[end] || text[end] == '\n' || (multiline && col == (size_t)l->columns)) {
-            if (l->count == INT_MAX || !reserve_editor_array(&l->storage, (size_t)l->count + 1, sizeof(Text_Row))) {
-                static Text_Row empty;
-                l->rows = &empty;
-                l->count = 1;
-                notice = text_memory_notice;
-                return false;
-            }
-            l->rows = (Text_Row *)l->storage.items;
-            l->rows[l->count++] = (Text_Row){start, end};
-            if (!text[end]) break;
-            if (text[end] == '\n') ++end;
-            start = end;
-            col = 0;
-        } else {
-            end = next_char(text, end);
-            ++col;
-        }
-    }
-    return true;
-}
-
-static bool layout_field(Text_Layout *l, const char *text, int y, int width, bool multiline,
-                         const Aids_String_Builder *source) {
-    int columns = clamp((width - 2 * FIELD_PADDING - 2) / cell_width, 1, INT_MAX);
-    bool cached = multiline && source && l->source == source && l->revision == editor_text_revision &&
-                  columns == l->columns;
-    l->columns = columns;
-    bool ok = cached || reflow_field(l, text, multiline);
-    l->source = ok && multiline ? source : NULL;
-    l->revision = editor_text_revision;
-    int max_rows = l->max_visible ? l->max_visible : PROMPT_MAX_ROWS;
-    l->visible = clamp(l->count, 1, multiline ? max_rows : 1);
-    int height = (l->rect.height > 0 && !multiline ? (int)l->rect.height : FIELD_HEIGHT) +
-                 (l->visible - 1) * line_height;
-    l->rect.y = multiline ? y - height : y;
-    l->rect.width = width;
-    l->rect.height = height;
-    return ok;
-}
-
-static void free_field_layout(Text_Layout *layout) {
-    aids_array_free(&layout->storage);
-    *layout = (Text_Layout){0};
-}
-
 static void free_composer_layouts(void) {
-    free_field_layout(&composer_layout);
-    free_field_layout(&question_input_layout);
-}
-
-static int caret_row(const Text_Layout *l, const Editor *e) {
-    // A soft wrap shares one byte offset between the end of one row and the next start.
-    int lo = 0, hi = l->count - 1;
-    while (lo < hi) {
-        int mid = lo + (hi - lo + 1) / 2;
-        if (l->rows[mid].start <= e->caret) lo = mid;
-        else hi = mid - 1;
-    }
-    if (e->row_end && lo > 0 && l->rows[lo - 1].end == e->caret) --lo;
-    return lo;
-}
-
-static int column_at(const char *text, size_t start, size_t end) {
-    int col = 0;
-    for (; start < end; start = next_char(text, start)) ++col;
-    return col;
-}
-
-static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
-    e->caret = row.start;
-    for (int i = 0; i < col && e->caret < row.end; ++i) e->caret = next_char(text, e->caret);
-    e->row_end = e->caret == row.end;
-}
-
-static bool shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
-static bool key_step(int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); }
-
-static bool edit_keys(Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
-    const char *text = buffer_text(field);
-    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
-    bool shift = shift_down(), changed = true;
-    size_t start = selection_start(e), end = selection_end(e);
-    int row = caret_row(l, e);
-    if (ctrl && IsKeyPressed(KEY_A)) {
-        e->anchor = 0;
-        e->caret = strlen(text);
-        e->row_end = false;
-    } else if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X))) {
-        if (start != end) {
-            Aids_String_Slice slice = aids_string_slice_from_parts((const unsigned char *)text + start, end - start);
-            char *selection;
-            if (aids_string_slice_to_cstr(&slice, &selection) == AIDS_OK) {
-                SetClipboardText(selection);
-                free(selection);
-                if (IsKeyPressed(KEY_X)) replace_selection(e, field, (Aids_String_Slice){0});
-                else changed = false;
-            } else notice = text_memory_notice;
-        }
-    } else if (ctrl && IsKeyPressed(KEY_V)) {
-        paste(e, field, multiline);
-    } else if (key_step(KEY_LEFT) || key_step(KEY_RIGHT)) {
-        bool left = key_step(KEY_LEFT);
-        if (!shift && start != end) e->caret = left ? start : end;
-        else if (left) e->caret = ctrl ? word_left(text, e->caret) : prev_char(text, e->caret);
-        else e->caret = ctrl ? word_right(text, e->caret) : next_char(text, e->caret);
-        e->row_end = false;
-        if (!shift) e->anchor = e->caret;
-    } else if (key_step(KEY_HOME) || key_step(KEY_END) ||
-               (multiline && (key_step(KEY_UP) || key_step(KEY_DOWN)))) {
-        if (key_step(KEY_HOME)) {
-            e->caret = ctrl ? 0 : l->rows[row].start;
-            e->row_end = false;
-        } else if (key_step(KEY_END)) {
-            e->caret = ctrl ? strlen(text) : l->rows[row].end;
-            e->row_end = true;
-        } else {
-            int col = column_at(text, l->rows[row].start, e->caret);
-            int target = clamp(row + (key_step(KEY_UP) ? -1 : 1), 0, l->count - 1);
-            if (target != row) point_caret(e, text, l->rows[target], col);
-        }
-        if (!shift) e->anchor = e->caret;
-    } else if (key_step(KEY_BACKSPACE) || key_step(KEY_DELETE)) {
-        if (start == end) {
-            if (key_step(KEY_BACKSPACE)) e->anchor = ctrl ? word_left(text, start) : prev_char(text, start);
-            else e->anchor = ctrl ? word_right(text, end) : next_char(text, end);
-        }
-        replace_selection(e, field, (Aids_String_Slice){0});
-    } else if (multiline && shift && (key_step(KEY_ENTER) || key_step(KEY_KP_ENTER))) {
-        unsigned char newline = '\n';
-        replace_selection(e, field, (Aids_String_Slice){&newline, 1});
-    } else {
-        changed = false;
-    }
-    for (int cp = GetCharPressed(); cp; cp = GetCharPressed()) {
-        if (ctrl || cp < 32 || cp == 127) continue;
-        int bytes;
-        const char *utf8 = CodepointToUTF8(cp, &bytes);
-        changed |= replace_selection(e, field, (Aids_String_Slice){
-            (unsigned char *)utf8, (size_t)bytes});
-    }
-    return changed;
-}
-
-static void update_field(Editor *e, Text_Buffer field, Text_Layout *l,
-                         int y, int width, bool enabled, bool multiline, const FilePathList *dropped) {
-    const char *text = buffer_text(field);
-    if (!layout_field(l, text, y, width, multiline, field.grow)) {
-        e->top = e->left = 0;
-        return;
-    }
-    Vector2 mouse = GetMousePosition();
-    bool hover = enabled && CheckCollisionPointRec(mouse, l->rect);
-    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-    if (pressed) e->focused = e->dragging = hover;
-    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
-    int old_caret_row = caret_row(l, e);
-    int max_top = l->count - l->visible;
-    float wheel = hover && multiline ? GetMouseWheelMove() : 0;
-    if (wheel) e->top += wheel > 0 ? -1 : 1;
-    if (e->dragging && !pressed) {
-        if (mouse.y < l->rect.y) --e->top;
-        if (mouse.y >= l->rect.y + l->rect.height) ++e->top;
-    }
-    e->top = clamp(e->top, 0, max_top);
-    bool reveal = e->columns != l->columns;
-    e->columns = l->columns;
-    if (e->dragging) {
-        e->blink_start = GetTime();
-        float x = mouse.x - l->rect.x - FIELD_PADDING;
-        float y_in = mouse.y - l->rect.y -
-                     (l->rect.height - (l->visible - 1) * line_height - line_height) / 2;
-        int row = e->top + clamp((int)(y_in / line_height), 0, l->visible - 1);
-        if (!multiline && !pressed) {
-            if (x < 0 && e->left > 0) --e->left;
-            if (x >= l->columns * cell_width) ++e->left;
-        }
-        int col = e->left + clamp((int)(x / cell_width + 0.5f), 0, l->columns);
-        size_t before = e->caret;
-        point_caret(e, text, l->rows[row], col);
-        if (pressed && !shift_down()) e->anchor = e->caret;
-        reveal |= pressed || before != e->caret;
-    }
-    bool changed = enabled && e->focused && edit_keys(e, field, l, multiline);
-    if (hover && insert_file_paths(e, field, dropped)) {
-        changed = true;
-        e->focused = true;
-        e->dragging = false;
-    }
-    if (changed) {
-        text = buffer_text(field);
-        if (!layout_field(l, text, y, width, multiline, field.grow)) {
-            e->top = e->left = 0;
-            return;
-        }
-        reveal = true;
-    }
-    int row = caret_row(l, e), col = column_at(text, l->rows[row].start, e->caret);
-    if (reveal || row != old_caret_row) {
-        if (row < e->top) e->top = row;
-        if (row >= e->top + l->visible) e->top = row - l->visible + 1;
-        e->blink_start = GetTime();
-    }
-    e->top = clamp(e->top, 0, l->count - l->visible);
-    e->left = multiline ? 0 : clamp(e->left, clamp(col - l->columns, 0, col), col);
-    e->highlight = approach(e->highlight, enabled && e->focused ? 1.0f : hover ? 0.45f : 0.0f);
-    over_field = enabled && CheckCollisionPointRec(mouse, l->rect);
-}
-
-static void text_field(const Editor *e, const Text_Layout *l, const char *text,
-                       const char *placeholder, bool enabled) {
-    Rectangle r = l->rect;
-    int first_height = (int)r.height - (l->visible - 1) * line_height;
-    int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - CHAT_TEXT_SIZE) / 2;
-    BeginScissorMode(x, (int)r.y, (int)r.width - 2 * FIELD_PADDING, (int)r.height);
-    if (!*text) draw_text(placeholder, x, y, enabled ? clanker_gruber.muted : clanker_gruber.disabled);
-    size_t start = selection_start(e), end = selection_end(e);
-    Color selection = ColorLerp(clanker_gruber.hover, clanker_gruber.selected, e->highlight);
-    int cursor_row = caret_row(l, e);
-    double elapsed = GetTime() - e->blink_start;
-    bool show_caret = enabled && e->focused &&
-        elapsed - (long)(elapsed / CARET_PERIOD) * CARET_PERIOD < CARET_PERIOD / 2;
-    for (int row = e->top; row < e->top + l->visible; ++row, y += line_height) {
-        Text_Row line = l->rows[row];
-        int px = x - e->left * cell_width;
-        for (size_t pos = line.start; pos < line.end; px += cell_width) {
-            int bytes;
-            int cp = GetCodepointNext(text + pos, &bytes);
-            if (pos >= start && pos < end) DrawRectangle(px, y - 1, cell_width, line_height, selection);
-            DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], cp, (Vector2){px, y}, CHAT_TEXT_SIZE,
-                              enabled ? clanker_gruber.text : clanker_gruber.muted);
-            pos += (size_t)bytes;
-        }
-        if (text[line.end] == '\n' && line.end >= start && line.end < end) {
-            DrawRectangle(px, y - 1, cell_width, line_height, selection);
-        }
-        if (show_caret && row == cursor_row) {
-            int col = column_at(text, line.start, e->caret) - e->left;
-            DrawRectangle(x + col * cell_width, y - 1, ui(2), CHAT_TEXT_SIZE + 2, clanker_gruber.accent);
-        }
-    }
-    EndScissorMode();
-    if (l->count > l->visible) {
-        float track = r.height - 4;
-        float thumb = track * l->visible / l->count;
-        if (thumb < ui(8)) thumb = ui(8);
-        float offset = (track - thumb) * e->top / (l->count - l->visible);
-        DrawRectangleRec((Rectangle){r.x + r.width - ui(4), r.y + 2 + offset, ui(2), thumb},
-                         clanker_gruber.accent);
-    }
+    editor_free_layout(&composer_layout);
+    editor_free_layout(&question_input_layout);
 }
 
 typedef struct {
@@ -1268,7 +813,7 @@ static Peer_Display peer_display(Chat_Message event) {
 
 static size_t bubble_row(const char *text, size_t pos, size_t end, int columns) {
     for (int col = 0; col < columns && pos < end && text[pos] != '\n'; ++col) {
-        pos = next_char(text, pos);
+        pos = editor_next_char(text, pos);
     }
     return pos;
 }
@@ -1301,7 +846,7 @@ static int bubble_text_right(void) {
 }
 
 static int bubble_columns(void) {
-    return clamp((bubble_text_right() - chat_margin - ui(BUBBLE_PADDING)) / cell_width, 1, INT_MAX);
+    return clamp((bubble_text_right() - chat_margin - ui(BUBBLE_PADDING)) / editing.cell_width, 1, INT_MAX);
 }
 
 static const Markdown_Glyph *message_glyphs(const Transcript_Row *row) {
@@ -1396,7 +941,7 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
     int left = chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT;
     int padding = TOOL_DETAILS_PAD;
     int width = chat_margin + chat_width - TOOL_ROW_PAD - left;
-    int cell = cell_width;
+    int cell = editing.cell_width;
     int gutter = diff ? (2 * TOOL_DIFF_NUMBER_CELLS + TOOL_DIFF_SIGN_CELLS) * cell : 0;
     if (width - 2 * padding - gutter < 8 * cell) gutter = 0;
     int columns = clamp((width - 2 * padding - gutter) / cell, 1, INT_MAX);
@@ -1474,7 +1019,7 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
 static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row, int y, int top, int bottom) {
     int padding = ui(BUBBLE_PADDING);
     int header = message.queued ? QUEUED_LABEL_HEIGHT : 0;
-    int height = row->markdown_rows * line_height + 2 * padding + header;
+    int height = row->markdown_rows * editing.line_height + 2 * padding + header;
     if (y + height <= top || y >= bottom) return;
     draw_bubble_box(message, y, height);
     int bubble_y = y;
@@ -1490,7 +1035,7 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
     size_t selected_first = 0, selected_end = 0;
     if (row->kind == TRANSCRIPT_TEXT && row->byte == message_selection.byte && row->end == message_selection.end)
         message_selection_bounds(&selected_first, &selected_end);
-    int first_row = top > y ? (top - y) / line_height : 0;
+    int first_row = top > y ? (top - y) / editing.line_height : 0;
     size_t lo = 0, hi = row->glyph_count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
@@ -1499,35 +1044,35 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
     }
     for (size_t i = lo; i < row->glyph_count; ++i) {
         Markdown_Glyph g = glyphs[i];
-        int px = chat_margin + padding + g.column * cell_width, py = y + g.row * line_height;
+        int px = chat_margin + padding + g.column * editing.cell_width, py = y + g.row * editing.line_height;
         if (py >= bottom) break;
         int width = bubble_text_right() - px;
         if (g.style & MARKDOWN_CODE_ROW) {
-            DrawRectangle(px, py, width, line_height, clanker_gruber.bg);
+            DrawRectangle(px, py, width, editing.line_height, clanker_gruber.bg);
             continue;
         }
         if (g.style & MARKDOWN_RULE) {
-            DrawRectangle(px, py + line_height / 2, width, 1, clanker_gruber.border);
+            DrawRectangle(px, py + editing.line_height / 2, width, 1, clanker_gruber.border);
             continue;
         }
         Color color = g.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? clanker_gruber.accent :
                       g.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? tool_accent :
                       g.style & MARKDOWN_DIM ? clanker_gruber.muted : clanker_gruber.text;
         if (g.style & MARKDOWN_CODE) {
-            DrawRectangle(px, py, cell_width, line_height, clanker_gruber.bg);
+            DrawRectangle(px, py, editing.cell_width, editing.line_height, clanker_gruber.bg);
         }
         if (i >= selected_first && i < selected_end && !(g.style & MARKDOWN_DECORATION))
-            DrawRectangle(px, py, cell_width, line_height, clanker_gruber.selected);
+            DrawRectangle(px, py, editing.cell_width, editing.line_height, clanker_gruber.selected);
         Vector2 pos = {px, py};
         // Split the line's leading above and below the ink instead of leaving it below.
-        pos.y += (line_height - CHAT_TEXT_SIZE) / 2;
+        pos.y += (editing.line_height - CHAT_TEXT_SIZE) / 2;
         DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         if (g.style & MARKDOWN_STRONG) {
             pos.x += 1;
             DrawTextCodepoint(chat_fonts[CHAT_TEXT_SIZE], g.codepoint, pos, CHAT_TEXT_SIZE, color);
         }
-        if (g.style & MARKDOWN_LINK) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE, cell_width, 1, color);
-        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE / 2, cell_width, 1, color);
+        if (g.style & MARKDOWN_LINK) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE, editing.cell_width, 1, color);
+        if (g.style & MARKDOWN_STRIKE) DrawRectangle(px, (int)pos.y + CHAT_TEXT_SIZE / 2, editing.cell_width, 1, color);
     }
     draw_message_copy(message.text, row->byte, bubble_y, top, bottom);
 }
@@ -1644,13 +1189,13 @@ static void set_file_tip(const char *text, Rectangle r) {
 static void draw_file_tip(int left, int width, int top, int bottom) {
     if (!file_tip.text[0]) return;
     int pad = ui(FILE_CHIP_PAD), size = SMALL_TEXT_SIZE, line = size + 4;
-    int cell = cell_width;
+    int cell = editing.cell_width;
     int cols = clamp((width - 2 * pad) / cell, 1, INT_MAX);
     size_t len = strlen(file_tip.text);
     int rows = 0, longest = 1;
     for (size_t i = 0; i < len; ++rows) {
         size_t end = bubble_row(file_tip.text, i, len, cols);
-        int count = column_at(file_tip.text, i, end);
+        int count = editor_column_at(file_tip.text, i, end);
         if (count > longest) longest = count;
         i = end + (end < len && file_tip.text[end] == '\n');
     }
@@ -1739,7 +1284,7 @@ static int plain_file_layout(Chat_File *file, int columns) {
 }
 
 static int file_text_layout(Chat_File *file, int width) {
-    int columns = clamp((width - 3 * ui(FILE_CHIP_PAD)) / cell_width, 1, INT_MAX);
+    int columns = clamp((width - 3 * ui(FILE_CHIP_PAD)) / editing.cell_width, 1, INT_MAX);
     if (file->columns != columns) {
         file->glyphs.count = 0;
         file->glyphs.item_size = sizeof(Markdown_Glyph);
@@ -1752,7 +1297,7 @@ static int file_text_layout(Chat_File *file, int width) {
 
 static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, int *scroll) {
     int size = CHAT_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
-    int cell = cell_width;
+    int cell = editing.cell_width;
     int visible = clamp(((int)box.height - 2 * pad) / line, 1, INT_MAX);
     int count = file_text_layout(file, (int)box.width);
     if (count < 0) {
@@ -2152,9 +1697,9 @@ static void draw_peer_route(Peer_Display peer, int x, int cy, int width) {
     const char *to = peer.to ? peer.to : "Unknown agent";
     int arrow_width = 2 * TOOL_ROW_PAD + 12;
     int available = width - arrow_width;
-    if (available < 2 * cell_width) return;
+    if (available < 2 * editing.cell_width) return;
     int from_width = text_width(from, CHAT_TEXT_SIZE), to_width = text_width(to, CHAT_TEXT_SIZE);
-    int from_max = clamp(available - to_width, available / 2, available - cell_width);
+    int from_max = clamp(available - to_width, available / 2, available - editing.cell_width);
     int used = clamp(from_width, 1, from_max);
     fitted_label(from, x, cy, used, CHAT_TEXT_SIZE, clanker_gruber.text);
     int arrow = x + used + TOOL_ROW_PAD;
@@ -2317,8 +1862,8 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     for (size_t i = 0; wheel && i < file_scroll_areas.count; ++i)
         if (CheckCollisionPointRec(mouse, file_areas[i])) wheel = 0;
     if (wheel) set_transcript_offset(transcript_scroll.offset - (int)(wheel * ui(TRANSCRIPT_SCROLL_STEP)), max_offset);
-    if (key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
-    if (key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
+    if (editor_key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
+    if (editor_key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
 
     Rectangle thumb = scroll_thumb(track, content_height, transcript_scroll.offset, max_offset);
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -2404,8 +1949,8 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
                     call.markdown_rows = chat_markdown_layout(peer.body, bubble_columns(), &transcript_glyphs);
                     json_object_put(peer.payload);
                     int padding = 2 * ui(BUBBLE_PADDING);
-                    if (call.markdown_rows < 0 || call.markdown_rows > (INT_MAX - call.height - padding) / line_height) return false;
-                    if (call.markdown_rows) call.height += call.markdown_rows * line_height + padding;
+                    if (call.markdown_rows < 0 || call.markdown_rows > (INT_MAX - call.height - padding) / editing.line_height) return false;
+                    if (call.markdown_rows) call.height += call.markdown_rows * editing.line_height + padding;
                     call.glyph_count = transcript_glyphs.count - call.glyph_at;
                 }
             } else call.height = layout_tool_row(message, details, info, 0, top, bottom, false, false, false);
@@ -2491,10 +2036,10 @@ static bool measure_transcript(const char *text, int top, int bottom) {
         }
         row.markdown_rows = chat_markdown_layout(message.text, bubble_columns(), &transcript_glyphs);
         int chrome = 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP) + (message.queued ? QUEUED_LABEL_HEIGHT : 0);
-        if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / line_height) goto failed;
+        if (row.markdown_rows < 0 || row.markdown_rows > (INT_MAX - chrome) / editing.line_height) goto failed;
         if (!row.markdown_rows) continue;
         row.glyph_count = transcript_glyphs.count - row.glyph_at;
-        row.height = row.markdown_rows * line_height + chrome;
+        row.height = row.markdown_rows * editing.line_height + chrome;
         int gap = previous_tool ? ui(BUBBLE_GAP) : 0;
         if (gap > INT_MAX - row.y) goto failed;
         row.y += gap;
@@ -2522,7 +2067,7 @@ static size_t first_visible_row(const Transcript_Row *rows, size_t count, int of
 }
 
 static Rectangle message_text_box(const Transcript_Row *row, int y) {
-    int x = chat_margin + ui(BUBBLE_PADDING), height = row->markdown_rows * line_height;
+    int x = chat_margin + ui(BUBBLE_PADDING), height = row->markdown_rows * editing.line_height;
     return (Rectangle){x, y + row->height - ui(BUBBLE_GAP) - ui(BUBBLE_PADDING) - height,
                        bubble_text_right() - x, height};
 }
@@ -2530,8 +2075,8 @@ static Rectangle message_text_box(const Transcript_Row *row, int y) {
 static size_t message_caret(const Transcript_Row *row, Rectangle box, Vector2 mouse) {
     if (mouse.y < box.y) return 0;
     if (mouse.y >= box.y + box.height) return row->glyph_count;
-    int line = (int)((mouse.y - box.y) / line_height);
-    float column = (mouse.x - box.x) / cell_width;
+    int line = (int)((mouse.y - box.y) / editing.line_height);
+    float column = (mouse.x - box.x) / editing.cell_width;
     const Markdown_Glyph *glyphs = message_glyphs(row);
     size_t lo = 0, hi = row->glyph_count;
     while (lo < hi) {
@@ -2581,7 +2126,7 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
         const Transcript_Row *row = rows + first_visible_row(rows, transcript_rows.count, (int)mouse.y - origin);
         Rectangle box = message_text_box(row, origin + row->y);
         if (row->kind == TRANSCRIPT_TEXT && row->glyph_count && CheckCollisionPointRec(mouse, box)) {
-            over_field = true;
+            editing.over_field = true;
             if (pressed) {
                 size_t caret = message_caret(row, box, mouse);
                 message_selection = (Message_Selection){row->byte, row->end, caret, caret, true};
@@ -2597,7 +2142,7 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
     if (message_selection.dragging) {
         message_selection.caret = message_caret(row, message_text_box(row, origin + row->y), mouse);
         message_selection.dragging = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
-        over_field |= message_selection.dragging;
+        editing.over_field |= message_selection.dragging;
     }
     bool editor_focused = view.question.id ? question_edit.focused : draft_edit.focused;
     if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_C))
@@ -2679,7 +2224,7 @@ static const char *status_message(void) {
 }
 
 static void draw_status(int y, const char *status) {
-    BeginScissorMode(chat_margin, y, chat_width, line_height);
+    BeginScissorMode(chat_margin, y, chat_width, editing.line_height);
     draw_text(status, chat_margin, y, clanker_gruber.muted);
     EndScissorMode();
 }
@@ -2703,7 +2248,7 @@ static void fitted_label(const char *text, int x, int cy, int width, int size, C
         char shortened[AGENT_STATUS_CAP + sizeof ellipsis];
         size_t at = strlen(text);
         do {
-            at = prev_char(text, at);
+            at = editor_prev_char(text, at);
             if (at + sizeof ellipsis > sizeof shortened) continue;
             memcpy(shortened, text, at);
             memcpy(shortened + at, ellipsis, sizeof ellipsis);
@@ -2840,7 +2385,7 @@ static const char *folder_name(const char *path) {
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     check_harnesses();
-    model_catalog_error = model_catalog_load(&model_catalog);
+    settings.models_error = model_catalog_load(&settings.models);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
     agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
@@ -2873,7 +2418,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
         agent_editor.thinking = thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
         if (h < COUNT_OF(harnesses)) {
-            const Model_List *list = &model_catalog.lists[h];
+            const Model_List *list = &settings.models.lists[h];
             size_t i = 0;
             while (i < list->count && strcmp(agent->model, list->items[i].id)) ++i;
             agent_editor.model = i;
@@ -2898,14 +2443,14 @@ static void close_editor(void) {
 static size_t model_count(void) {
     size_t h = agent_editor.harness;
     if (h >= COUNT_OF(harnesses)) return 0;
-    return model_catalog.lists[h].count + (h == agent_editor.existing_harness && agent_editor.existing_model[0]);
+    return settings.models.lists[h].count + (h == agent_editor.existing_harness && agent_editor.existing_model[0]);
 }
 
 static Model_Option model_option(size_t i) {
     size_t h = agent_editor.harness;
     if (i >= model_count()) return (Model_Option){NULL, "Select a model"};
-    if (i < model_catalog.lists[h].count) {
-        const Catalog_Model *model = &model_catalog.lists[h].items[i];
+    if (i < settings.models.lists[h].count) {
+        const Catalog_Model *model = &settings.models.lists[h].items[i];
         return (Model_Option){model->id, model->label[0] ? model->label : model->id};
     }
     return (Model_Option){agent_editor.existing_model, agent_editor.existing_model};
@@ -3015,7 +2560,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     Rectangle popup = {select.x, y, select.width, height};
     int cursor = (int)agent_editor.menu_cursor;
     if (handle_input) {
-        cursor += key_step(KEY_DOWN) - key_step(KEY_UP);
+        cursor += editor_key_step(KEY_DOWN) - editor_key_step(KEY_UP);
         if (CheckCollisionPointRec(GetMousePosition(), popup) && rows < (int)count)
             cursor -= (int)GetMouseWheelMove();
     }
@@ -3047,13 +2592,13 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
 static void editor_field(Editor *editor, char *text, size_t capacity, const char *placeholder, Rectangle box,
                          bool accept_input, bool controls, bool editable) {
     Text_Layout layout = {.rect = {.x = box.x + 6, .height = box.height}};
-    if (accept_input) update_field(editor, (Text_Buffer){text, capacity, NULL}, &layout,
+    if (accept_input) editor_update(&editing, editor, (Text_Buffer){text, capacity, NULL}, &layout,
                                    (int)box.y, (int)box.width - 12, controls, false, NULL);
-    else layout_field(&layout, text, (int)box.y, (int)box.width - 12, false, NULL);
+    else editor_layout(&editing, &layout, text, (int)box.y, (int)box.width - 12, false, NULL);
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, controls && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
-    text_field(editor, &layout, text, placeholder, editable);
-    free_field_layout(&layout);
+    editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, editor, &layout, text, placeholder, editable);
+    editor_free_layout(&layout);
 }
 
 static void draw_editor(int bottom, bool accept_input) {
@@ -3218,61 +2763,54 @@ static Activity agent_activity(const Agent_Summary *agent) {
 }
 
 static void open_settings(void) {
-    settings_open = true;
-    settings_page = SETTINGS_HEALTH;
-    settings_scroll = 0;
-    settings_card_focus = -1;
+    settings_view.open = true;
+    settings_view.page = SETTINGS_HEALTH;
+    settings_view.scroll = 0;
+    settings_view.card_focus = -1;
     check_harnesses();
-    model_catalog_error = model_catalog_load(&model_catalog);
-    connections_start(&connections, model_catalog_error || harness_unavailable[MODEL_HARNESS_PI] ? NULL :
-                      &model_catalog.lists[MODEL_HARNESS_PI]);
-    voice_microphone_start(&microphone_check);
-    voice_validation_start(&speech_check, &voice_settings);
+    chat_settings_refresh(&settings, !harness_unavailable[MODEL_HARNESS_PI]);
 }
 
 static void open_dictation_settings(void) {
-    settings_overview_scroll = settings_scroll;
-    settings_scroll = 0;
-    settings_page = SETTINGS_DICTATION;
-    voice_editor.draft = voice_settings;
-    memset(voice_editor.fields, 0, sizeof voice_editor.fields);
-    voice_editor.save_error = NULL;
+    settings_view.overview_scroll = settings_view.scroll;
+    settings_view.scroll = 0;
+    settings_view.page = SETTINGS_DICTATION;
+    settings_view.voice.draft = settings.speech;
+    memset(settings_view.voice.fields, 0, sizeof settings_view.voice.fields);
+    settings_view.voice.save_error = NULL;
 }
 
 static void reset_model_fields(void) {
-    model_editor.draft = (Catalog_Model){0};
-    model_editor.id_edit = model_editor.label_edit = (Editor){0};
-    model_editor.error = NULL;
+    settings_view.models.draft = (Catalog_Model){0};
+    settings_view.models.id_edit = settings_view.models.label_edit = (Editor){0};
+    settings_view.models.error = NULL;
 }
 
 static void open_model_settings(void) {
-    settings_overview_scroll = settings_scroll;
-    settings_scroll = 0;
-    settings_page = SETTINGS_MODELS;
-    model_editor.harness = MODEL_HARNESS_CODEX;
+    settings_view.overview_scroll = settings_view.scroll;
+    settings_view.scroll = 0;
+    settings_view.page = SETTINGS_MODELS;
+    settings_view.models.harness = MODEL_HARNESS_CODEX;
     reset_model_fields();
 }
 
 static void save_model_change(const char *id, const char *label) {
-    model_editor.error = model_catalog_change(&model_catalog, model_editor.harness, id, label);
-    if (!model_editor.error) {
-        if (label) reset_model_fields();
-        connections_check_pi(&connections, harness_unavailable[MODEL_HARNESS_PI] ? NULL :
-                             &model_catalog.lists[MODEL_HARNESS_PI]);
-    }
+    settings_view.models.error = chat_settings_save_model(&settings, settings_view.models.harness, id, label,
+                                                          !harness_unavailable[MODEL_HARNESS_PI]);
+    if (!settings_view.models.error && label) reset_model_fields();
 }
 
 static void close_settings(void) {
-    settings_open = false;
-    voice_microphone_stop(&microphone_check, false);
+    settings_view.open = false;
+    chat_settings_close_view(&settings);
 }
 
 static void leave_settings_page(void) {
-    if (settings_page == SETTINGS_HEALTH) {
+    if (settings_view.page == SETTINGS_HEALTH) {
         close_settings();
     } else {
-        settings_page = SETTINGS_HEALTH;
-        settings_scroll = settings_overview_scroll;
+        settings_view.page = SETTINGS_HEALTH;
+        settings_view.scroll = settings_view.overview_scroll;
     }
 }
 
@@ -3329,70 +2867,9 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
 
 static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink);
 
-typedef struct {
-    const char *issue;
-    bool checking;
-} Settings_Health;
-
-static Settings_Health provider_health(const char *id, const ConnectionAccount *account) {
-    const char *missing = harness_unavailable[harness_index(id)];
-    if (missing) return (Settings_Health){.issue = missing};
-    bool pi = strcmp(id, AGENT_PROVIDER_PI) == 0;
-    if (pi && model_catalog_error) return (Settings_Health){.issue = model_catalog_error};
-    if (pi && !model_catalog.lists[MODEL_HARNESS_PI].count)
-        return (Settings_Health){.issue = "Add a Pi model in Settings."};
-    switch (account->status) {
-    case CONNECTION_CONNECTED:
-        return (Settings_Health){0};
-    case CONNECTION_CHECKING:
-        return (Settings_Health){.issue = pi ? "Checking Pi model configuration..." : "Checking sign-in...",
-                                 .checking = true};
-    case CONNECTION_SIGNED_OUT:
-        return (Settings_Health){.issue = pi ? "Configure credentials for a listed model in Pi." :
-            strcmp(id, AGENT_PROVIDER_COPILOT) == 0 ? "Run copilot login, then reopen Settings." :
-            "Sign in with the CLI, then reopen Settings."};
-    case CONNECTION_UNAVAILABLE:
-        return (Settings_Health){.issue = pi ? "Check the listed model configuration in Pi." :
-                                              "Account check failed. Check the CLI and reopen Settings."};
-    }
-    return (Settings_Health){.issue = "Account check failed."};
-}
-
 static const char *recorder_name(void) {
-    return microphone_check.recorder_name ? TextFormat("Recorder \xc2\xb7 %s", microphone_check.recorder_name) :
+    return settings.microphone.recorder_name ? TextFormat("Recorder \xc2\xb7 %s", settings.microphone.recorder_name) :
                                            "Recorder";
-}
-
-static Settings_Health recorder_health(void) {
-    return (Settings_Health){.issue = microphone_check.recorder_error};
-}
-
-static Settings_Health microphone_health(void) {
-    if (microphone_check.checking || microphone_check.queued)
-        return (Settings_Health){.issue = "Checking the default microphone...", .checking = true};
-    if (microphone_check.ready) return (Settings_Health){0};
-    return (Settings_Health){.issue = microphone_check.microphone_error ?
-                                      microphone_check.microphone_error : "Microphone not detected."};
-}
-
-static Settings_Health speech_health(void) {
-    if (!voice_settings_read)
-        return (Settings_Health){.issue = "Could not read the saved speech-to-text settings."};
-    if (speech_check.request)
-        return (Settings_Health){.issue = "Checking speech-to-text...", .checking = true};
-    if (speech_check.ready) return (Settings_Health){0};
-    return (Settings_Health){.issue = speech_check.error[0] ? speech_check.error : "Speech-to-text endpoint not configured."};
-}
-
-static Settings_Health dictation_health(void) {
-    Settings_Health health = recorder_health();
-    if (!health.issue) health = microphone_health();
-    if (!health.issue) health = speech_health();
-    return health;
-}
-
-static Settings_Health models_health(void) {
-    return (Settings_Health){.issue = model_catalog_error};
 }
 
 static void draw_health_row(const char *name, Settings_Health health, int x, int y, int width) {
@@ -3444,24 +2921,15 @@ static int layout_health_card(const char *name, Settings_Health health, const Co
 }
 
 static void save_dictation_settings(void) {
-    if (speech_check.request) return;
-    voice_editor.save_error = voice_settings_error(&voice_editor.draft);
-    if (voice_editor.save_error) return;
-    if (!voice_settings_save(&voice_editor.draft)) {
-        voice_editor.save_error = "Could not save speech-to-text settings.";
-        return;
-    }
-    voice_settings = voice_editor.draft;
-    voice_settings_read = true;
-    voice_validation_start(&speech_check, &voice_settings);
-    voice_microphone_start(&microphone_check);
+    if (settings.validation.request) return;
+    settings_view.voice.save_error = chat_settings_save_speech(&settings, &settings_view.voice.draft);
 }
 
 static int layout_dictation_page(int x, int y, int width, Rectangle area, bool draw, bool controls) {
     const int row = 33, gap = SETTINGS_GAP, pad = SETTINGS_CARD_PADDING;
     int start = y, left = x + pad, inner = width - 2 * pad;
     int recorder_y = y + pad;
-    Settings_Health recorder = recorder_health(), mic = microphone_health();
+    Settings_Health recorder = chat_settings_recorder_health(&settings), mic = chat_settings_microphone_health(&settings);
     int mic_y = recorder_y + layout_health_row(recorder_name(), recorder, left, recorder_y, inner, false) + gap;
     int audio_end = mic_y + layout_health_row("Microphone", mic, left, mic_y, inner, false) + pad;
     if (draw) {
@@ -3472,19 +2940,19 @@ static int layout_dictation_page(int x, int y, int width, Rectangle area, bool d
         layout_health_row("Microphone", mic, left, mic_y, inner, true);
     }
     y = audio_end + gap;
-    Settings_Health speech = speech_health();
+    Settings_Health speech = chat_settings_speech_health(&settings);
     int speech_y = y + pad;
     int fields_y = speech_y + layout_health_row("Speech-to-text", speech, left, speech_y, inner, false) + gap;
     const struct { const char *label, *hint; char *text; size_t capacity; } fields[] = {
-        {"Endpoint", "https://service.example/v1/audio/transcriptions", voice_editor.draft.url, sizeof voice_editor.draft.url},
-        {"Model (optional)", "", voice_editor.draft.model, sizeof voice_editor.draft.model},
-        {"API key environment variable (optional)", "", voice_editor.draft.key_env, sizeof voice_editor.draft.key_env},
+        {"Endpoint", "https://service.example/v1/audio/transcriptions", settings_view.voice.draft.url, sizeof settings_view.voice.draft.url},
+        {"Model (optional)", "", settings_view.voice.draft.model, sizeof settings_view.voice.draft.model},
+        {"API key environment variable (optional)", "", settings_view.voice.draft.key_env, sizeof settings_view.voice.draft.key_env},
     };
     int field_height = SMALL_TEXT_SIZE + row + 2 * gap;
     int buttons_y = fields_y + (int)COUNT_OF(fields) * field_height;
     int end = buttons_y + row + pad;
-    if (voice_editor.save_error)
-        end += gap + dialog_paragraph(voice_editor.save_error, left, buttons_y + row + gap, inner, false, error_color);
+    if (settings_view.voice.save_error)
+        end += gap + dialog_paragraph(settings_view.voice.save_error, left, buttons_y + row + gap, inner, false, error_color);
     if (draw) {
         Rectangle card = {x, y, width, end - y};
         DrawRectangleRec(card, clanker_gruber.surface);
@@ -3495,15 +2963,15 @@ static int layout_dictation_page(int x, int y, int width, Rectangle area, bool d
             label(fields[i].label, left, field_y + SMALL_TEXT_SIZE / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
             Rectangle box = {left, field_y + SMALL_TEXT_SIZE + gap, inner, row};
             bool visible = box.y >= area.y && box.y + box.height <= area.y + area.height;
-            editor_field(&voice_editor.fields[i], fields[i].text, fields[i].capacity, fields[i].hint,
+            editor_field(&settings_view.voice.fields[i], fields[i].text, fields[i].capacity, fields[i].hint,
                          box, controls, controls && visible, true);
         }
         bool visible = buttons_y >= area.y && buttons_y + row <= area.y + area.height;
         int button_width = text_width("Save", BUTTON_TEXT_SIZE) + 24;
-        if (voice_editor.save_error)
-            dialog_paragraph(voice_editor.save_error, left, buttons_y + row + gap, inner, true, error_color);
+        if (settings_view.voice.save_error)
+            dialog_paragraph(settings_view.voice.save_error, left, buttons_y + row + gap, inner, true, error_color);
         if (action_button((Rectangle){left, buttons_y, button_width, row}, "Save",
-                          controls && visible && !speech_check.request, BUTTON_PRIMARY))
+                          controls && visible && !settings.validation.request, BUTTON_PRIMARY))
             save_dictation_settings();
     }
     return end - start;
@@ -3544,9 +3012,9 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
         TAB_HEIGHT = 42, TAB_GAP = 24, ROW_HEIGHT = 35, INPUT_HEIGHT = 30,
         COLUMN_GAP = 12, ICON_WIDTH = 20, ACTION_WIDTH = 42, SECTION_GAP = 16,
     };
-    const Model_List *list = &model_catalog.lists[model_editor.harness];
-    const char *error = model_catalog_error ? model_catalog_error : model_editor.error;
-    bool editable = !model_catalog_error;
+    const Model_List *list = &settings.models.lists[settings_view.models.harness];
+    const char *error = settings.models_error ? settings.models_error : settings_view.models.error;
+    bool editable = !settings.models_error;
 
     int tabs_y = y - DIALOG_PADDING, tabs_bottom = tabs_y + TAB_HEIGHT;
     int list_heading = tabs_bottom + SECTION_GAP;
@@ -3569,13 +3037,13 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
         const char *name = harnesses[tabs[i]].label;
         int tab_width = text_width(name, LABEL_SIZE);
         Rectangle tab = {tab_x, tabs_y, tab_width, TAB_HEIGHT};
-        bool active = model_editor.harness == tabs[i];
+        bool active = settings_view.models.harness == tabs[i];
         bool hover = control_hover(tab, controls && CheckCollisionPointRec(GetMousePosition(), area));
         label(name, tab_x, tabs_y + TAB_HEIGHT / 2, LABEL_SIZE, active ? clanker_gruber.accent :
               hover ? clanker_gruber.text : clanker_gruber.muted);
         if (active) DrawRectangle(tab_x, tabs_bottom - 1, tab_width, 2, clanker_gruber.accent);
         if (!active && click(hover)) {
-            model_editor.harness = tabs[i];
+            settings_view.models.harness = tabs[i];
             reset_model_fields();
             return end - y;
         }
@@ -3615,42 +3083,44 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
     DrawLine(x, form_bottom, x + width, form_bottom, separator);
     bool form_enabled = controls && editable;
     if (form_enabled && IsKeyPressed(KEY_TAB)) {
-        model_editor.id_edit.focused = model_editor.label_edit.focused;
-        model_editor.label_edit.focused = !model_editor.id_edit.focused;
+        settings_view.models.id_edit.focused = settings_view.models.label_edit.focused;
+        settings_view.models.label_edit.focused = !settings_view.models.id_edit.focused;
     }
     Rectangle name = {name_x, form_y, name_width, INPUT_HEIGHT};
     Rectangle id = {id_x, form_y, id_width, INPUT_HEIGHT};
     bool visible = settings_row_visible(name, area);
-    editor_field(&model_editor.label_edit, model_editor.draft.label, sizeof model_editor.draft.label,
+    editor_field(&settings_view.models.label_edit, settings_view.models.draft.label, sizeof settings_view.models.draft.label,
                  "Display name (optional)", name, form_enabled, form_enabled && visible, editable);
-    editor_field(&model_editor.id_edit, model_editor.draft.id, sizeof model_editor.draft.id,
+    editor_field(&settings_view.models.id_edit, settings_view.models.draft.id, sizeof settings_view.models.draft.id,
                  "Model ID", id, form_enabled, form_enabled && visible, editable);
     if (error) dialog_paragraph(error, x, error_y, width, true, error_color);
     Rectangle save = {action_x, form_y, ACTION_WIDTH, INPUT_HEIGHT};
-    if (action_button(save, "OK", form_enabled && visible && model_editor.draft.id[0], BUTTON_PRIMARY)) {
-        save_model_change(model_editor.draft.id, model_editor.draft.label);
-        if (!model_editor.error && list->count > (size_t)list_rows)
-            settings_scroll += ROW_HEIGHT;
+    if (action_button(save, "OK", form_enabled && visible && settings_view.models.draft.id[0], BUTTON_PRIMARY)) {
+        save_model_change(settings_view.models.draft.id, settings_view.models.draft.label);
+        if (!settings_view.models.error && list->count > (size_t)list_rows)
+            settings_view.scroll += ROW_HEIGHT;
     }
     return end - y;
 }
 
 static int layout_settings_body(int x, int y, int width, time_t now, Rectangle area, bool draw, bool controls) {
-    if (settings_page == SETTINGS_DICTATION) return layout_dictation_page(x, y, width, area, draw, controls);
-    if (settings_page == SETTINGS_MODELS) return layout_models_page(x, y, width, area, draw, controls);
+    if (settings_view.page == SETTINGS_DICTATION) return layout_dictation_page(x, y, width, area, draw, controls);
+    if (settings_view.page == SETTINGS_MODELS) return layout_models_page(x, y, width, area, draw, controls);
     const struct {
         const char *id, *name;
         const ConnectionAccount *account;
     } providers[] = {
-        {AGENT_PROVIDER_CODEX, "Codex", &connections.codex},
-        {AGENT_PROVIDER_CLAUDE, "Claude Code", &connections.claude},
-        {AGENT_PROVIDER_AGY, "AGY", &connections.agy},
-        {AGENT_PROVIDER_PI, "Pi", &connections.pi},
-        {AGENT_PROVIDER_COPILOT, "GitHub Copilot", &connections.copilot},
+        {AGENT_PROVIDER_CODEX, "Codex", &settings.accounts.codex},
+        {AGENT_PROVIDER_CLAUDE, "Claude Code", &settings.accounts.claude},
+        {AGENT_PROVIDER_AGY, "AGY", &settings.accounts.agy},
+        {AGENT_PROVIDER_PI, "Pi", &settings.accounts.pi},
+        {AGENT_PROVIDER_COPILOT, "GitHub Copilot", &settings.accounts.copilot},
     };
     int top = y;
     for (size_t i = 0; i < COUNT_OF(providers); ++i) {
-        Settings_Health health = provider_health(providers[i].id, providers[i].account);
+        size_t harness = harness_index(providers[i].id);
+        Settings_Health health = chat_settings_provider_health(&settings, providers[i].id,
+                                                              harness_unavailable[harness], providers[i].account);
         y += layout_health_card(providers[i].name, health, providers[i].account,
                                 (Rectangle){x, y, width, 0}, now, area, draw, false, false, NULL) + SETTINGS_GAP;
     }
@@ -3659,16 +3129,16 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
         Settings_Health health;
         void (*open)(void);
     } cards[] = {
-        {"Dictation", dictation_health(), open_dictation_settings},
-        {"Models", models_health(), open_model_settings},
+        {"Dictation", chat_settings_dictation_health(&settings), open_dictation_settings},
+        {"Models", chat_settings_models_health(&settings), open_model_settings},
     };
     if (draw && controls && IsKeyPressed(KEY_TAB))
-        settings_card_focus = (settings_card_focus + 1) % (int)COUNT_OF(cards);
+        settings_view.card_focus = (settings_view.card_focus + 1) % (int)COUNT_OF(cards);
     for (int i = 0; i < (int)COUNT_OF(cards); ++i) {
         if (i) y += SETTINGS_GAP;
         bool activated = false;
         y += layout_health_card(cards[i].name, cards[i].health, NULL, (Rectangle){x, y, width, 0},
-                                now, area, draw, controls, settings_card_focus == i, &activated);
+                                now, area, draw, controls, settings_view.card_focus == i, &activated);
         if (activated) cards[i].open();
     }
     return y - top;
@@ -3676,8 +3146,8 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
 
 static void draw_settings(int bottom, bool accept_input) {
     const int margin = 16, header = 44, footer = 54;
-    bool overview = settings_page == SETTINGS_HEALTH;
-    const char *title = overview ? "Settings" : settings_page == SETTINGS_MODELS ? "Models" : "Dictation";
+    bool overview = settings_view.page == SETTINGS_HEALTH;
+    const char *title = overview ? "Settings" : settings_view.page == SETTINGS_MODELS ? "Models" : "Dictation";
     int w = clamp(GetScreenWidth() - 2 * margin, 1, SETTINGS_WIDTH), x = (GetScreenWidth() - w) / 2;
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING;
     int inner = right - left;
@@ -3699,21 +3169,21 @@ static void draw_settings(int bottom, bool accept_input) {
     Rectangle area = {x, body_y, w, body};
     if (accept_input && max_scroll > 0) {
         if (CheckCollisionPointRec(GetMousePosition(), area)) {
-            settings_scroll -= (int)(GetMouseWheelMove() * SETTINGS_QUOTA_HEIGHT);
+            settings_view.scroll -= (int)(GetMouseWheelMove() * SETTINGS_QUOTA_HEIGHT);
         }
-        if (key_step(KEY_UP)) settings_scroll -= SETTINGS_QUOTA_HEIGHT;
-        if (key_step(KEY_DOWN)) settings_scroll += SETTINGS_QUOTA_HEIGHT;
-        if (key_step(KEY_PAGE_UP)) settings_scroll -= body;
-        if (key_step(KEY_PAGE_DOWN)) settings_scroll += body;
+        if (editor_key_step(KEY_UP)) settings_view.scroll -= SETTINGS_QUOTA_HEIGHT;
+        if (editor_key_step(KEY_DOWN)) settings_view.scroll += SETTINGS_QUOTA_HEIGHT;
+        if (editor_key_step(KEY_PAGE_UP)) settings_view.scroll -= body;
+        if (editor_key_step(KEY_PAGE_DOWN)) settings_view.scroll += body;
     }
-    settings_scroll = clamp(settings_scroll, 0, max_scroll);
-    int content_y = body_y + DIALOG_PADDING - settings_scroll;
+    settings_view.scroll = clamp(settings_view.scroll, 0, max_scroll);
+    int content_y = body_y + DIALOG_PADDING - settings_view.scroll;
     BeginScissorMode(x + 1, body_y, w - 2, body);
     layout_settings_body(left, content_y, inner, now, area, true, accept_input);
     EndScissorMode();
     if (max_scroll > 0) {
         float thumb = (float)body * body / (body + max_scroll);
-        float offset = (body - thumb) * settings_scroll / max_scroll;
+        float offset = (body - thumb) * settings_view.scroll / max_scroll;
         DrawRectangleRec((Rectangle){right + DIALOG_PADDING / 2, body_y + offset, 2, thumb},
                          clanker_gruber.muted);
     }
@@ -3910,7 +3380,7 @@ static void draw_folder_menu(int bottom, bool accept) {
 }
 
 static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink) {
-    int columns = clamp(width / cell_width, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
+    int columns = clamp(width / editing.cell_width, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
     size_t len = strlen(text);
     int height = 0;
     for (size_t at = 0; at < len; height += line) {
@@ -4199,7 +3669,7 @@ static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int 
     if (task->child) {
         const char *progress = TextFormat("%u/%u", task->completed, task->leaves);
         int w = text_width(progress, SMALL_TEXT_SIZE);
-        if (right - title_x > w + 3 * cell_width) {
+        if (right - title_x > w + 3 * editing.cell_width) {
             right -= w;
             label(progress, right, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
             right -= 8;
@@ -4304,7 +3774,7 @@ static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
     if (!agent) {
         int size = SMALL_TEXT_SIZE, padding = 8, step = size + 4;
         int right = GetScreenWidth() - sidebar_width;
-        int cell = cell_width;
+        int cell = editing.cell_width;
         int width = clamp(text_width(tip.text, size) + 2 * padding, 1, right);
         int columns = clamp((width - 2 * padding) / cell, 1, INT_MAX);
         size_t length = strlen(tip.text), pos = 0;
@@ -4550,7 +4020,7 @@ static int layout_error_details(Provider_Error error, const Agent_Summary *agent
 
 static int layout_provider_error(Provider_Error error, const Agent_Summary *agent, int y, bool draw, bool controls) {
     const int pad = 10, gap = 6;
-    const int header = line_height + 2 * pad, x = chat_margin, width = chat_width;
+    const int header = editing.line_height + 2 * pad, x = chat_margin, width = chat_width;
     int height = header;
     if (provider_error_expanded)
         height += layout_error_details(error, agent, x + pad, y + header, width - 2 * pad, false);
@@ -4592,7 +4062,7 @@ static const char *compaction_instructions(void) {
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
     if (can_cancel && (cancel_clicked || IsKeyPressed(KEY_ESCAPE))) {
         queue_action(AGENT_CANCEL, view.id);
-    } else if (can_send && (send_clicked || (focused && !shift_down() && IsKeyPressed(KEY_ENTER)))) {
+    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && IsKeyPressed(KEY_ENTER)))) {
         const char *instructions = compaction_instructions();
         if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
             queued.prompt = instructions ? instructions : builder_text(&draft);
@@ -4607,13 +4077,13 @@ static void toggle_question_choice(const Agent_Question_Item *item, Question_Dra
 
 static void question_choice_keys(const Agent_Question_Item *item, Question_Draft *answer) {
     if (!item->count) return;
-    if (key_step(KEY_UP)) {
+    if (editor_key_step(KEY_UP)) {
         if (question_edit.focused) {
-            if (shift_down() || question_edit.caret != 0) return;
+            if (editor_shift_down() || question_edit.caret != 0) return;
             question_edit.focused = false;
             question_cursor = item->count - 1;
         } else if (question_cursor) --question_cursor;
-    } else if (!question_edit.focused && key_step(KEY_DOWN)) {
+    } else if (!question_edit.focused && editor_key_step(KEY_DOWN)) {
         if (question_cursor + 1 < item->count) ++question_cursor;
         else if (item->freeform) {
             question_edit.focused = true;
@@ -4637,7 +4107,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool has_next = question_page + 1 < view.question.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
-    bool enter = !shift_down() && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER));
+    bool enter = !editor_shift_down() && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER));
     bool tab = IsKeyPressed(KEY_TAB);
     dismiss = ready && (dismiss || IsKeyPressed(KEY_ESCAPE));
     send = !has_next && can_send && (send || enter);
@@ -4650,9 +4120,9 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
                                                            builder_text(&question_answers[i].text)};
             }
         }
-    } else if (question_page && (back || (tab && shift_down()))) {
+    } else if (question_page && (back || (tab && editor_shift_down()))) {
         focus_question_page(question_page - 1);
-    } else if (has_next && (next || enter || (tab && !shift_down()))) {
+    } else if (has_next && (next || enter || (tab && !editor_shift_down()))) {
         focus_question_page(question_page + 1);
     }
 }
@@ -4667,20 +4137,20 @@ static int draw_question(int bottom, bool enabled) {
     if (enabled) question_choice_keys(item, answer);
     int left = chat_margin + QUESTION_PAD, width = chat_width - 2 * QUESTION_PAD;
     Text_Layout text = {0};
-    layout_field(&text, item->text, 0, width, true, NULL);
+    editor_layout(&editing, &text, item->text, 0, width, true, NULL);
     int nav_y = bottom - QUESTION_PAD - QUESTION_ROW_HEIGHT;
     int fixed_height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count);
-    int footer_room = COMPOSER_GAP + METADATA_SIZE + CONTEXT_SIZE + 4 + ui(STATUS_GAP) + line_height;
+    int footer_room = COMPOSER_GAP + METADATA_SIZE + CONTEXT_SIZE + 4 + ui(STATUS_GAP) + editing.line_height;
     int base_input = item->freeform ? FIELD_HEIGHT : 0;
-    int available_rows = (bottom - chat_margin - footer_room - fixed_height - base_input) / line_height;
+    int available_rows = (bottom - chat_margin - footer_room - fixed_height - base_input) / editing.line_height;
     int rows = clamp(text.count, 1, clamp(available_rows, 1, QUESTION_TEXT_ROWS));
     Text_Layout *input = &question_input_layout;
     if (item->freeform) {
         input->rect.x = left;
         input->max_visible = clamp(1 + available_rows - rows, 1, PROMPT_MAX_ROWS);
-        update_field(&question_edit, (Text_Buffer){.grow = &answer->text}, input, nav_y, width, enabled, true, NULL);
+        editor_update(&editing, &question_edit, (Text_Buffer){.grow = &answer->text}, input, nav_y, width, enabled, true, NULL);
     }
-    int height = fixed_height + rows * line_height + (item->freeform ? (int)input->rect.height : 0);
+    int height = fixed_height + rows * editing.line_height + (item->freeform ? (int)input->rect.height : 0);
     int top = bottom - height, y = top + QUESTION_PAD;
     Rectangle panel = {chat_margin, top, chat_width, height};
     DrawRectangleRec(panel, clanker_gruber.panel);
@@ -4692,7 +4162,7 @@ static int draw_question(int bottom, bool enabled) {
             (Rectangle){left + width - COMPOSER_BUTTON_SIZE, y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE},
             (enabled && item->freeform) || (!chat_modal_open() && voice.recording))) question_edit.focused |= was_focused;
     y += QUESTION_ROW_HEIGHT;
-    if (enabled && CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, y, width, rows * line_height})) {
+    if (enabled && CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, y, width, rows * editing.line_height})) {
         float wheel = GetMouseWheelMove();
         if (wheel) question_text_top += wheel > 0 ? -1 : 1;
     }
@@ -4700,10 +4170,10 @@ static int draw_question(int bottom, bool enabled) {
     for (int i = 0; i < rows; ++i) {
         const Text_Row *row = &text.rows[question_text_top + i];
         fitted_label(TextFormat("%.*s", (int)(row->end - row->start), item->text + row->start),
-                     left, y + line_height / 2, width, CHAT_TEXT_SIZE, clanker_gruber.text);
-        y += line_height;
+                     left, y + editing.line_height / 2, width, CHAT_TEXT_SIZE, clanker_gruber.text);
+        y += editing.line_height;
     }
-    free_field_layout(&text);
+    editor_free_layout(&text);
     for (uint32_t i = 0; i < item->count; ++i) {
         Rectangle row = {left, y, width, QUESTION_ROW_HEIGHT};
         bool hover = control_hover(row, enabled);
@@ -4722,7 +4192,8 @@ static int draw_question(int bottom, bool enabled) {
     }
     if (item->freeform) {
         DrawRectangleLinesEx(input->rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
-        text_field(&question_edit, input, builder_text(&answer->text), "Type an answer... (Ctrl+R to dictate)", enabled);
+        editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, &question_edit, input,
+                    builder_text(&answer->text), "Type an answer... (Ctrl+R to dictate)", enabled);
     }
     y = nav_y;
     int button = clamp(width / 3 - 2, 1, QUESTION_BUTTON_WIDTH), right = left + width;
@@ -4750,7 +4221,8 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     DrawLineEx((Vector2){chevron_x + 4, cy}, (Vector2){chevron_x, cy + 5}, 2, clanker_gruber.accent);
     if (modal) editor->focused = false;
     const char *text = builder_text(&draft);
-    text_field(editor, layout, text, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
+    editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, editor, layout,
+                text, view.id ? "Type a prompt..." : "Create an agent", draft_enabled);
     Aids_String_Slice prompt = builder_slice(&draft);
     aids_string_slice_trim(&prompt);
     bool controls = !modal && manager && draft_enabled;
@@ -5215,16 +4687,17 @@ static void draw_todo_editor(int bottom, bool accept) {
         label("Description (optional; Shift+Enter for a new line)", left, y + todo_pixels(124, scale), SMALL_TEXT_SIZE, clanker_gruber.muted);
         Rectangle area = {left, y + todo_pixels(136, scale), inner, todo_pixels(94, scale)};
         Text_Layout layout = {.rect.x = area.x + 6,
-            .max_visible = clamp(1 + ((int)area.height - FIELD_HEIGHT) / line_height, 1, 3)};
+            .max_visible = clamp(1 + ((int)area.height - FIELD_HEIGHT) / editing.line_height, 1, 3)};
         bool desc_clicked = controls && click(CheckCollisionPointRec(GetMousePosition(), area));
-        if (controls) update_field(&todo_editor.description_edit, (Text_Buffer){todo_editor.description, sizeof todo_editor.description, NULL},
+        if (controls) editor_update(&editing, &todo_editor.description_edit, (Text_Buffer){todo_editor.description, sizeof todo_editor.description, NULL},
                                    &layout, (int)(area.y + area.height), (int)area.width - 12, true, true, NULL);
-        else layout_field(&layout, todo_editor.description, (int)(area.y + area.height), (int)area.width - 12, true, NULL);
+        else editor_layout(&editing, &layout, todo_editor.description, (int)(area.y + area.height), (int)area.width - 12, true, NULL);
         if (desc_clicked) todo_editor.description_edit.focused = true;
         DrawRectangleRec(area, clanker_gruber.bg);
         DrawRectangleLinesEx(area, 1, controls && todo_editor.description_edit.focused ? clanker_gruber.accent : clanker_gruber.border);
-        text_field(&todo_editor.description_edit, &layout, todo_editor.description, "Task details", true);
-        free_field_layout(&layout);
+        editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, &todo_editor.description_edit, &layout,
+                    todo_editor.description, "Task details", true);
+        editor_free_layout(&layout);
     }
     if (deleting) {
         fitted_label(todo_editor.original.title, left, y + todo_pixels(60, scale), inner, SMALL_TEXT_SIZE, clanker_gruber.text);
@@ -5277,7 +4750,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
         meta_bottom = draw_question(panel_bottom, !modal && !action_pending());
     } else {
         int field_width = chat_width - (view.id ? 4 : 2) * COMPOSER_ICON_WIDTH;
-        update_field(editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
+        editor_update(&editing, editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
                      draft_enabled && !modal, true, dropped);
         if (toggled) draft_edit.focused = draft_was_focused;
         meta_bottom = (int)layout->rect.y - COMPOSER_GAP;
@@ -5285,7 +4758,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
     Provider_Error error = describe_provider_error(status == view.status || status == action_status ? status : NULL);
-    int status_height = error.summary ? layout_provider_error(error, agent, 0, false, false) : status ? line_height : 0;
+    int status_height = error.summary ? layout_provider_error(error, agent, 0, false, false) : status ? editing.line_height : 0;
     int status_y = meta_top - ui(STATUS_GAP) - status_height;
     Job_Panel_Layout jobs = {0};
     int jobs_bottom = status_y - ui(BUBBLE_GAP);
@@ -5307,14 +4780,11 @@ static void update(float delta_seconds) {
     if (!tried_manager) {
         tried_manager = true;
         if (!manager) manager = agent_namespaces_open(chat_resources);
-        voice_settings_read = voice_settings_load(&voice_settings);
-        model_catalog_error = model_catalog_load(&model_catalog);
+        chat_settings_load(&settings);
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
     if (manager) agent_namespaces_tick(manager);
-    connections_pump(&connections);
-    voice_microphone_poll(&microphone_check);
-    voice_validation_poll(&speech_check);
+    chat_settings_poll(&settings);
     poll_voice();
     if (!load_chat_fonts()) return;
     if (chat_file_poll()) {
@@ -5327,11 +4797,11 @@ static void update(float delta_seconds) {
     }
     int bottom = GetScreenHeight() - host_bottom_inset;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
-    animation_step = delta_seconds * CONTROL_FADE_RATE;
-    over_field = over_message = over_control = false;
+    editing.animation_step = delta_seconds * CONTROL_FADE_RATE;
+    editing.over_field = over_message = over_control = false;
     layout_chat();
     double now = GetTime();
-    bool editor_was_open = agent_editor.open, settings_was_open = settings_open, picker_was_open = folder_picker.path != NULL;
+    bool editor_was_open = agent_editor.open, settings_was_open = settings_view.open, picker_was_open = folder_picker.path != NULL;
     // Consume this frame's drop even if it missed the composer.
     bool has_drop = IsFileDropped();
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
@@ -5341,7 +4811,7 @@ static void update(float delta_seconds) {
     bool todo_menu_was_open = todo_menu.ns != 0, todo_editor_was_open = todo_editor.mode != TODO_DIALOG_NONE;
     draw_chat(bottom, has_drop ? &dropped : NULL);
     if (has_drop) UnloadDroppedFiles(dropped);
-    if (file_was_enlarged || chat_modal_open()) over_control = over_message = over_field = false;
+    if (file_was_enlarged || chat_modal_open()) over_control = over_message = editing.over_field = false;
     if (file_was_enlarged) {
         draw_enlarged_file(bottom);
     } else if (todo_editor.mode) {
@@ -5354,7 +4824,7 @@ static void update(float delta_seconds) {
         draw_folder_confirmation(bottom, folder_confirm_was_open);
     } else if (folder_context.menu) {
         draw_folder_menu(bottom, folder_menu_was_open);
-    } else if (settings_open) {
+    } else if (settings_view.open) {
         draw_settings(bottom, settings_was_open);
     } else if (folder_picker.path) {
         draw_folder_picker(bottom, picker_was_open);
@@ -5362,7 +4832,7 @@ static void update(float delta_seconds) {
         draw_editor(bottom, editor_was_open);
     }
     while (GetCharPressed()) {}
-    SetMouseCursor(over_field ? MOUSE_CURSOR_IBEAM :
+    SetMouseCursor(editing.over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
     if (!manager) return;
     if (todo_action.ns) {

@@ -41,7 +41,7 @@ static void probe_job_panel(void) {
         probe_int(result, "stop_y", (int)(stop.y + stop.height / 2));
     }
     int meta_bottom = (int)composer_layout.rect.y - COMPOSER_GAP;
-    int status_y = prompt_metadata(meta_bottom, selected_agent(), false) - ui(STATUS_GAP) - (chat_status() ? line_height : 0);
+    int status_y = prompt_metadata(meta_bottom, selected_agent(), false) - ui(STATUS_GAP) - (chat_status() ? editing.line_height : 0);
     int bottom = status_y - ui(BUBBLE_GAP);
     Job_Panel_Layout jobs = {0};
     measure_job_panel(&jobs, bottom, workspace_bottom);

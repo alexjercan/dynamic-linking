@@ -1,0 +1,70 @@
+#ifndef CLANKER_CHAT_EDITOR_H
+#define CLANKER_CHAT_EDITOR_H
+
+#include <raylib.h>
+#include "../../vendor/aids.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#define FIELD_HEIGHT 43
+#define FIELD_PADDING 4
+#define PROMPT_MAX_ROWS 5
+
+typedef struct {
+    const char **notice;
+    uint64_t revision;
+    int line_height, cell_width;
+    float animation_step;
+    bool over_field;
+} Editor_Context;
+
+typedef struct {
+    char *fixed;
+    size_t capacity;
+    Aids_String_Builder *grow;
+} Text_Buffer;
+
+typedef struct {
+    size_t caret, anchor;
+    int top, left, columns;
+    bool focused, dragging, row_end;
+    float highlight;
+    double blink_start;
+} Editor;
+
+typedef struct { size_t start, end; } Text_Row;
+typedef struct {
+    Aids_Array storage;
+    Text_Row *rows;
+    const Aids_String_Builder *source;
+    uint64_t revision;
+    int count, columns, visible, max_visible;
+    Rectangle rect;
+} Text_Layout;
+
+static inline const char *builder_text(const Aids_String_Builder *text) {
+    return text->items.count ? (const char *)text->items.items : "";
+}
+
+static inline Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
+    return aids_string_slice_from_parts((const unsigned char *)builder_text(text),
+                                        text->items.count ? text->items.count - 1 : 0);
+}
+
+const char *editor_buffer_text(Text_Buffer field);
+void editor_clear_text(Editor_Context *context, Aids_String_Builder *text);
+size_t editor_next_char(const char *text, size_t pos);
+size_t editor_prev_char(const char *text, size_t pos);
+bool editor_replace_selection(Editor_Context *context, Editor *e, Text_Buffer field, Aids_String_Slice insert);
+bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, int y, int width, bool multiline,
+                   const Aids_String_Builder *source);
+void editor_free_layout(Text_Layout *layout);
+int editor_column_at(const char *text, size_t start, size_t end);
+bool editor_shift_down(void);
+bool editor_key_step(int key);
+void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_Layout *l,
+                   int y, int width, bool enabled, bool multiline, const FilePathList *dropped);
+void editor_draw(const Editor_Context *context, Font font, float scale,
+                 const Editor *e, const Text_Layout *l, const char *text, const char *placeholder, bool enabled);
+
+#endif
