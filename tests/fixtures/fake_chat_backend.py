@@ -306,6 +306,16 @@ for line in sys.stdin:
             assert not result_frame.get("isError", False)
             send(type="tool_execution_end", toolCallId="pi-todo", toolName="mcp__clanker__todo_create",
                  result=result_frame, isError=False)
+        auto_todo = re.match(r"Clanker automatically claimed project to-do #(\d+) for you\.", request["message"])
+        if auto_todo:
+            id = int(auto_todo[1])
+            task = clanker_call("todo_get", {"id": id})["structuredContent"]
+            own_id = clanker_call("list_agents", {})["structuredContent"]["self_id"]
+            assert task["assigned_to"] == own_id and task["status"] == "in_progress"
+            if task["description"] == "Complete automatically":
+                updated = clanker_call("todo_update", {"id": id, "status": "completed"})["structuredContent"]
+                assert updated["status"] == "completed"
+            result = f"Started to-do #{id}"
         if request["message"] == "Exercise peer tools":
             for i, (tool, target, content, early) in enumerate((
                 ("mcp__clanker__send_message", 2, "**First handoff**\nA second line", True),

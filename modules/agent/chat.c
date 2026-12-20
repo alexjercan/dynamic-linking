@@ -247,7 +247,7 @@ typedef struct {
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
 static struct {
-    bool open, confirm_delete;
+    bool open, confirm_delete, auto_claim_todos;
     uint32_t id, namespace_id;
     size_t harness, model, thinking, menu_cursor;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU } menu;
@@ -2831,6 +2831,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     model_catalog_error = model_catalog_load(&model_catalog);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
+    agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
     agent_editor.menu = NO_MENU;
@@ -2952,6 +2953,7 @@ static void submit_editor(void) {
     } else if (queue_action(agent_editor.id ? AGENT_EDIT : AGENT_CREATE, agent_editor.id)) {
         queued.namespace_id = agent_editor.namespace_id;
         queued.compact_threshold = threshold;
+        queued.auto_claim_todos = agent_editor.auto_claim_todos;
         memcpy(queued.name, name.str, name.len);
 
         snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
@@ -3107,6 +3109,15 @@ static void draw_editor(int bottom, bool accept_input) {
         label(keys[i], left, first_y - label_gap - DIALOG_LABEL_SIZE / 2 + (int)i * (field + label_row),
               DIALOG_LABEL_SIZE, clanker_gruber.muted);
     }
+    const char *auto_claim = agent_editor.auto_claim_todos ? "[x] Auto-claim to-dos" : "[ ] Auto-claim to-dos";
+    int auto_width = text_width(auto_claim, SMALL_TEXT_SIZE);
+    int auto_y = effort_y - label_gap - DIALOG_LABEL_SIZE / 2;
+    int auto_height = DIALOG_LABEL_SIZE + 4;
+    Rectangle auto_box = {right - auto_width, auto_y - auto_height / 2, auto_width, auto_height};
+    bool auto_hover = control_hover(auto_box, controls);
+    label(auto_claim, (int)auto_box.x, auto_y, SMALL_TEXT_SIZE,
+          auto_hover || agent_editor.auto_claim_todos ? clanker_gruber.accent : clanker_gruber.muted);
+    if (click(auto_hover)) agent_editor.auto_claim_todos = !agent_editor.auto_claim_todos;
     size_t h = agent_editor.harness;
     const char *unavailable = h < COUNT_OF(harnesses) ? harness_unavailable[h] :
                               "No harness CLI available. See Settings.";

@@ -46,7 +46,8 @@ class Request(Structure):
                 ("prompt", c_char_p), ("name", c_char * NAME_CAP),
                 ("history_id", c_uint32), ("history_at", c_uint64),
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
-                ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64)]
+                ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
+                ("auto_claim_todos", c_uint32)]
 
 
 class Summary(Structure):
@@ -54,7 +55,7 @@ class Summary(Structure):
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
                 ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32),
-                ("collapsed", c_uint32)]
+                ("collapsed", c_uint32), ("auto_claim_todos", c_uint32)]
 
 
 class Reply(Structure):

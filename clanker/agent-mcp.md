@@ -24,6 +24,7 @@ registration. The loader does not register Agents or start its listener.
 | `todo_create` | `title`, optional `description`, `parent_id`, `assigned_to`, `status` | The created project to-do with its ID. |
 | `todo_list` | Optional `assigned_to`, `status`, `parent_id`, `root_id` | A compact, ordered list with parent IDs and project leaf progress. |
 | `todo_get` | `id` | The task, description, ancestors (nearest first), direct subtasks, and descendant leaf progress. |
+| `todo_claim` | `id` | The task assigned to the caller and set to `in_progress`, or an error if it cannot be claimed. |
 | `todo_update` | `id` and one or more of `title`, `description`, `assigned_to`, `status` | The updated task. Omitted fields are unchanged. |
 | `todo_delete` | `id`, optional `recursive` | `deleted`; `recursive: true` is required when the task has subtasks. |
 
@@ -81,6 +82,11 @@ Leaf progress does not change a parent's explicit status. In `todo_list`,
 `parent_id: null` returns root tasks only, and `assigned_to: null` filters for
 unassigned tasks. In `todo_update`, `assigned_to: null` unassigns a task and
 an empty `description` clears it.
+
+Use `todo_claim` to take a pending, unassigned task with no subtasks. Its
+ancestors must be pending or in progress. Clanker checks and saves the claim
+in one operation. If two agents claim the same task, only one succeeds.
+Continue work only after a successful claim.
 
 Clanker saves tasks with the existing private, locked project state. Closing
 or reopening a project preserves its tasks. Deleting an agent or its subtree

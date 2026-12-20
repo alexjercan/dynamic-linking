@@ -35,6 +35,7 @@ BACKGROUND_STOP = "background_stop"
 TODO_CREATE = "todo_create"
 TODO_LIST = "todo_list"
 TODO_GET = "todo_get"
+TODO_CLAIM = "todo_claim"
 TODO_UPDATE = "todo_update"
 TODO_DELETE = "todo_delete"
 VERSION = "2025-03-26"
@@ -172,6 +173,7 @@ def check_schema(client, pi_id, target):
         TODO_LIST: ({"assigned_to": "nullable_id", "status": "todo_status", "parent_id": "nullable_id",
                     "root_id": "integer"}, set()),
         TODO_GET: ({"id": "integer"}, {"id"}),
+        TODO_CLAIM: ({"id": "integer"}, {"id"}),
         TODO_UPDATE: ({"id": "integer", "title": "string", "description": "string", "assigned_to": "nullable_id",
                       "status": "todo_status"}, {"id"}),
         TODO_DELETE: ({"id": "integer", "recursive": "boolean"}, {"id"}),
@@ -244,6 +246,7 @@ def check_schema(client, pi_id, target):
         (TODO_CREATE, {"title": "X", "description": "a\0b"}),
         (TODO_LIST, {"namespace_id": 2}), (TODO_LIST, {"assigned_to": "1"}),
         (TODO_GET, {"id": True}), (TODO_UPDATE, {"id": 1}),
+        (TODO_CLAIM, {}), (TODO_CLAIM, {"id": 1, "assigned_to": 2}),
         (TODO_UPDATE, {"id": 1, "parent_id": 1}), (TODO_DELETE, {"id": 1, "recursive": 1}),
         (ASK_USER, {"questions": []}),
         (ASK_USER, {"questions": [{"question": "No input", "allowFreeform": False}]}),

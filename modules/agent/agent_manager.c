@@ -46,6 +46,10 @@
 #define AGENT_LIMIT_REACHED "Agent limit reached"
 #define AGENT_ALLOCATION_FAILED "Could not allocate agent"
 #define UNKNOWN_AGENT "Unknown agent"
+#define TODO_AUTO_PROMPT "Clanker automatically claimed project to-do #%" PRIu32 " for you.\n" \
+    "Use " TODO_GET_TOOL " with this ID to read its scope and parent context. Verify that it is still assigned to you. " \
+    "Work on this to-do. Use " TODO_UPDATE_TOOL " to mark it completed after verification or blocked with the reason. " \
+    "If you cannot take it, leave a reason and mark it blocked or ask the user. Leave it in progress while related work is running."
 
 typedef struct json_object Json;
 static int64_t now_ms(void);
@@ -63,7 +67,7 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_BACKGROUND } History_Kind;
+               ROW_NOTIFICATION } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
@@ -108,6 +112,7 @@ typedef struct {
 #define STATE_MODEL "model"
 #define STATE_THINKING "thinking"
 #define STATE_COMPACT_THRESHOLD "compactThreshold"
+#define STATE_AUTO_CLAIM_TODOS "autoClaimTodos"
 #define STATE_SESSION "session"
 #define STATE_TOOL_SERIAL "toolSerial"
 #define STATE_TRANSCRIPT "transcript"
@@ -134,6 +139,7 @@ typedef struct {
     Background_Pool background;
     bool turn_has_reply;
     bool auto_compact_attempted;
+    bool todo_dispatch_failed;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
     bool parent_known;
@@ -354,7 +360,10 @@ static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
         } else if (todo_parse_status(json_object_get_string(json_object_object_get(input, TODO_STATUS)), &state))
             snprintf(text, sizeof text, "Update to-do #%" PRId64 ": %s", id, todo_status_label(state));
         else snprintf(text, sizeof text, "Update to-do #%" PRId64, id);
-    } else snprintf(text, sizeof text, "%s to-do #%" PRId64, !strcmp(name, TODO_DELETE_TOOL) ? "Delete" : "Read", id);
+    } else {
+        const char *verb = !strcmp(name, TODO_DELETE_TOOL) ? "Delete" : !strcmp(name, TODO_CLAIM_TOOL) ? "Claim" : "Read";
+        snprintf(text, sizeof text, "%s to-do #%" PRId64, verb, id);
+    }
     copy_preview(call->preview, text);
     return true;
 }
@@ -653,7 +662,7 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
         recorded = aids_array_append(&a->steering, peer) == AIDS_OK;
         if (recorded) peer->text = (Aids_String_Builder){0};
     } else if (peer) recorded = append_peer_record(&a->transcript, peer);
-    else recorded = origin == ROW_BACKGROUND || (steer ? add_text_row(&a->steering, origin, prompt) :
+    else recorded = origin == ROW_NOTIFICATION || (steer ? add_text_row(&a->steering, origin, prompt) :
                     append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt)));
     if (!recorded) {
         history_error(a);
@@ -1051,9 +1060,49 @@ static void deliver_background_notice(Agent *a) {
     }
     redact_history(a, &a->transcript, start);
     a->protocol.io = protocol_io(a);
-    const char *error = submit_prompt(a, notice.prompt, false, ROW_BACKGROUND);
+    const char *error = submit_prompt(a, notice.prompt, false, ROW_NOTIFICATION);
     a->protocol.io = (Agent_Protocol_IO){0};
     if (error && error != a->status) status(a, error);
+    if (a->failed) stop_agent(a);
+}
+
+static void dispatch_todo(Agent *a, int64_t now) {
+    if (!a->info.auto_claim_todos || a->todo_dispatch_failed || a->history_failed || a->failed ||
+        !a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
+        a->opening_prompt || a->messages.count || a->pending_at != a->pending.items.count) return;
+    for (const Background_Job *job = background_first(&a->background); job; job = background_next(job))
+        if (background_job_view(job, now).state <= BACKGROUND_FINISHING) return;
+
+    uint32_t id = todo_claim_candidate(&a->manager->todos, a->info.id);
+    if (!id) return;
+    const char *error = agent_mcp_todo_claim(a->manager, a->info.id, id);
+    if (!error) {
+        const Todo *task = todo_find(&a->manager->todos, id);
+        Tool_Call call = {.serial = ++a->tool_serial, .duration_ms = -1, .elapsed_ms = -1, .state = AGENT_TOOL_COMPLETE};
+        snprintf(call.name, sizeof call.name, "%s", TODO_CLAIM_TOOL);
+        char summary[TODO_TITLE_MAX + 32], prompt[sizeof(TODO_AUTO_PROMPT) + 32];
+        snprintf(summary, sizeof summary, "#%" PRIu32 ": %s", id, task->title);
+        copy_preview(call.preview, summary);
+        size_t start = a->transcript.items.count;
+        if (append_tool(&a->transcript, &call, false, a->info.provider)) {
+            redact_history(a, &a->transcript, start);
+            snprintf(prompt, sizeof prompt, TODO_AUTO_PROMPT, id);
+            a->protocol.io = protocol_io(a);
+            error = submit_prompt(a, prompt, false, ROW_NOTIFICATION);
+            a->protocol.io = (Agent_Protocol_IO){0};
+        } else {
+            history_error(a);
+            error = HISTORY_ERROR;
+        }
+    }
+    if (error) {
+        a->todo_dispatch_failed = true;
+        if (error != a->status) {
+            char message[AGENT_STATUS_CAP];
+            snprintf(message, sizeof message, "Could not start to-do #%" PRIu32 ": %s", id, error);
+            status(a, message);
+        }
+    }
     if (a->failed) stop_agent(a);
 }
 
@@ -1129,6 +1178,7 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     set_name(a, submitted_name(r->name));
     set_config(a, r);
     set_threshold(a, r->compact_threshold);
+    a->info.auto_claim_todos = r->auto_claim_todos != 0;
     status(a, AGENT_STATUS_STOPPED);
     return a;
 }
@@ -1147,6 +1197,8 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     }
     set_name(a, name);
     set_threshold(a, r->compact_threshold);
+    a->info.auto_claim_todos = r->auto_claim_todos != 0;
+    a->todo_dispatch_failed = false;
     if (restart) {
         a->auto_compact_attempted = false;
         bool running = a->info.running;
@@ -1437,6 +1489,13 @@ static const char *delete_agent_with_tasks(Agent_Manager *manager, Agent *agent)
 
 const Todo_Tree *agent_mcp_todos(const Agent_Manager *manager) { return &manager->todos; }
 
+const char *agent_mcp_todo_claim(Agent_Manager *manager, uint32_t caller, uint32_t id) {
+    if (!caller) return UNKNOWN_AGENT;
+    Todo_Change change = {.op = TODO_CLAIM, .id = id, .set_assignment = true, .assigned_to = caller};
+    // Both MCP requests and automatic dispatch run on the window thread under the workspace lock.
+    return agent_mcp_todo_change(manager, &change, &id);
+}
+
 const char *agent_mcp_todo_change(Agent_Manager *manager, const Todo_Change *change, uint32_t *id) {
     if (change->set_assignment && change->assigned_to && !find_agent(&manager->agents, change->assigned_to))
         return "Assigned agent not found in this project.";
@@ -1703,6 +1762,10 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             if (!read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold)) return false;
             r.compact_threshold = (uint32_t)threshold;
         }
+        if (json_object_object_get_ex(entry, STATE_AUTO_CLAIM_TODOS, &setting)) {
+            if (!json_object_is_type(setting, json_type_boolean)) return false;
+            r.auto_claim_todos = json_object_get_boolean(setting);
+        }
         Agent *a = create_agent(manager, &r, (uint32_t)id);
         if (!a || !import_transcript(&a->transcript, transcript, length, r.provider)) return false;
         a->tool_serial = serial;
@@ -1758,6 +1821,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_MODEL, json_object_new_string(a->info.model)) &&
         put(entry, STATE_THINKING, json_object_new_string(a->info.thinking)) &&
         put(entry, STATE_COMPACT_THRESHOLD, json_object_new_uint64(a->info.compact_threshold)) &&
+        put(entry, STATE_AUTO_CLAIM_TODOS, json_object_new_boolean(a->info.auto_claim_todos)) &&
         put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
@@ -1852,6 +1916,7 @@ static void agent_manager_tick(Agent_Manager *manager) {
         deliver_message(items[i]);
         // Wake only at an idle boundary. Do not interrupt a turn or a user question.
         deliver_background_notice(items[i]);
+        dispatch_todo(items[i], now);
     }
     Child **link = &manager->retired;
     while (*link) {

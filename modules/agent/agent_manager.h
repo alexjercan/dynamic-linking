@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 22u
+#define AGENT_MANAGER_STATE_VERSION 23u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -160,6 +160,7 @@ typedef struct {
     uint32_t compact_threshold; // CREATE/EDIT: token count; zero disables Clanker's threshold.
     uint32_t namespace_id, history_namespace; // Zero targets the active folder.
     uint64_t history_revision; // Rewind the snapshot if a committed event changed.
+    uint32_t auto_claim_todos; // CREATE/EDIT: whether to pick up project work when idle.
 } Agent_Request;
 
 typedef struct {
@@ -170,7 +171,7 @@ typedef struct {
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
     uint32_t waiting, parent_id; // Zero parent_id means no recorded parent.
-    uint32_t compact_threshold, collapsed;
+    uint32_t compact_threshold, collapsed, auto_claim_todos;
 } Agent_Summary;
 
 typedef struct {

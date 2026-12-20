@@ -48,6 +48,24 @@ const Todo *todo_next(const Todo_Tree *tree, const Todo *task, bool skip_childre
     return task ? todo_find(tree, task->sibling) : NULL;
 }
 
+static bool claimable(const Todo_Tree *tree, const Todo *task) {
+    if (task->assigned_to || task->status != TODO_PENDING || task->child) return false;
+    for (const Todo *parent = todo_find(tree, task->parent_id); parent; parent = todo_find(tree, parent->parent_id))
+        if (parent->status != TODO_PENDING && parent->status != TODO_IN_PROGRESS) return false;
+    return true;
+}
+
+uint32_t todo_claim_candidate(const Todo_Tree *tree, uint32_t agent) {
+    uint32_t candidate = 0;
+    const Todo *items = (const Todo *)tree->tasks.items;
+    for (size_t i = 0; i < tree->tasks.count; ++i) {
+        const Todo *task = items + i;
+        if (task->assigned_to == agent && task->status == TODO_IN_PROGRESS) return 0;
+        if (!candidate && claimable(tree, task)) candidate = task->id;
+    }
+    return candidate;
+}
+
 static bool rebuild(Todo_Tree *tree) {
     Todo *items = (Todo *)tree->tasks.items;
     tree->completed = tree->leaves = tree->first = 0;
@@ -106,6 +124,12 @@ const char *todo_apply(Todo_Tree *tree, const Todo_Change *change, uint32_t *id)
     if (change->op == TODO_TOGGLE_SECTION) { tree->collapsed = !tree->collapsed; return NULL; }
     Todo *t = find(tree, change->id);
     if (change->op != TODO_CREATE && !t) return "To-do not found in this project.";
+    if (change->op == TODO_CLAIM) {
+        if (!claimable(tree, t)) return "To-do cannot be claimed. It must be pending, unassigned, and ready to start.";
+        t->assigned_to = change->assigned_to;
+        t->status = TODO_IN_PROGRESS;
+        return NULL; // The tree and completed leaf counts are unchanged.
+    }
     if (change->op == TODO_TOGGLE_TASK) { t->collapsed = !t->collapsed; return NULL; }
     if (change->op == TODO_DELETE) {
         if (t->child && !change->recursive) return "This to-do has subtasks. Confirm recursive deletion.";

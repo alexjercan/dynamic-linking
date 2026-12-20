@@ -5,8 +5,13 @@ import json
 import os
 import subprocess
 
-from test_chat import ADD_FOLDER, CREATE, GET, STOP_CLOSE_FOLDER, chat_window, launches, prompt, request, until
-from test_mcp import CREATE_AGENT, DELETE_AGENT, Mcp, PI, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE
+from test_chat import (
+    ADD_FOLDER, CANCEL, CREATE, GET, PROMPT, STOP_CLOSE_FOLDER, chat_window, completed, launches, prompt, request,
+    until,
+)
+from test_mcp import (
+    CREATE_AGENT, DELETE_AGENT, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
+)
 from test_workspace import CONFIGS, start, state_file
 
 
@@ -170,10 +175,91 @@ def test_todos(work, display, state_home):
         assert create(resumed, "Stable ID after deletion") > deepest
 
 
+def test_todo_claim(work, display, state_home):
+    build = work / "build"
+    config = CONFIGS["pi"]
+    with start(work, display, "todo-claim", state_home):
+        env = os.environ | {"DISPLAY": f":{display}"}
+        window = subprocess.check_output(
+            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+        ).strip()
+
+        def xdo(*args):
+            subprocess.run(["xdotool", *args], env=env, check=True, timeout=5)
+
+        def click(x, y):
+            xdo("mousemove", "--window", window, str(x), str(y), "mousedown", "1",
+                "sleep", "0.12", "mouseup", "1", "sleep", "0.10")
+
+        first = request(build, CREATE, name=b"First", **config).id
+        second = request(build, CREATE, name=b"Second", **config).id
+        clients = [Mcp(build, 0, "pi"), Mcp(build, 1, "pi")]
+        client = clients[0]
+
+        def create(title, **fields):
+            return client.tool(TODO_CREATE, {"title": title, **fields})["id"]
+
+        def task(id):
+            return client.tool(TODO_GET, {"id": id})
+
+        contested = create("Contested")
+        # Both requests target the same snapshot. The service must accept exactly one.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = list(pool.map(lambda peer: peer.post("tools/call", {
+                "name": TODO_CLAIM, "arguments": {"id": contested},
+            })["result"], clients))
+        winners = [i for i, result in enumerate(claims) if not result.get("isError")]
+        assert len(winners) == 1
+        winner = (first, second)[winners[0]]
+        assert task(contested)["assigned_to"] == winner and task(contested)["status"] == "in_progress"
+        assert claims[winners[0]]["structuredContent"] == task(contested)
+        client.tool(TODO_UPDATE, {"id": contested, "status": "completed"})
+
+        branch = create("Blocked branch", status="blocked")
+        blocked = create("Under a blocked parent", parent_id=branch)
+        assigned = create("Assigned already", assigned_to=second)
+        terminal = create("Cancelled", status="cancelled")
+        for id in (branch, blocked, assigned, terminal, contested):
+            client.tool(TODO_CLAIM, {"id": id}, error=True)
+
+        held = create("Requires follow-up")
+        after = create("Finish automatically", description="Complete automatically")
+        assert not request(build, GET, first).agent(first).auto_claim_todos
+        assert task(held)["status"] == "pending"
+        assert request(build, PROMPT, first, prompt=b"Wait for cancellation").ok
+        until(lambda: b"Partial answer" in request(build, GET, first).transcript, "busy worker")
+        xdo("windowfocus", window)
+        click(929, 115)  # Edit the first agent.
+        click(630, 392)  # Enable Auto-claim to-dos.
+        xdo("keydown", "Return", "sleep", "0.10", "keyup", "Return")
+        until(lambda: request(build, GET, first).agent(first).auto_claim_todos, "save the worker setting")
+        assert task(held)["status"] == "pending"
+        assert request(build, CANCEL, first).ok
+        until(lambda: completed(build, first, f"Started to-do #{held}".encode()), "start the first eligible to-do")
+        assert task(held)["assigned_to"] == first and task(held)["status"] == "in_progress"
+        assert task(after)["status"] == "pending"
+        client.tool(TODO_UPDATE, {"id": held, "status": "completed"})
+        until(lambda: completed(build, first, f"Started to-do #{after}".encode()), "start the next to-do")
+        assert task(after)["status"] == "completed" and task(after)["assigned_to"] == first
+        assert task(blocked)["status"] == "pending" and "assigned_to" not in task(blocked)
+
+    launch_index = len(launches(build))
+    with start(work, display, "todo-claim-restored", state_home):
+        reopened = request(build, GET, first)
+        assert reopened.agent(first).auto_claim_todos and not reopened.agent(second).auto_claim_todos
+        client = Mcp(build, launch_index, "pi")
+        assert task(after)["status"] == "completed" and task(after)["assigned_to"] == first
+        new = create("New work", description="Complete automatically")
+        until(lambda: completed(build, first, f"Started to-do #{new}".encode()), "claim new work after reopening")
+        assert task(new)["status"] == "completed"
+
+
 def main():
     with chat_window() as (work, display, state_home):
         test_todos(work, display, state_home)
-    print("PASS: shared project to-dos, sidebar actions, nested progress, isolation, concurrent edits, and persistence")
+    with chat_window() as (work, display, state_home):
+        test_todo_claim(work, display, state_home)
+    print("PASS: project to-dos, sidebar actions, isolation, concurrent edits and claims, idle workers, and persistence")
 
 
 if __name__ == "__main__":

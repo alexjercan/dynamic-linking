@@ -153,6 +153,9 @@ static const char tool_list[] = "{\"" MCP_TOOLS "\":["
         "\"" TODO_PARENT "\":" SCHEMA_NULLABLE_ID ",\"" TODO_ROOT "\":" SCHEMA_ID "}},\"annotations\":{\"readOnlyHint\":true}},"
     "{\"name\":\"" TODO_GET_TOOL "\",\"description\":\"Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.\","
         SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]},\"annotations\":{\"readOnlyHint\":true}},"
+    "{\"name\":\"" TODO_CLAIM_TOOL "\",\"description\":\"Atomically assign a pending, unassigned leaf to-do to yourself and set it in progress. "
+        "Use this to pick up work. Proceed only if the claim succeeds.\","
+        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]}},"
     "{\"name\":\"" TODO_UPDATE_TOOL "\",\"description\":\"Update supplied fields on a shared project to-do. "
         "Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.\","
         SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "," SCHEMA_TODO_FIELDS "},\"required\":[\"" TODO_ID "\"]}},"
@@ -258,6 +261,7 @@ static bool read_edit(Json *args, size_t count, Agent_Request *r, const char **p
 
 static bool merge_edit(Agent_Request *r, const Agent_Summary *current, const char *provider) {
     r->compact_threshold = current->compact_threshold;
+    r->auto_claim_todos = current->auto_claim_todos;
     const char *separator = strcmp(current->provider, AGENT_PROVIDER_PI) == 0 ?
         strchr(current->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
     if (!r->name[0]) memcpy(r->name, current->name, sizeof r->name);
@@ -552,6 +556,12 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         const Todo *task = todo_find(tree, task_id);
         data = task ? todo_json(tree, task, true) : NULL;
         if (!task) error = "To-do not found in this project.";
+    } else if (!strcmp(name, TODO_CLAIM_TOOL)) {
+        uint32_t task_id = arg_id(args, TODO_ID);
+        if (count != 1 || !task_id) goto invalid;
+        error = agent_mcp_todo_claim(manager, caller, task_id);
+        const Todo_Tree *tree = agent_mcp_todos(manager);
+        data = error ? NULL : todo_json(tree, todo_find(tree, task_id), true);
     } else if (!strcmp(name, TODO_CREATE_TOOL) || !strcmp(name, TODO_UPDATE_TOOL) || !strcmp(name, TODO_DELETE_TOOL)) {
         Todo_Change change = {.created_by = caller};
         size_t known;

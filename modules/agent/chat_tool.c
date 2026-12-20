@@ -76,7 +76,8 @@ static Aids_String_Slice line_at(Aids_String_Slice text, size_t *at) {
 const char *chat_todo_tool(Aids_String_Slice name) {
     static const char *const prefixes[] = {"mcp__" AGENT_MCP_NAME "__", "mcp_" AGENT_MCP_NAME "_",
         AGENT_MCP_NAME "__", AGENT_MCP_NAME "_", AGENT_MCP_NAME ".", AGENT_MCP_NAME "/"};
-    static const char *const tools[] = {TODO_CREATE_TOOL, TODO_LIST_TOOL, TODO_GET_TOOL, TODO_UPDATE_TOOL, TODO_DELETE_TOOL};
+    static const char *const tools[] = {TODO_CREATE_TOOL, TODO_LIST_TOOL, TODO_GET_TOOL, TODO_CLAIM_TOOL,
+                                       TODO_UPDATE_TOOL, TODO_DELETE_TOOL};
     for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; ++i) if (starts(name, prefixes[i])) {
         size_t length = strlen(prefixes[i]);
         name.str += length;

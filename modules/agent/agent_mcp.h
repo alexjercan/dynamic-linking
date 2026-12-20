@@ -38,6 +38,7 @@ uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
 Background_Pool *agent_mcp_background(Agent_Manager *, uint32_t caller, const char **cwd);
 void agent_mcp_list(Agent_Manager *, Agent_Reply *);
 const Todo_Tree *agent_mcp_todos(const Agent_Manager *);
+const char *agent_mcp_todo_claim(Agent_Manager *, uint32_t caller, uint32_t id);
 const char *agent_mcp_todo_change(Agent_Manager *, const Todo_Change *, uint32_t *id);
 const char *agent_mcp_send(Agent_Manager *, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id);

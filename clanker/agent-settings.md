@@ -26,6 +26,19 @@ Usage limits are shown separately from health. Install a missing CLI and reopen
 Settings or the agent editor to check again. Saved agents keep their history and
 configuration if their CLI is missing.
 
+## Pick up to-dos when idle
+
+Open an agent's edit dialog and enable **Auto-claim to-dos**. This option is
+off by default. When the agent is running and idle, Clanker claims the oldest
+pending, unassigned to-do with no subtasks and starts a turn for it. To-dos
+under blocked, cancelled, or completed parent tasks are skipped.
+
+The worker takes one task at a time. It waits while any of its tasks are in
+progress and gives user questions, incoming messages, and background jobs
+priority. If a turn is interrupted, its task stays assigned and in progress.
+You can ask the agent to resume it, or set it to **Pending** and unassign it
+to put it back in the queue. Turning off the option stops future pickups.
+
 ## Choose a harness
 
 For GPT, select **Codex** and sign in with `codex login`. Clanker starts the

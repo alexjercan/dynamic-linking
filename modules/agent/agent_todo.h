@@ -9,6 +9,7 @@
 #define TODO_CREATE_TOOL "todo_create"
 #define TODO_LIST_TOOL "todo_list"
 #define TODO_GET_TOOL "todo_get"
+#define TODO_CLAIM_TOOL "todo_claim"
 #define TODO_UPDATE_TOOL "todo_update"
 #define TODO_DELETE_TOOL "todo_delete"
 #define TODO_ID "id"
@@ -24,7 +25,7 @@
 #define TODO_LIMIT 512
 
 typedef enum { TODO_PENDING, TODO_IN_PROGRESS, TODO_COMPLETED, TODO_BLOCKED, TODO_CANCELLED, TODO_STATUS_COUNT } Todo_Status;
-typedef enum { TODO_CREATE, TODO_UPDATE, TODO_DELETE, TODO_TOGGLE_TASK, TODO_TOGGLE_SECTION } Todo_Operation;
+typedef enum { TODO_CREATE, TODO_CLAIM, TODO_UPDATE, TODO_DELETE, TODO_TOGGLE_TASK, TODO_TOGGLE_SECTION } Todo_Operation;
 
 typedef struct {
     uint32_t id, parent_id, assigned_to, created_by;
@@ -60,6 +61,7 @@ const char *todo_status_label(Todo_Status);
 bool todo_parse_status(const char *, Todo_Status *);
 const Todo *todo_find(const Todo_Tree *, uint32_t id);
 const Todo *todo_next(const Todo_Tree *, const Todo *, bool skip_children);
+uint32_t todo_claim_candidate(const Todo_Tree *, uint32_t agent);
 bool todo_clone(Todo_Tree *out, const Todo_Tree *source);
 void todo_clear(Todo_Tree *);
 const char *todo_apply(Todo_Tree *, const Todo_Change *, uint32_t *id);
