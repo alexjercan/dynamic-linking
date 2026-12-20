@@ -94,6 +94,8 @@ def test_reload(work, display):
                 "{source} -o {output} -Lbuild -lclanker_test -lraylib\n",
             )
             wait_for(app, log, "overlay.cpp: Activated generation 1")
+            checked_at = wait_for(app, log, "Rejected malformed overlay registrations")
+            wait_for(app, log, "overlay.cpp: active (module running)", checked_at)
             wait_for(app, log, "Overlay width: 44")
 
             publish(header, "#error intentional test failure\n")

@@ -476,6 +476,14 @@ typedef struct {
     bool pending;
 } Command_Queue;
 
+static bool valid_strings(const char *const *items, size_t count) {
+    if (count != 0 && items == NULL) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (items[i] == NULL) return false;
+    }
+    return true;
+}
+
 static const char **copy_strings(const char *const *items, size_t count) {
     if (count == 0) return NULL;
     const char **copy = calloc(count, sizeof *copy);
@@ -492,14 +500,15 @@ static void free_strings(const char *const *items, size_t count) {
 static bool queue_command(void *context, const struct ClankerCommand *command) {
     Command_Queue *queue = context;
     if (queue->pending || command == NULL) return false;
-    queue->command = *command;
+    struct ClankerCommand queued = *command;
     switch (command->kind) {
     case CLANKER_REGISTER:
     case CLANKER_REREGISTER: {
         const struct ClankerRegistration *spec = &command->registration;
-        if (spec->file_count == 0 || spec->files == NULL ||
-            (spec->arg_count != 0 && (spec->args == NULL || spec->compiler == NULL))) return false;
-        struct ClankerRegistration *copy = &queue->command.registration;
+        if (spec->file_count == 0 || (spec->arg_count != 0 && spec->compiler == NULL) ||
+            !valid_strings(spec->files, spec->file_count) ||
+            !valid_strings(spec->args, spec->arg_count)) return false;
+        struct ClankerRegistration *copy = &queued.registration;
         copy->files = copy_strings(spec->files, spec->file_count);
         copy->args = copy_strings(spec->args, spec->arg_count);
         if (spec->compiler != NULL) copy->compiler = copy_string(spec->compiler);
@@ -508,13 +517,14 @@ static bool queue_command(void *context, const struct ClankerCommand *command) {
     case CLANKER_RELOAD:
     case CLANKER_UNREGISTER:
         if (command->source == NULL || command->source[0] == '\0') return false;
-        queue->command.source = copy_string(command->source);
+        queued.source = copy_string(command->source);
         break;
     case CLANKER_STATUS:
         break;
     default:
         return false;
     }
+    queue->command = queued;
     queue->pending = true;
     return true;
 }
