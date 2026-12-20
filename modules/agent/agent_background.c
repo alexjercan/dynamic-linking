@@ -110,8 +110,8 @@ static void poll_job(Background_Job *job, int64_t now) {
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && errno == EAGAIN && !job->exited) break;
-        if (n < 0 && errno != EAGAIN) {
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n < 0) {
             snprintf(job->error, sizeof job->error, "Could not read output: %s", strerror(errno));
             if (job->outcome == RUNNING || job->outcome == EXITED) request_stop(job, FAILED);
         }
