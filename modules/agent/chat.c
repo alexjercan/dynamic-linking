@@ -128,6 +128,9 @@ enum {
 #define FIELD_PADDING 4
 #define CONTROL_FADE_RATE 12.0f
 #define CARET_PERIOD 1.0
+#define PROVIDER_ERROR_HTTP_PREFIX "HTTP "
+#define PROVIDER_ERROR_BODY_PREFIX ": "
+#define PROVIDER_ERROR_CODE_KEY "code"
 
 // Palette: https://github.com/blazkowolf/gruber-darker.nvim
 
@@ -4452,11 +4455,11 @@ typedef struct {
 } Provider_Error;
 
 static int provider_http_code(Aids_String_Slice text) {
-    static const char prefix[] = "HTTP ";
+    const size_t prefix_length = sizeof PROVIDER_ERROR_HTTP_PREFIX - 1;
     aids_string_slice_trim_left(&text);
-    if (aids_string_slice_starts_with(&text, aids_string_slice_from_cstr(prefix))) {
-        text.str += sizeof prefix - 1;
-        text.len -= sizeof prefix - 1;
+    if (aids_string_slice_starts_with(&text, aids_string_slice_from_cstr(PROVIDER_ERROR_HTTP_PREFIX))) {
+        text.str += prefix_length;
+        text.len -= prefix_length;
     }
     if (text.len < 3 || text.str[0] < '4' || text.str[0] > '5' ||
         text.str[1] < '0' || text.str[1] > '9' || text.str[2] < '0' || text.str[2] > '9' ||
@@ -4470,14 +4473,14 @@ static Provider_Error describe_provider_error(const char *status) {
     aids_string_slice_trim_left(&text);
     int code = provider_http_code(text);
     // The status buffer can truncate a JSON body. Read the HTTP prefix without parsing or displaying the body.
-    const char *separator = strstr(status, ": {");
-    const char *body = separator ? separator + 2 : text.len && text.str[0] == '{' ? (const char *)text.str : NULL;
+    const char *separator = strstr(status, PROVIDER_ERROR_BODY_PREFIX "{");
+    const char *body = separator ? separator + sizeof PROVIDER_ERROR_BODY_PREFIX - 1 :
+                       text.len && text.str[0] == '{' ? (const char *)text.str : NULL;
     if (!code && separator && separator - status >= 3 && (separator - status == 3 || separator[-4] == ' '))
         code = provider_http_code(aids_string_slice_from_cstr(separator - 3));
     if (!code && body) {
-        static const char error_code_key[] = "code";
         json_object *root = json_tokener_parse(body), *field;
-        if (json_object_object_get_ex(root, error_code_key, &field) && json_object_is_type(field, json_type_int)) {
+        if (json_object_object_get_ex(root, PROVIDER_ERROR_CODE_KEY, &field) && json_object_is_type(field, json_type_int)) {
             int value = json_object_get_int(field);
             if (value >= 400 && value < 600) code = value;
         }
@@ -4509,7 +4512,7 @@ static Provider_Error describe_provider_error(const char *status) {
 static int layout_error_details(Provider_Error error, const Agent_Summary *agent, int x, int y, int width, bool draw) {
     const int gap = 6, key_width = 72;
     char status[24] = {0}, provider[AGENT_MODEL_CAP] = {0};
-    if (error.code) snprintf(status, sizeof status, "HTTP %d", error.code);
+    if (error.code) snprintf(status, sizeof status, PROVIDER_ERROR_HTTP_PREFIX "%d", error.code);
     Model_Info model = model_info(agent);
     if (agent->provider[0]) snprintf(provider, sizeof provider, "%.*s", (int)model.provider.len,
                                      (const char *)model.provider.str);
