@@ -156,6 +156,7 @@ typedef struct {
 
 typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
+    struct json_object *payload;
     int y, height, markdown_rows;
     enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES } kind;
     union {
@@ -174,6 +175,7 @@ static int enlarged_file_scroll;
 static void close_enlarged_file(void);
 static struct { char text[PATH_MAX]; int x, y; } file_tip;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
+static Aids_String_Builder fitted_text = {.items.item_size = 1};
 static Aids_Array transcript_glyphs = {.item_size = sizeof(Markdown_Glyph)};
 static Aids_String_Builder transcript_tool_text = {.items.item_size = 1};
 static int transcript_layout_width, transcript_height;
@@ -430,6 +432,12 @@ static Model_Info model_info(const Agent_Summary *agent) {
     return (Model_Info){aids_string_slice_from_cstr("n/a"), agent->model};
 }
 
+static void trim_transcript_rows(size_t count) {
+    Transcript_Row *rows = (Transcript_Row *)transcript_rows.items;
+    for (size_t i = count; i < transcript_rows.count; ++i) json_object_put(rows[i].payload);
+    transcript_rows.count = count;
+}
+
 void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
@@ -446,7 +454,9 @@ void clanker_chat_shutdown(void) {
     aids_string_builder_free(&draft);
     free_composer_layouts();
     for (size_t i = 0; i < COUNT_OF(question_answers); ++i) aids_string_builder_free(&question_answers[i].text);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
+    aids_string_builder_free(&fitted_text);
     aids_array_free(&group_overrides);
     aids_array_free(&job_panels);
     aids_array_free(&transcript_glyphs);
@@ -500,6 +510,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         notice = "Dictation stopped because the active text field changed.";
     }
     if (switched) {
+        trim_transcript_rows(0);
         message_selection = (Message_Selection){0};
         question_draft_id = 0;
         all_tools_open = false;
@@ -788,7 +799,6 @@ static Chat_Message next_message(const char **cursor) {
 }
 
 typedef struct {
-    struct json_object *payload;
     const char *from, *to;
     Aids_String_Slice body;
 } Peer_Display;
@@ -798,15 +808,25 @@ static const char *peer_field(struct json_object *payload, const char *key) {
     return json_object_is_type(field, json_type_string) ? json_object_get_string(field) : NULL;
 }
 
-static Peer_Display peer_display(Chat_Message event) {
+static struct json_object *parse_transcript_payload(Aids_String_Slice text) {
+    if (!text.len || text.len > INT_MAX) return NULL;
+    struct json_tokener *parser = json_tokener_new();
+    if (!parser) return NULL;
+    json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    struct json_object *payload = json_tokener_parse_ex(parser, (const char *)text.str, (int)text.len);
+    bool ok = json_tokener_get_error(parser) == json_tokener_success &&
+              json_tokener_get_parse_end(parser) == text.len;
+    json_tokener_free(parser);
+    if (ok) return payload;
+    json_object_put(payload);
+    return NULL;
+}
+
+static Peer_Display peer_display(struct json_object *payload) {
     Peer_Display peer = {0};
-    char *text;
-    if (aids_string_slice_to_cstr(&event.text, &text) != AIDS_OK) return peer;
-    peer.payload = json_tokener_parse(text);
-    free(text);
-    peer.from = peer_field(peer.payload, AGENT_PEER_SENDER);
-    peer.to = peer_field(peer.payload, AGENT_PEER_RECIPIENT);
-    const char *body = peer_field(peer.payload, AGENT_PEER_TEXT);
+    peer.from = peer_field(payload, AGENT_PEER_SENDER);
+    peer.to = peer_field(payload, AGENT_PEER_RECIPIENT);
+    const char *body = peer_field(payload, AGENT_PEER_TEXT);
     if (body) peer.body = aids_string_slice_from_cstr(body);
     return peer;
 }
@@ -1102,22 +1122,27 @@ static File_Row_State *toggle_file_chip(size_t byte, int index) {
 }
 
 static struct json_object *file_references(Chat_Message message) {
-    char *text;
-    if (aids_string_slice_to_cstr(&message.text, &text) != AIDS_OK) return NULL;
-    struct json_object *paths = json_tokener_parse(text);
-    free(text);
-    if (json_object_is_type(paths, json_type_array) &&
-        json_object_array_length(paths) > 0 && json_object_array_length(paths) <= AGENT_ATTACHMENT_LIMIT) return paths;
-    json_object_put(paths);
-    return NULL;
+    struct json_object *paths = parse_transcript_payload(message.text);
+    if (!json_object_is_type(paths, json_type_array) ||
+        !json_object_array_length(paths) || json_object_array_length(paths) > AGENT_ATTACHMENT_LIMIT) {
+        json_object_put(paths);
+        return NULL;
+    }
+    for (size_t i = 0; i < json_object_array_length(paths); ++i) {
+        struct json_object *entry = json_object_array_get_idx(paths, i);
+        if (json_object_is_type(entry, json_type_string)) {
+            const char *path = json_object_get_string(entry);
+            size_t len = (size_t)json_object_get_string_len(entry);
+            if (len < PATH_MAX && strlen(path) == len && platform_path_is_absolute(path)) continue;
+        }
+        // Keep the original indexes for chip selection.
+        json_object_array_put_idx(paths, i, NULL);
+    }
+    return paths;
 }
 
 static const char *file_reference(struct json_object *paths, size_t i) {
-    struct json_object *entry = json_object_array_get_idx(paths, i);
-    if (!json_object_is_type(entry, json_type_string)) return NULL;
-    const char *path = json_object_get_string(entry);
-    size_t len = (size_t)json_object_get_string_len(entry);
-    return platform_path_is_absolute(path) && len < PATH_MAX && strlen(path) == len ? path : NULL;
+    return json_object_get_string(json_object_array_get_idx(paths, i));
 }
 
 static bool file_hover(Rectangle r, int top, int bottom, bool enabled) {
@@ -1424,8 +1449,8 @@ static int layout_file_preview(const char *path, int x, int y, int width, int ma
     return header + body;
 }
 
-static int layout_file_row(Chat_Message message, size_t byte, int y, int top, int bottom, bool draw) {
-    struct json_object *paths = file_references(message);
+static int layout_file_row(struct json_object *paths, bool inline_preview, size_t byte,
+                           int y, int top, int bottom, bool draw) {
     int height = ui(FILE_CHIP_HEIGHT), gap = ui(FILE_CHIP_GAP), pad = ui(FILE_CHIP_PAD);
     if (!paths) {
         if (draw) fitted_label("Invalid file reference.", chat_margin + pad, y + height / 2,
@@ -1434,11 +1459,11 @@ static int layout_file_row(Chat_Message message, size_t byte, int y, int top, in
     }
     File_Row_State *state = file_row_state(byte, false);
     size_t count = json_object_array_length(paths);
-    int selected = message.inline_preview ? 0 : state ? state->selected : -1;
+    int selected = inline_preview ? 0 : state ? state->selected : -1;
     int x = chat_margin, right = x + chat_width, dy = 0;
     bool enabled = draw && !chat_modal_open() && !transcript_scroll.over_resume &&
                    (sidebar_open || !CheckCollisionPointRec(GetMousePosition(), sidebar_toggle()));
-    if (!message.inline_preview) {
+    if (!inline_preview) {
         for (size_t i = 0; i < count; ++i) {
             const char *path = file_reference(paths, i);
             if (!path) continue;
@@ -1474,7 +1499,6 @@ static int layout_file_row(Chat_Message message, size_t byte, int y, int top, in
                                       draw, enabled, false, state ? &state->scroll : NULL) + gap;
         }
     }
-    json_object_put(paths);
     return dy > 0 ? dy : height + gap;
 }
 
@@ -1715,7 +1739,7 @@ static void draw_peer_row(Chat_Message event, const Transcript_Row *row, int y, 
     Rectangle box = {chat_margin, y, chat_width, header};
     bool expanded = tool_is_open(event.tool_serial);
     bool hover = tool_row_hover(box, top, bottom);
-    Peer_Display peer = peer_display(event);
+    Peer_Display peer = peer_display(row->payload);
     bool expandable = peer.body.len != 0;
     if (hover && expandable) {
         over_control = true;
@@ -1735,7 +1759,6 @@ static void draw_peer_row(Chat_Message event, const Transcript_Row *row, int y, 
         DrawRectangle(chat_margin, y + header, chat_width, 1, tool_rule);
     }
     draw_tool_border(y, row->height, last);
-    json_object_put(peer.payload);
 }
 
 static int layout_tool_row(Chat_Message message, Aids_String_Slice details, const Tool_Display *info,
@@ -1812,10 +1835,8 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
         const char *latest = transcript_text + active_byte;
         Chat_Message call = next_message(&latest);
         if (call.peer) {
-            Peer_Display peer = peer_display(call);
             draw_tool_icon(TOOL_MAIL, x + TOOL_ICON_SLOT * 3 / 2, cy);
-            draw_peer_route(peer, target_x, cy, target_right - target_x);
-            json_object_put(peer.payload);
+            draw_peer_route(peer_display(row->payload), target_x, cy, target_right - target_x);
         } else {
             Tool_Icon icon = chat_tool_icon(call.tool_name);
             draw_tool_icon(icon, x + TOOL_ICON_SLOT * 3 / 2, cy);
@@ -1906,7 +1927,10 @@ static void draw_transcript_resume(Rectangle button, bool hover) {
 }
 
 static bool append_transcript_row(const Transcript_Row *row) {
-    if (row->height > INT_MAX - row->y || aids_array_append(&transcript_rows, row) != AIDS_OK) return false;
+    if (row->height > INT_MAX - row->y || aids_array_append(&transcript_rows, row) != AIDS_OK) {
+        json_object_put(row->payload);
+        return false;
+    }
     transcript_height = row->y + row->height;
     return true;
 }
@@ -1943,13 +1967,17 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
             Aids_String_Slice details = call.tool_len ? aids_string_slice_from_parts(
                 transcript_tool_text.items.items + call.tool_at, call.tool_len) : (Aids_String_Slice){0};
             if (message.peer) {
+                call.payload = parse_transcript_payload(message.text);
                 call.height = ui(TOOL_ROW_HEIGHT);
                 if (tool_is_open(message.tool_serial)) {
-                    Peer_Display peer = peer_display(message);
+                    Peer_Display peer = peer_display(call.payload);
                     call.markdown_rows = chat_markdown_layout(peer.body, bubble_columns(), &transcript_glyphs);
-                    json_object_put(peer.payload);
                     int padding = 2 * ui(BUBBLE_PADDING);
-                    if (call.markdown_rows < 0 || call.markdown_rows > (INT_MAX - call.height - padding) / editing.line_height) return false;
+                    if (call.markdown_rows < 0 ||
+                        call.markdown_rows > (INT_MAX - call.height - padding) / editing.line_height) {
+                        json_object_put(call.payload);
+                        return false;
+                    }
                     if (call.markdown_rows) call.height += call.markdown_rows * editing.line_height + padding;
                     call.glyph_count = transcript_glyphs.count - call.glyph_at;
                 }
@@ -1970,6 +1998,11 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
     }
     group.state = pending_peer || (live && (trailing || running)) ? AGENT_TOOL_RUNNING : failed ? AGENT_TOOL_FAILED :
                   unfinished || running ? AGENT_TOOL_UNFINISHED : AGENT_TOOL_COMPLETE;
+    if (group.state == AGENT_TOOL_RUNNING) {
+        const char *active = text + (group.latest_running == SIZE_MAX ? group.latest : group.latest_running);
+        Chat_Message call = next_message(&active);
+        if (call.peer) head.payload = parse_transcript_payload(call.text);
+    }
     head.group = group;
     // Expanded headers precede their children in the layout cache. Keep row ends sorted.
     if (!group.expanded) head.end = (size_t)(*cursor - text);
@@ -2002,7 +2035,7 @@ static bool measure_transcript(const char *text, int top, int bottom) {
             transcript_height = last.y + last.height;
         }
     }
-    transcript_rows.count = keep;
+    trim_transcript_rows(keep);
     for (const char *p = text + byte; *p;) {
         Transcript_Row row = {.byte = (size_t)(p - text), .y = transcript_height,
                               .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count};
@@ -2029,7 +2062,8 @@ static bool measure_transcript(const char *text, int top, int bottom) {
         if (message.files) {
             row.kind = TRANSCRIPT_FILES;
             if (previous_tool) row.y += ui(BUBBLE_GAP);
-            row.height = layout_file_row(message, row.byte, 0, top, bottom, false);
+            row.payload = file_references(message);
+            row.height = layout_file_row(row.payload, message.inline_preview, row.byte, 0, top, bottom, false);
             if (!append_transcript_row(&row)) goto failed;
             previous_tool = true;
             continue;
@@ -2051,6 +2085,7 @@ static bool measure_transcript(const char *text, int top, int bottom) {
     return true;
 
 failed:
+    trim_transcript_rows(0);
     transcript_dirty_at = 0;
     notice = "Could not lay out chat transcript.";
     return false;
@@ -2152,7 +2187,9 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
 static void draw_transcript(int top, int bottom) {
     transcript_scroll.over_resume = false;
     const char *text = (const char *)transcript.items.items;
-    if (bottom <= top || !transcript.items.count || !*text) {
+    bool empty = !transcript.items.count || !*text;
+    if (bottom <= top || empty) {
+        if (empty) trim_transcript_rows(0);
         transcript_scroll.dragging = false;
         message_selection.dragging = false;
         return;
@@ -2199,7 +2236,8 @@ static void draw_transcript(int top, int bottom) {
             if (message.peer) draw_peer_row(message, row, y, top, bottom, first_tool, last_tool);
             else layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
         } else if (row->kind == TRANSCRIPT_FILES) {
-            if (!enlarged_file[0] && y + row->height > top) layout_file_row(message, row->byte, y, top, bottom, true);
+            if (!enlarged_file[0] && y + row->height > top)
+                layout_file_row(row->payload, message.inline_preview, row->byte, y, top, bottom, true);
         } else draw_markdown_bubble(message, row, y, top, bottom);
     }
     draw_file_tip(chat_margin, chat_width, top, bottom);
@@ -2237,27 +2275,46 @@ static void label(const char *text, int x, int cy, int size, Color color) {
     DrawTextEx(chat_fonts[size], text, (Vector2){x, cy - size / 2}, size, 0, color);
 }
 
-static void fitted_label(const char *text, int x, int cy, int width, int size, Color color) {
-    if (width <= 0) return;
+static const char *fit_label(const char *text, Font font, int width, int size) {
+    if (width <= 0) return NULL;
+    if (!font.texture.id || !*text) return text;
     static const char ellipsis[] = "\xe2\x80\xa6";
-    if (text_width(text, size) <= width) {
-        label(text, x, cy, size, color);
-    } else {
-        if (width < text_width(ellipsis, size)) return;
-        // Fit complete codepoints before the ellipsis.
-        char shortened[AGENT_STATUS_CAP + sizeof ellipsis];
-        size_t at = strlen(text);
-        do {
-            at = editor_prev_char(text, at);
-            if (at + sizeof ellipsis > sizeof shortened) continue;
-            memcpy(shortened, text, at);
-            memcpy(shortened + at, ellipsis, sizeof ellipsis);
-            if (text_width(shortened, size) <= width) {
-                label(shortened, x, cy, size, color);
-                return;
-            }
-        } while (at);
+    // MeasureTextEx sums glyph advances at zero spacing and uses the widest line.
+    float limit = (width + 0.5f) * font.baseSize / size;
+    float tail = MeasureTextEx(font, ellipsis, font.baseSize, 0).x;
+    float line = 0, widest = 0;
+    const char *end = text;
+    for (const char *p = text; *p;) {
+        int bytes;
+        int codepoint = GetCodepointNext(p, &bytes);
+        p += bytes;
+        if (codepoint == '\n') {
+            if (line > widest) widest = line;
+            if (widest >= limit) break;
+            line = 0;
+        } else {
+            int i = GetGlyphIndex(font, codepoint);
+            const GlyphInfo *glyph = &font.glyphs[i];
+            line += glyph->advanceX > 0 ? glyph->advanceX : font.recs[i].width + glyph->offsetX;
+        }
+        if (line + tail < limit) end = p;
     }
+    if (widest < limit && line < limit) return text;
+    if (tail >= limit) return NULL;
+    aids_string_builder_clear(&fitted_text);
+    Aids_String_Slice prefix = aids_string_slice_from_parts((const unsigned char *)text, (size_t)(end - text));
+    if (aids_string_builder_append_slice(&fitted_text, prefix) != AIDS_OK ||
+        aids_string_builder_append_slice(&fitted_text, aids_string_slice_from_parts(
+            (const unsigned char *)ellipsis, sizeof ellipsis)) != AIDS_OK) {
+        notice = "Could not fit a label.";
+        return NULL;
+    }
+    return (const char *)fitted_text.items.items;
+}
+
+static void fitted_label(const char *text, int x, int cy, int width, int size, Color color) {
+    const char *fitted = fit_label(text, chat_fonts[size], width, size);
+    if (fitted) label(fitted, x, cy, size, color);
 }
 
 static bool control_hover(Rectangle box, bool enabled) {
@@ -3996,6 +4053,17 @@ static Provider_Error describe_provider_error(const char *status) {
     }
 }
 
+static Provider_Error cached_provider_error(const char *status) {
+    static char previous[AGENT_STATUS_CAP];
+    static Provider_Error error;
+    if (!status) return (Provider_Error){0};
+    if (strcmp(status, previous) != 0) {
+        error = describe_provider_error(status);
+        snprintf(previous, sizeof previous, "%s", status);
+    }
+    return error;
+}
+
 static int layout_error_details(Provider_Error error, const Agent_Summary *agent, int x, int y, int width, bool draw) {
     const int gap = 6, key_width = 72;
     char status[24] = {0}, provider[AGENT_MODEL_CAP] = {0};
@@ -4757,7 +4825,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     }
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
-    Provider_Error error = describe_provider_error(status == view.status || status == action_status ? status : NULL);
+    Provider_Error error = cached_provider_error(status == view.status || status == action_status ? status : NULL);
     int status_height = error.summary ? layout_provider_error(error, agent, 0, false, false) : status ? editing.line_height : 0;
     int status_y = meta_top - ui(STATUS_GAP) - status_height;
     Job_Panel_Layout jobs = {0};

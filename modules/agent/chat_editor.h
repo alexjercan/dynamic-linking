@@ -36,6 +36,7 @@ typedef struct { size_t start, end; } Text_Row;
 typedef struct {
     Aids_Array storage;
     Text_Row *rows;
+    Text_Row single_row;
     const Aids_String_Builder *source;
     uint64_t revision;
     int count, columns, visible, max_visible;
@@ -54,7 +55,6 @@ static inline Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
 const char *editor_buffer_text(Text_Buffer field);
 void editor_clear_text(Editor_Context *context, Aids_String_Builder *text);
 size_t editor_next_char(const char *text, size_t pos);
-size_t editor_prev_char(const char *text, size_t pos);
 bool editor_replace_selection(Editor_Context *context, Editor *e, Text_Buffer field, Aids_String_Slice insert);
 bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, int y, int width, bool multiline,
                    const Aids_String_Builder *source);

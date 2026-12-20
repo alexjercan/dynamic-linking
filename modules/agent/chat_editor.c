@@ -55,7 +55,7 @@ size_t editor_next_char(const char *text, size_t pos) {
     return pos + (size_t)bytes;
 }
 
-size_t editor_prev_char(const char *text, size_t pos) {
+static size_t editor_prev_char(const char *text, size_t pos) {
     if (pos > 0) {
         do { --pos; } while (pos > 0 && ((unsigned char)text[pos] & 0xc0) == 0x80);
     }
@@ -173,6 +173,12 @@ static void paste(Editor_Context *context, Editor *e, Text_Buffer field, bool mu
 }
 
 static bool reflow_field(Editor_Context *context, Text_Layout *l, const char *text, bool multiline) {
+    if (!multiline && !strchr(text, '\n')) {
+        l->single_row = (Text_Row){0, strlen(text)};
+        l->rows = &l->single_row;
+        l->count = 1;
+        return true;
+    }
     size_t start = 0, end = 0;
     l->count = 0;
     for (size_t col = 0;;) {

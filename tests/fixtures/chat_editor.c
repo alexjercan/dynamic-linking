@@ -490,6 +490,11 @@ static void test_provider_errors(void) {
     assert(!strcmp(rate.hint, "Try again shortly.") && strstr(rate.cause, "temporarily"));
     assert(describe_provider_error("Could not resume pi session: 429: {\"metadata\":").code == 429);
     assert(describe_provider_error("{\"code\":503,\"message\":\"private detail\"}").code == 503);
+    char status[] = "{\"code\":503}";
+    assert(cached_provider_error(status).code == 503);
+    assert(cached_provider_error(status).code == 503);
+    status[8] = '4';
+    assert(cached_provider_error(status).code == 403);
     Provider_Error unknown = describe_provider_error("{\"message\":\"private detail\"}");
     assert(!unknown.code && !strcmp(unknown.summary, "Provider request failed."));
     assert(!strcmp(describe_provider_error("HTTP 403 Forbidden").summary, "Access denied."));
@@ -689,6 +694,7 @@ static void test_compact_tool_group(void) {
     assert(transcript_rows.count == 6 && !rows[1].group.expanded);
     view.history_end = 0;
     aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
 }
 
@@ -726,6 +732,7 @@ static void test_markdown_transcript(void) {
     copied_message.until = 0;
     mouse_pressed = false;
     aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
 }
 
@@ -762,6 +769,7 @@ static void test_message_selection(void) {
     mouse_pressed = ctrl = false;
     key = 0;
     aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
 
     Aids_Array glyphs = {.item_size = sizeof(Markdown_Glyph)};
@@ -791,7 +799,8 @@ static void test_peer_transcript(void) {
     size_t incoming_byte = (size_t)(cursor - text);
     Chat_Message incoming = next_message(&cursor);
     assert(incoming.peer && !incoming.peer_out && incoming.tool_state == AGENT_TOOL_COMPLETE);
-    Peer_Display peer = peer_display(incoming);
+    struct json_object *payload = parse_transcript_payload(incoming.text);
+    Peer_Display peer = peer_display(payload);
     assert(!strcmp(peer.from, "Worker") && !strcmp(peer.to, "Clanker"));
     assert(peer.body.len == strlen("**Ready**\nDetails"));
     Rectangle button = message_copy_button(20);
@@ -801,7 +810,7 @@ static void test_peer_transcript(void) {
     assert(!strcmp(clipboard, "**Ready**\nDetails"));
     mouse_pressed = false;
     copied_message.until = 0;
-    json_object_put(peer.payload);
+    json_object_put(payload);
     assert(next_message(&cursor).tool_serial == 6);
     size_t outgoing_byte = (size_t)(cursor - text);
     Chat_Message outgoing = next_message(&cursor);
@@ -812,10 +821,12 @@ static void test_peer_transcript(void) {
     assert(measure_transcript(text, 0, 300) && transcript_rows.count == 2);
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
     assert(rows[1].group.count == 3 && rows[1].group.latest == outgoing_byte && rows[1].group.state == AGENT_TOOL_RUNNING);
+    assert(!strcmp(peer_display(rows[1].payload).to, "Worker"));
     toggle_group(5, incoming_byte);
     assert(measure_transcript(text, 0, 300) && transcript_rows.count == 5);
     rows = (const Transcript_Row *)transcript_rows.items;
     assert(rows[2].markdown_rows == 0 && rows[2].height == ui(TOOL_ROW_HEIGHT));
+    assert(!strcmp(peer_display(rows[2].payload).from, "Worker"));
     toggle_tool_details(5);
     assert(measure_transcript(text, 0, 300));
     rows = (const Transcript_Row *)transcript_rows.items;
@@ -827,6 +838,7 @@ static void test_peer_transcript(void) {
     assert(rows[2].markdown_rows == 0);
     group_overrides.count = 0;
     aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
 }
 
@@ -836,7 +848,7 @@ static void test_file_transcript(void) {
         AGENT_TRANSCRIPT_TOOL "1 Read [Done]\nsource.c\n"
         AGENT_TRANSCRIPT_ATTACH "[\"/tmp/source.c\",\"/tmp/notes.md\"]"
         AGENT_TRANSCRIPT_TOOL "2 Write [Done]\nnotes.md\n"
-        AGENT_TRANSCRIPT_PREVIEW "[\"/tmp/notes.md\"]"
+        AGENT_TRANSCRIPT_PREVIEW "[\"/tmp/notes.md\",\"relative.txt\"]"
         AGENT_TRANSCRIPT_ASSISTANT "Ready";
     transcript_dirty_at = 0;
     chat_width = 180;
@@ -847,12 +859,21 @@ static void test_file_transcript(void) {
     assert(rows[2].kind == TRANSCRIPT_FILES);
     assert(rows[3].kind == TRANSCRIPT_GROUP && rows[3].group.count == 1);
     assert(rows[4].kind == TRANSCRIPT_FILES && rows[4].height > ui(FILE_CHIP_HEIGHT));
+    struct json_object *cached = json_object_get(rows[2].payload);
+    assert(!strcmp(file_reference(cached, 0), "/tmp/source.c"));
+    assert(!file_reference(rows[4].payload, 1));
+    transcript_dirty_at = rows[4].byte;
+    assert(measure_transcript(text, 0, 300));
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].payload == cached);
     size_t attach = rows[2].byte;
     int collapsed = rows[2].height;
     assert(!file_row_state(attach, false));
     assert(toggle_file_chip(attach, 0)->selected == 0);
     assert(measure_transcript(text, 0, 300));
     rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[2].payload != cached);
+    json_object_put(cached);
     int expanded = rows[2].height;
     assert(expanded > collapsed);
     assert(toggle_file_chip(attach, 1)->selected == 1);
@@ -865,6 +886,7 @@ static void test_file_transcript(void) {
     assert(rows[2].height == collapsed);
     file_states.count = 0;
     aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
     aids_array_free(&transcript_rows);
 }
 
@@ -932,6 +954,33 @@ static void test_chat_cell_spacing(void) {
     Font font = {.baseSize = CHAT_TEXT_SIZE, .glyphCount = 1, .texture.id = 1, .recs = &rect, .glyphs = &glyph};
     assert(chat_cell_advance(font) == glyph.advanceX);
     assert(3 * chat_cell_advance(font) == (int)MeasureTextEx(font, "MMM", CHAT_TEXT_SIZE, 0).x);
+}
+
+static void test_fixed_editor_layout(void) {
+    Text_Layout field = {.rect.height = 30};
+    assert(editor_layout(&editing, &field, "caf\xc3\xa9", 7, 100, false, NULL));
+    assert(field.count == 1 && field.rows == &field.single_row && field.rows[0].end == 5);
+    assert(field.rect.y == 7 && field.rect.height == 30 && !field.storage.items);
+    assert(editor_layout(&editing, &field, "two\nlines", 7, 100, false, NULL));
+    assert(field.count == 2 && field.visible == 1);
+    editor_free_layout(&field);
+}
+
+static void test_fitted_labels(void) {
+    GlyphInfo glyphs[] = {{.value = 'a', .advanceX = 1}, {.value = 0xe9, .advanceX = 2},
+                          {.value = 0x2026, .advanceX = 3}};
+    Rectangle rects[COUNT_OF(glyphs)] = {0};
+    Font font = {.baseSize = CHAT_TEXT_SIZE, .glyphCount = COUNT_OF(glyphs), .texture.id = 1,
+                 .recs = rects, .glyphs = glyphs};
+    char wide[512];
+    memset(wide, 'a', sizeof wide - 1);
+    wide[sizeof wide - 1] = '\0';
+    assert(fit_label(wide, font, 511, CHAT_TEXT_SIZE) == wide);
+    const char *fitted = fit_label(wide, font, 400, CHAT_TEXT_SIZE);
+    assert(strlen(fitted) == 400 && !strcmp(fitted + 397, "\xe2\x80\xa6"));
+    assert(!strcmp(fit_label("a\xc3\xa9\xc3\xa9\xc3\xa9", font, 5, CHAT_TEXT_SIZE), "a\xe2\x80\xa6"));
+    assert(!strcmp(fit_label("aaaa\n\xc3\xa9\xc3\xa9\xc3\xa9", font, 5, CHAT_TEXT_SIZE), "aaaa\n\xc3\xa9\xe2\x80\xa6"));
+    assert(!fit_label("aaaa", font, 2, CHAT_TEXT_SIZE));
 }
 
 int main(int argc, char **argv) {
@@ -1098,6 +1147,8 @@ int main(int argc, char **argv) {
     test_markdown_transcript();
     test_message_selection();
     test_chat_cell_spacing();
+    test_fixed_editor_layout();
+    test_fitted_labels();
     test_peer_transcript();
     test_file_transcript();
     test_file_loading(argv[1]);
