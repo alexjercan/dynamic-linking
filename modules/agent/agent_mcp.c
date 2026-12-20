@@ -20,9 +20,15 @@
 #define RPC_TOOLS_LIST "tools/list"
 #define RPC_TOOLS_CALL "tools/call"
 #define MCP_PROTOCOL "protocolVersion"
-#define MCP_VERSION "2025-11-25"
+#define MCP_VERSION_2024_11_05 "2024-11-05"
+#define MCP_VERSION_2025_03_26 "2025-03-26"
+#define MCP_VERSION_2025_06_18 "2025-06-18"
+#define MCP_VERSION_2025_11_25 "2025-11-25"
+#define MCP_DEFAULT_VERSION MCP_VERSION_2025_11_25
 #define MCP_CAPABILITIES "capabilities"
 #define MCP_SERVER_INFO "serverInfo"
+#define MCP_SERVER_VERSION_KEY "version"
+#define MCP_SERVER_VERSION "1.0.0"
 #define MCP_TOOLS "tools"
 #define MCP_NAME "name"
 #define MCP_ARGUMENTS "arguments"
@@ -625,7 +631,9 @@ invalid:
 }
 
 bool agent_mcp_supports_version(const char *text, size_t length) {
-    static const char *const supported[] = {"2024-11-05", "2025-03-26", "2025-06-18", MCP_VERSION};
+    static const char *const supported[] = {
+        MCP_VERSION_2024_11_05, MCP_VERSION_2025_03_26, MCP_VERSION_2025_06_18, MCP_VERSION_2025_11_25,
+    };
     for (size_t i = 0; i < sizeof supported / sizeof *supported; ++i) {
         if (strlen(supported[i]) == length && memcmp(text, supported[i], length) == 0) return true;
     }
@@ -635,12 +643,12 @@ bool agent_mcp_supports_version(const char *text, size_t length) {
 static Json *initialize(Json *params) {
     const char *requested = string(get(params, MCP_PROTOCOL), 32);
     if (!requested) return NULL;
-    const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_VERSION;
+    const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_DEFAULT_VERSION;
     Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
     put_string(value, MCP_PROTOCOL, version);
     put_string(value, OUT_INSTRUCTIONS, server_instructions);
     put_string(info, MCP_NAME, AGENT_MCP_NAME);
-    put_string(info, "version", "1.0.0");
+    put_string(info, MCP_SERVER_VERSION_KEY, MCP_SERVER_VERSION);
     json_object_object_add(rules, MCP_TOOLS, json_object_new_object());
     json_object_object_add(value, MCP_CAPABILITIES, rules);
     json_object_object_add(value, MCP_SERVER_INFO, info);
