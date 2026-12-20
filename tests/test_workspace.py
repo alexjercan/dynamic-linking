@@ -178,16 +178,9 @@ def test_workspace(work, display, state_home):
     for pid in (line.split()[1] for line in launches(build)):
         assert not Path(f"/proc/{pid}").exists()
 
-    # An existing workspace can contain tool rows saved as Input/Output text.
     legacy_state = json.loads(saved)
-    legacy_agent = legacy_state["agents"][0]
     assert legacy_state["agents"][2]["compactThreshold"] == 0  # Explicit Off survives restart.
     legacy_state["agents"][1].pop("compactThreshold")  # Old state without a threshold gets the default.
-    legacy_agent["toolSerial"] += 1
-    legacy_agent["transcript"] += (
-        f'\x1eTool: {legacy_agent["toolSerial"]} edit [Done]\nnotes.txt\nInput:\n{{"path":"notes.txt"}}\nOutput:\n'
-        + json.dumps({"details": {"diff": "-1 old\n+1 new"}}, indent=2)
-    )
     saved = json.dumps(legacy_state).encode()
     state_path.write_bytes(saved)
 
@@ -214,12 +207,8 @@ def test_workspace(work, display, state_home):
             assert agent.compact_threshold == (0 if provider == "agy" else 250_000)
             assert agent.name == provider.upper().encode()
             assert all(getattr(agent, key) == value for key, value in CONFIGS[provider].items())
-            assert view.transcript.startswith(old_history[id])
+            assert view.transcript == entries[id - 1]["transcript"].encode()
             assert b"Partial answer" in view.transcript and b"[Turn interrupted]" in view.transcript
-            if id == 1:
-                assert b'edit [Done]\nnotes.txt\n@tool\n' in view.transcript
-                assert b'"diff":"-1 old\\n+1 new"' in view.transcript
-                assert b'\nInput:\n' not in view.transcript
             index = len(initial_launches) + offset
             assert len(launches(build)) == index + 1
             assert session_open(build, index) == {"session": entries[id - 1]["session"], "resume": True}

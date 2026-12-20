@@ -1683,74 +1683,6 @@ static bool read_text(Json *entry, const char *key, char *out, size_t capacity) 
     return true;
 }
 
-// Import saved tool rows written before structured reports. Keep one format
-// in memory and write only structured reports on the next workspace save.
-static Json *import_tool_value(const char *text, size_t length) {
-    if (length >= INT_MAX) return NULL;
-    if (length && (*text == '{' || *text == '[')) {
-        struct json_tokener *parser = json_tokener_new();
-        if (!parser) return NULL;
-        json_tokener_set_flags(parser, JSON_TOKENER_STRICT);
-        Json *value = json_tokener_parse_ex(parser, text, (int)length);
-        bool ok = json_tokener_get_error(parser) == json_tokener_success;
-        json_tokener_free(parser);
-        if (ok) return value;
-        json_object_put(value);
-    }
-    return json_object_new_string_len(text, (int)length);
-}
-
-static bool import_transcript(Aids_String_Builder *dst, const char *text, size_t length, const char *provider) {
-    static const char input_heading[] = "Input:\n", output_heading[] = "Output:\n";
-    const char *limit = text + length;
-    for (const char *at = text; at < limit;) {
-        const char *end = memchr(at + 1, AGENT_RECORD_SEPARATOR, (size_t)(limit - at - 1));
-        if (!end) end = limit;
-        const char *body = end;
-        bool tool_row = false;
-        if ((size_t)(end - at) >= sizeof AGENT_TRANSCRIPT_TOOL - 1 &&
-            !memcmp(at, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1)) {
-            const char *heading = memchr(at, '\n', (size_t)(end - at));
-            const char *preview = heading ? memchr(heading + 1, '\n', (size_t)(end - heading - 1)) : NULL;
-            if (preview) { body = preview + 1; tool_row = true; }
-        }
-        if (!append_slice(dst, aids_string_slice_from_parts((const unsigned char *)at, (size_t)(body - at)))) return false;
-        if (tool_row) {
-            if ((size_t)(end - body) >= sizeof TOOL_REPORT_PREFIX - 1 &&
-                !memcmp(body, TOOL_REPORT_PREFIX, sizeof TOOL_REPORT_PREFIX - 1)) {
-                if (!append_slice(dst, aids_string_slice_from_parts((const unsigned char *)body, (size_t)(end - body)))) return false;
-            } else {
-                const char *input = NULL, *output = NULL, *input_end = end;
-                size_t input_len = sizeof input_heading - 1, output_len = sizeof output_heading - 1;
-                if ((size_t)(end - body) >= input_len && !memcmp(body, input_heading, input_len)) {
-                    input = body + input_len;
-                    for (const char *line = input; line < end;) {
-                        if ((size_t)(end - line) >= output_len && !memcmp(line, output_heading, output_len)) {
-                            output = line + output_len;
-                            input_end = line == input ? input : line - 1;
-                            break;
-                        }
-                        line = memchr(line, '\n', (size_t)(end - line));
-                        if (!line) break;
-                        ++line;
-                    }
-                } else if ((size_t)(end - body) >= output_len && !memcmp(body, output_heading, output_len)) {
-                    output = body + output_len;
-                } else if (body < end) output = body;
-                Tool_Call call = {.duration_ms = -1, .elapsed_ms = -1};
-                if (input) call.input = import_tool_value(input, (size_t)(input_end - input));
-                if (output) call.output = import_tool_value(output, (size_t)(end - output));
-                bool ok = (!input || call.input) && (!output || call.output) && append_tool_report(dst, &call, provider);
-                json_object_put(call.input);
-                json_object_put(call.output);
-                if (!ok) return false;
-            }
-        }
-        at = end;
-    }
-    return true;
-}
-
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return todo_load(&manager->todos, NULL);
     uint64_t version, selected, last_id, last_message;
@@ -1786,7 +1718,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             r.auto_claim_todos = json_object_get_boolean(setting);
         }
         Agent *a = create_agent(manager, &r, (uint32_t)id);
-        if (!a || !import_transcript(&a->transcript, transcript, length, r.provider)) return false;
+        if (!a || !append_slice(&a->transcript,
+                                aids_string_slice_from_parts((const unsigned char *)transcript, length))) return false;
         a->tool_serial = serial;
         // Missing ownership never grants permission to contact the user.
         uint64_t parent;
