@@ -22,8 +22,9 @@ FILE_LIBS = $(shell pkg-config --libs libwebp gio-2.0)
 VIDEO_CFLAGS = $(shell pkg-config --cflags mpv)
 VIDEO_LIBS = $(shell pkg-config --libs mpv)
 AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_protocol.c modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_todo.h modules/agent/platform.h
+AGENT_PROTOCOL_SRC = $(addprefix modules/agent/,agent_protocol.c agent_protocol_launch.c agent_protocol_claude.c agent_protocol_pi.c agent_protocol_codex.c agent_protocol_acp.c)
+AGENT_SRC = modules/agent/agent_manager.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_todo.h modules/agent/platform.h
 PI_EXTENSION = modules/agent/agent-mcp.ts
 LOADER_HDR = src/module.h src/command.h src/ui.h
 

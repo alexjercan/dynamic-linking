@@ -49,8 +49,6 @@ typedef enum {
     AGENT_TOOL_UNFINISHED,
 } Agent_Tool_State;
 
-struct json_object;
-
 typedef struct {
     void *context;
     bool (*send)(void *, const char *json_line_without_newline);
@@ -69,6 +67,54 @@ typedef struct {
                  struct json_object *extra, int64_t duration_ms); // Negative if not reported.
 } Agent_Protocol_IO;
 
+typedef enum {
+    PROTOCOL_BACKEND_NONE,
+    PROTOCOL_CLAUDE,
+    PROTOCOL_PI,
+    PROTOCOL_AGY,
+    PROTOCOL_COPILOT,
+    PROTOCOL_CODEX,
+} Agent_Protocol_Backend;
+
+typedef enum {
+    PROTOCOL_INACTIVE,
+    PROTOCOL_INITIALIZE,
+    PROTOCOL_OPEN_SESSION,
+    PROTOCOL_SET_MODEL,
+    PROTOCOL_SET_THINKING,
+    PROTOCOL_VERIFY_SESSION,
+    PROTOCOL_START_CONTEXT,
+    PROTOCOL_IDLE,
+    PROTOCOL_TURN,
+    PROTOCOL_TURN_CONTEXT,
+    PROTOCOL_COMPACT,
+    PROTOCOL_COMPACT_CONTEXT,
+    PROTOCOL_FAILED,
+} Agent_Protocol_Phase;
+
+typedef struct {
+    struct json_object *model;
+    uint64_t used;
+} Agent_Claude_State;
+
+typedef struct {
+    struct json_object *error;
+    bool initial_user;
+    bool stats_cancelled;
+} Agent_Pi_State;
+
+typedef struct {
+    struct json_object *turn_id;
+    struct json_object *text_id;
+    int64_t interrupt_id;
+    bool compact_usage;
+} Agent_Codex_State;
+
+typedef struct {
+    bool denied_permission;
+    bool compact_available;
+} Agent_Acp_State;
+
 /* Zero-initialize before start. Treat fields as private. */
 typedef struct Agent_Protocol {
     Agent_Protocol_IO io;
@@ -78,25 +124,20 @@ typedef struct Agent_Protocol {
     const char *resume_id;
     Agent_Mcp mcp;
     struct json_object *session_id;
-    struct json_object *pi_error;
-    struct json_object *claude_model;
-    struct json_object *codex_turn_id;
-    struct json_object *codex_text_id;
-    int64_t codex_interrupt_id;
-    uint64_t claude_used;
     uint64_t compact_used, compact_capacity;
     int64_t request_id;
-    unsigned backend;
-    unsigned phase;
+    Agent_Protocol_Backend backend;
+    Agent_Protocol_Phase phase;
     bool streaming_text;
     bool turn_has_text;
-    bool stats_cancelled;
-    bool pi_initial_user;
-    bool denied_permission;
     bool cancel_requested;
     bool compact_confirmed;
-    bool acp_compact_available;
-    bool codex_compact_usage;
+    union {
+        Agent_Claude_State claude;
+        Agent_Pi_State pi;
+        Agent_Codex_State codex;
+        Agent_Acp_State acp;
+    } state;
 } Agent_Protocol;
 
 /* Model, thinking, and all callback functions are required.

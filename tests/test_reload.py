@@ -62,11 +62,14 @@ def test_reload(work, display):
             assert "Registered" not in log.read_text()
             send(app, " \t\r\nstatus\textra\r\n")
             wait_for(app, log, "Usage: status")
-            send(app, "\t register\tmodule.c")
+            send(app, "\t register\tmodule.c" + " " * 4096)
             time.sleep(0.1)
             assert "Registered" not in log.read_text()
             send(app, " \t src/module.h\r\n")
-            wait_for(app, log, "module.c: Activated generation 1")
+            active_at = wait_for(app, log, "module.c: Activated generation 1")
+            send(app, "status" + " " * 8192 + "\nstatus\n")
+            dropped_at = wait_for(app, log, "Ignoring invalid or overlong command", start=active_at)
+            wait_for(app, log, "module.c: active (module running)", start=dropped_at)
 
             state_version = work / "state_version.h"
             publish(state_version, "#define STATE_VERSION 1u\n")
