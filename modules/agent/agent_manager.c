@@ -559,8 +559,9 @@ static void set_peer_state(Agent *a, History_Kind kind, uint64_t serial, Agent_T
     char prefix[64];
     int n = snprintf(prefix, sizeof prefix, "%s%" PRIu64 " ",
                      kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN, serial);
-    if (!a->transcript.items.count) return;
-    char *body = find_bytes((char *)a->transcript.items.items, a->transcript.items.count, prefix, (size_t)n);
+    if (n <= 0 || (size_t)n >= sizeof prefix || !a->transcript.items.count) return;
+    // Leave room for the state byte immediately after the prefix.
+    char *body = find_bytes((char *)a->transcript.items.items, a->transcript.items.count - 1, prefix, (size_t)n);
     if (!body || body[n] == (char)('0' + state)) return;
     body[n] = (char)('0' + state);
     a->history_patch_at = (size_t)(body - (char *)a->transcript.items.items);
