@@ -81,21 +81,31 @@
 #define OUT_CREATED "created"
 #define OUT_EDITED "edited"
 #define OUT_DELETED "deleted"
-#define SCHEMA_ID "{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295}"
-#define SCHEMA_TEXT "{\"type\":\"string\",\"minLength\":1}"
-#define SCHEMA_TODO_STATUS "{\"enum\":[\"pending\",\"in_progress\",\"completed\",\"blocked\",\"cancelled\"]}"
-#define SCHEMA_NULLABLE_ID "{\"anyOf\":[" SCHEMA_ID ",{\"type\":\"null\"}]}"
-#define SCHEMA_TODO_FIELDS "\"" TODO_TITLE "\":" SCHEMA_TEXT ",\"" TODO_DESCRIPTION "\":{\"type\":\"string\"}," \
-    "\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS
-#define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
-#define SCHEMA_AGENT_SETTINGS "\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\"" \
-    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\",\"" AGENT_PROVIDER_CODEX "\",\"" \
-    AGENT_PROVIDER_COPILOT "\"]}," \
-    "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT
+#define SCHEMA_INPUT "inputSchema"
+#define SCHEMA_DESCRIPTION "description"
+#define SCHEMA_PROPERTIES "properties"
+#define SCHEMA_ADDITIONAL "additionalProperties"
+#define SCHEMA_REQUIRED "required"
+#define SCHEMA_ITEMS "items"
+#define SCHEMA_MIN_ITEMS "minItems"
+#define SCHEMA_MAX_ITEMS "maxItems"
+#define SCHEMA_MIN_LENGTH "minLength"
+#define SCHEMA_MAX_LENGTH "maxLength"
+#define SCHEMA_MINIMUM "minimum"
+#define SCHEMA_MAXIMUM "maximum"
+#define SCHEMA_ENUM "enum"
+#define SCHEMA_ANY_OF "anyOf"
+#define SCHEMA_ANNOTATIONS "annotations"
+#define SCHEMA_READ_ONLY "readOnlyHint"
+#define SCHEMA_DESTRUCTIVE "destructiveHint"
+#define SCHEMA_OBJECT "object"
+#define SCHEMA_ARRAY "array"
+#define SCHEMA_INTEGER "integer"
+#define SCHEMA_STRING "string"
+#define SCHEMA_BOOLEAN "boolean"
+#define SCHEMA_NULL "null"
 #define JSON_DEPTH 16
 #define RPC_ID_MAX 128
-#define SCHEMA_STR_(x) #x
-#define SCHEMA_STR(x) SCHEMA_STR_(x)
 
 typedef struct json_object Json;
 
@@ -110,75 +120,234 @@ static const char server_instructions[] =
     "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n"
     MCP_QUESTION_GUIDANCE;
 
-static const char tool_list[] = "{\"" MCP_TOOLS "\":["
-    "{\"name\":\"" MCP_LIST "\",\"description\":\"List Clanker agents, including your own ID.\","
-        SCHEMA_START "{}},\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" MCP_SEND "\",\"description\":\"Queue a message to another Clanker agent. "
-        "When delegating, send the shared to-do ID and scope. Read assigned work with " TODO_GET_TOOL ". "
-        "Use the received message ID as reply_to to link a reply. Does not wait for a reply.\","
-        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID ",\"" RPC_MESSAGE "\":" SCHEMA_TEXT ","
-        "\"" ARG_REPLY_TO "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\",\"" RPC_MESSAGE "\"]}},"
-    "{\"name\":\"" MCP_CREATE "\",\"description\":\"Launch a subagent for an independent part of the task. "
-        "Split work into non-overlapping scopes, send each agent its to-do ID with " MCP_SEND ", and keep working without polling. "
-        "For Pi, supply provider "
-        "and its model_id, or use provider/model as the model_id.\","
-        SCHEMA_START "{" SCHEMA_AGENT_SETTINGS "},\"required\":[\""
-        MCP_NAME "\",\"" ARG_HARNESS "\",\"" ARG_MODEL_ID "\",\"" ARG_THINKING "\"]}},"
-    "{\"name\":\"" MCP_EDIT "\",\"description\":\"Edit a Clanker agent. Omitted settings stay unchanged. "
-        "Model and thinking changes reopen the existing conversation. Changing harness starts a fresh session. "
-        "A restart requires an idle agent and discards queued messages.\","
-        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "," SCHEMA_AGENT_SETTINGS "},"
-        "\"required\":[\"" ARG_AGENT_ID "\"]}},"
-    "{\"name\":\"" MCP_ATTACH "\",\"description\":\"Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.\","
-        SCHEMA_START "{\"" ARG_PATHS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_ATTACHMENT_LIMIT) ","
-        "\"items\":" SCHEMA_TEXT "}},\"required\":[\"" ARG_PATHS "\"]}},"
-    "{\"name\":\"" MCP_PREVIEW "\",\"description\":\"Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.\","
-        SCHEMA_START "{\"" ARG_PATH "\":" SCHEMA_TEXT "},\"required\":[\"" ARG_PATH "\"]}},"
-    "{\"name\":\"" MCP_BG_START "\",\"description\":\"Start an executable in your workspace and return a job ID immediately. "
-        "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
-        "The job wakes only your agent after completion; check it with " BACKGROUND_OUTPUT_TOOL ". "
-        "Pass the executable and arguments as argv; no shell is added. "
-        "The default timeout is one hour.\","
-        SCHEMA_START "{\"" ARG_ARGV "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(BACKGROUND_ARG_LIMIT) ","
-        "\"items\":{\"type\":\"string\",\"maxLength\":" SCHEMA_STR(BACKGROUND_ARG_CAP) "}},"
-        "\"" ARG_TIMEOUT "\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":" SCHEMA_STR(BACKGROUND_MAX_TIMEOUT) "}},"
-        "\"required\":[\"" ARG_ARGV "\"]}},"
-    "{\"name\":\"" MCP_BG_LIST "\",\"description\":\"List only your agent's background jobs and their status.\","
-        SCHEMA_START "{}},\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" BACKGROUND_OUTPUT_TOOL "\",\"description\":\"Read the retained combined output and status of one of your jobs.\","
-        SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
-        "\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" MCP_BG_STOP "\",\"description\":\"Cancel one of your background jobs.\","
-        SCHEMA_START "{\"" BACKGROUND_ID_KEY "\":" SCHEMA_ID "},\"required\":[\"" BACKGROUND_ID_KEY "\"]},"
-        "\"annotations\":{\"destructiveHint\":true}},"
-    "{\"name\":\"" TODO_CREATE_TOOL "\",\"description\":\"Create a shared to-do for multi-step project work. "
-        "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents.\","
-        SCHEMA_START "{" SCHEMA_TODO_FIELDS ",\"" TODO_PARENT "\":" SCHEMA_ID "},\"required\":[\"" TODO_TITLE "\"]}},"
-    "{\"name\":\"" TODO_LIST_TOOL "\",\"description\":\"Before starting multi-step work, check the shared project tree for an existing task. "
-        "Filter by agent, status, direct parent or root. Null means unassigned or no parent.\","
-        SCHEMA_START "{\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS ","
-        "\"" TODO_PARENT "\":" SCHEMA_NULLABLE_ID ",\"" TODO_ROOT "\":" SCHEMA_ID "}},\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" TODO_GET_TOOL "\",\"description\":\"Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.\","
-        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]},\"annotations\":{\"readOnlyHint\":true}},"
-    "{\"name\":\"" TODO_CLAIM_TOOL "\",\"description\":\"Atomically assign a pending, unassigned leaf to-do to yourself and set it in progress. "
-        "Use this to pick up work. Proceed only if the claim succeeds.\","
-        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "},\"required\":[\"" TODO_ID "\"]}},"
-    "{\"name\":\"" TODO_UPDATE_TOOL "\",\"description\":\"Update supplied fields on a shared project to-do. "
-        "Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.\","
-        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID "," SCHEMA_TODO_FIELDS "},\"required\":[\"" TODO_ID "\"]}},"
-    "{\"name\":\"" TODO_DELETE_TOOL "\",\"description\":\"Delete a shared to-do. If it has subtasks, explicitly set recursive to true.\","
-        SCHEMA_START "{\"" TODO_ID "\":" SCHEMA_ID ",\"" TODO_RECURSIVE "\":{\"type\":\"boolean\"}},\"required\":[\"" TODO_ID "\"]},"
-        "\"annotations\":{\"destructiveHint\":true}},"
-    "{\"name\":\"" MCP_ASK "\",\"description\":\"Ask the user in Clanker. Ends your turn until the user answers. " MCP_QUESTION_GUIDANCE "\","
-        SCHEMA_START "{\"" ARG_QUESTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":" SCHEMA_STR(AGENT_QUESTION_LIMIT) ","
-        "\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
-        "\"" ARG_QUESTION "\":" SCHEMA_TEXT ",\"" ARG_OPTIONS "\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":"
-        SCHEMA_STR(AGENT_OPTION_LIMIT) ",\"items\":" SCHEMA_TEXT "},\"" ARG_MULTIPLE "\":{\"type\":\"boolean\"},"
-        "\"" ARG_FREEFORM "\":{\"type\":\"boolean\"}},\"required\":[\"" ARG_QUESTION "\"]}}},"
-        "\"required\":[\"" ARG_QUESTIONS "\"]}},"
-    "{\"name\":\"" MCP_DELETE "\",\"description\":\"Stop and remove a Clanker agent and all its descendants, discarding their queued messages.\","
-        SCHEMA_START "{\"" ARG_AGENT_ID "\":" SCHEMA_ID "},\"required\":[\"" ARG_AGENT_ID "\"]},"
-        "\"annotations\":{\"destructiveHint\":true}}]}";
+typedef enum {
+    FIELD_ID, FIELD_NULLABLE_ID, FIELD_TEXT, FIELD_STRING, FIELD_BOOL, FIELD_HARNESS,
+    FIELD_TODO_STATUS, FIELD_PATHS, FIELD_ARGV, FIELD_ARGUMENT, FIELD_TIMEOUT,
+    FIELD_QUESTIONS, FIELD_QUESTION, FIELD_OPTIONS,
+} Field_Type;
+
+typedef struct {
+    const char *name;
+    Field_Type type;
+    bool required;
+} Tool_Field;
+
+typedef struct {
+    const char *name, *description;
+    const Tool_Field *fields;
+    const char *hint;
+} Tool_Spec;
+
+#define FIELDS(...) (const Tool_Field[]){__VA_ARGS__, {0}}
+#define REQUIRED(name, type) {name, type, true}
+#define OPTIONAL(name, type) {name, type, false}
+#define AGENT_FIELDS(field) field(MCP_NAME, FIELD_TEXT), field(ARG_HARNESS, FIELD_HARNESS), \
+    OPTIONAL(ARG_PROVIDER, FIELD_TEXT), field(ARG_MODEL_ID, FIELD_TEXT), field(ARG_THINKING, FIELD_TEXT)
+#define TODO_FIELDS(title) title(TODO_TITLE, FIELD_TEXT), OPTIONAL(TODO_DESCRIPTION, FIELD_STRING), \
+    OPTIONAL(TODO_ASSIGNED, FIELD_NULLABLE_ID), OPTIONAL(TODO_STATUS, FIELD_TODO_STATUS)
+
+static const Tool_Field question_fields[] = {
+    REQUIRED(ARG_QUESTION, FIELD_TEXT), OPTIONAL(ARG_OPTIONS, FIELD_OPTIONS),
+    OPTIONAL(ARG_MULTIPLE, FIELD_BOOL), OPTIONAL(ARG_FREEFORM, FIELD_BOOL), {0},
+};
+
+static const Tool_Spec tools[] = {
+    { MCP_LIST, "List Clanker agents, including your own ID.", NULL, SCHEMA_READ_ONLY },
+    { MCP_SEND, "Queue a message to another Clanker agent. "
+      "When delegating, send the shared to-do ID and scope. Read assigned work with " TODO_GET_TOOL ". "
+      "Use the received message ID as reply_to to link a reply. Does not wait for a reply.",
+      FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), REQUIRED(RPC_MESSAGE, FIELD_TEXT), OPTIONAL(ARG_REPLY_TO, FIELD_ID)), NULL },
+    { MCP_CREATE, "Launch a subagent for an independent part of the task. "
+      "Split work into non-overlapping scopes, send each agent its to-do ID with " MCP_SEND ", and keep working without polling. "
+      "For Pi, supply provider and its model_id, or use provider/model as the model_id.",
+      FIELDS(AGENT_FIELDS(REQUIRED)), NULL },
+    { MCP_EDIT, "Edit a Clanker agent. Omitted settings stay unchanged. "
+      "Model and thinking changes reopen the existing conversation. Changing harness starts a fresh session. "
+      "A restart requires an idle agent and discards queued messages.",
+      FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), AGENT_FIELDS(OPTIONAL)), NULL },
+    { MCP_ATTACH, "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",
+      FIELDS(REQUIRED(ARG_PATHS, FIELD_PATHS)), NULL },
+    { MCP_PREVIEW, "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
+      FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
+    { MCP_BG_START, "Start an executable in your workspace and return a job ID immediately. "
+      "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
+      "The job wakes only your agent after completion; check it with " BACKGROUND_OUTPUT_TOOL ". "
+      "Pass the executable and arguments as argv; no shell is added. "
+      "The default timeout is one hour.",
+      FIELDS(REQUIRED(ARG_ARGV, FIELD_ARGV), OPTIONAL(ARG_TIMEOUT, FIELD_TIMEOUT)), NULL },
+    { MCP_BG_LIST, "List only your agent's background jobs and their status.", NULL, SCHEMA_READ_ONLY },
+    { BACKGROUND_OUTPUT_TOOL, "Read the retained combined output and status of one of your jobs.",
+      FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_READ_ONLY },
+    { MCP_BG_STOP, "Cancel one of your background jobs.",
+      FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },
+    { TODO_CREATE_TOOL, "Create a shared to-do for multi-step project work. "
+      "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents.",
+      FIELDS(TODO_FIELDS(REQUIRED), OPTIONAL(TODO_PARENT, FIELD_ID)), NULL },
+    { TODO_LIST_TOOL, "Before starting multi-step work, check the shared project tree for an existing task. "
+      "Filter by agent, status, direct parent or root. Null means unassigned or no parent.",
+      FIELDS(OPTIONAL(TODO_ASSIGNED, FIELD_NULLABLE_ID), OPTIONAL(TODO_STATUS, FIELD_TODO_STATUS),
+             OPTIONAL(TODO_PARENT, FIELD_NULLABLE_ID), OPTIONAL(TODO_ROOT, FIELD_ID)), SCHEMA_READ_ONLY },
+    { TODO_GET_TOOL, "Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.",
+      FIELDS(REQUIRED(TODO_ID, FIELD_ID)), SCHEMA_READ_ONLY },
+    { TODO_CLAIM_TOOL, "Atomically assign a pending, unassigned leaf to-do to yourself and set it in progress. "
+      "Use this to pick up work. Proceed only if the claim succeeds.",
+      FIELDS(REQUIRED(TODO_ID, FIELD_ID)), NULL },
+    { TODO_UPDATE_TOOL, "Update supplied fields on a shared project to-do. "
+      "Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.",
+      FIELDS(REQUIRED(TODO_ID, FIELD_ID), TODO_FIELDS(OPTIONAL)), NULL },
+    { TODO_DELETE_TOOL, "Delete a shared to-do. If it has subtasks, explicitly set recursive to true.",
+      FIELDS(REQUIRED(TODO_ID, FIELD_ID), OPTIONAL(TODO_RECURSIVE, FIELD_BOOL)), SCHEMA_DESTRUCTIVE },
+    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers. " MCP_QUESTION_GUIDANCE,
+      FIELDS(REQUIRED(ARG_QUESTIONS, FIELD_QUESTIONS)), NULL },
+    { MCP_DELETE, "Stop and remove a Clanker agent and all its descendants, discarding their queued messages.",
+      FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID)), SCHEMA_DESTRUCTIVE },
+};
+
+#undef FIELDS
+#undef REQUIRED
+#undef OPTIONAL
+#undef AGENT_FIELDS
+#undef TODO_FIELDS
+
+// Both helpers consume the supplied value, including on failure.
+static bool schema_add(Json *object, const char *key, Json *value) {
+    if (object && value && json_object_object_add(object, key, value) == 0) return true;
+    json_object_put(value);
+    return false;
+}
+
+static bool schema_append(Json *array, Json *value) {
+    if (array && value && json_object_array_add(array, value) == 0) return true;
+    json_object_put(value);
+    return false;
+}
+
+static Json *schema_type(const char *type) {
+    Json *schema = json_object_new_object();
+    if (schema_add(schema, MCP_TYPE, json_object_new_string(type))) return schema;
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *schema_number(Json *schema, const char *key, int64_t value) {
+    if (schema_add(schema, key, json_object_new_int64(value))) return schema;
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *schema_wrap_array(const char *key, Json *array, bool valid) {
+    Json *schema = valid ? json_object_new_object() : NULL;
+    if (schema_add(schema, key, array)) return schema;
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *field_schema(Field_Type type);
+
+static Json *object_schema(const Tool_Field *fields) {
+    Json *schema = schema_type(SCHEMA_OBJECT);
+    Json *properties = json_object_new_object();
+    Json *required = json_object_new_array();
+    if (!schema || !properties || !required) goto fail;
+    for (const Tool_Field *field = fields; field && field->name; ++field) {
+        if (!schema_add(properties, field->name, field_schema(field->type))) goto fail;
+        if (field->required && !schema_append(required, json_object_new_string(field->name))) goto fail;
+    }
+    if (!schema_add(schema, SCHEMA_ADDITIONAL, json_object_new_boolean(false)) ||
+        !schema_add(schema, SCHEMA_PROPERTIES, json_object_get(properties))) goto fail;
+    if (json_object_array_length(required) &&
+        !schema_add(schema, SCHEMA_REQUIRED, json_object_get(required))) goto fail;
+    json_object_put(properties);
+    json_object_put(required);
+    return schema;
+
+fail:
+    json_object_put(properties);
+    json_object_put(required);
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *array_schema(Field_Type item, int64_t limit) {
+    Json *schema = schema_number(schema_type(SCHEMA_ARRAY), SCHEMA_MIN_ITEMS, 1);
+    schema = schema_number(schema, SCHEMA_MAX_ITEMS, limit);
+    if (schema && schema_add(schema, SCHEMA_ITEMS, field_schema(item))) return schema;
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *field_schema(Field_Type type) {
+    static const char *const harnesses[] = {
+        AGENT_PROVIDER_CLAUDE, AGENT_PROVIDER_PI, AGENT_PROVIDER_AGY, AGENT_PROVIDER_CODEX, AGENT_PROVIDER_COPILOT,
+    };
+    switch (type) {
+    case FIELD_ID:
+    case FIELD_TIMEOUT: {
+        Json *schema = schema_number(schema_type(SCHEMA_INTEGER), SCHEMA_MINIMUM, 1);
+        return schema_number(schema, SCHEMA_MAXIMUM, type == FIELD_ID ? UINT32_MAX : BACKGROUND_MAX_TIMEOUT);
+    }
+    case FIELD_NULLABLE_ID: {
+        Json *choices = json_object_new_array();
+        bool valid = schema_append(choices, field_schema(FIELD_ID)) &&
+                     schema_append(choices, schema_type(SCHEMA_NULL));
+        return schema_wrap_array(SCHEMA_ANY_OF, choices, valid);
+    }
+    case FIELD_HARNESS:
+    case FIELD_TODO_STATUS: {
+        Json *choices = json_object_new_array();
+        size_t count = type == FIELD_HARNESS ? sizeof harnesses / sizeof *harnesses : TODO_STATUS_COUNT;
+        for (size_t i = 0; i < count; ++i) {
+            const char *name = type == FIELD_HARNESS ? harnesses[i] : todo_status_id((Todo_Status)i);
+            if (!schema_append(choices, json_object_new_string(name))) {
+                json_object_put(choices);
+                return NULL;
+            }
+        }
+        return schema_wrap_array(SCHEMA_ENUM, choices, true);
+    }
+    case FIELD_TEXT: return schema_number(schema_type(SCHEMA_STRING), SCHEMA_MIN_LENGTH, 1);
+    case FIELD_STRING: return schema_type(SCHEMA_STRING);
+    case FIELD_BOOL: return schema_type(SCHEMA_BOOLEAN);
+    case FIELD_PATHS: return array_schema(FIELD_TEXT, AGENT_ATTACHMENT_LIMIT);
+    case FIELD_ARGV: return array_schema(FIELD_ARGUMENT, BACKGROUND_ARG_LIMIT);
+    case FIELD_ARGUMENT: return schema_number(schema_type(SCHEMA_STRING), SCHEMA_MAX_LENGTH, BACKGROUND_ARG_CAP);
+    case FIELD_QUESTIONS: return array_schema(FIELD_QUESTION, AGENT_QUESTION_LIMIT);
+    case FIELD_QUESTION: return object_schema(question_fields);
+    case FIELD_OPTIONS: return array_schema(FIELD_TEXT, AGENT_OPTION_LIMIT);
+    }
+    return NULL;
+}
+
+static Json *tool_schema(const Tool_Spec *tool) {
+    Json *schema = json_object_new_object();
+    if (!schema_add(schema, MCP_NAME, json_object_new_string(tool->name)) ||
+        !schema_add(schema, SCHEMA_DESCRIPTION, json_object_new_string(tool->description)) ||
+        !schema_add(schema, SCHEMA_INPUT, object_schema(tool->fields))) goto fail;
+    if (tool->hint) {
+        Json *annotations = json_object_new_object();
+        if (!schema_add(annotations, tool->hint, json_object_new_boolean(true))) {
+            json_object_put(annotations);
+            goto fail;
+        }
+        if (!schema_add(schema, SCHEMA_ANNOTATIONS, annotations)) goto fail;
+    }
+    return schema;
+
+fail:
+    json_object_put(schema);
+    return NULL;
+}
+
+static Json *build_tool_list(void) {
+    Json *list = json_object_new_array();
+    for (size_t i = 0; i < sizeof tools / sizeof *tools; ++i) {
+        if (!schema_append(list, tool_schema(&tools[i]))) {
+            json_object_put(list);
+            return NULL;
+        }
+    }
+    return schema_wrap_array(MCP_TOOLS, list, true);
+}
 
 static Json *get(Json *obj, const char *key) {
     Json *value = NULL;
@@ -693,9 +862,11 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
     } else if (strcmp(method, RPC_INITIALIZE) == 0) {
         Json *result = initialize(params);
         *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32602, "Invalid protocol version");
-    } else if (strcmp(method, RPC_PING) == 0 || strcmp(method, RPC_TOOLS_LIST) == 0) {
-        Json *result = strcmp(method, RPC_PING) == 0 ? json_object_new_object() : json_tokener_parse(tool_list);
-        *response = envelope(id, RPC_RESULT, result);
+    } else if (strcmp(method, RPC_PING) == 0) {
+        *response = envelope(id, RPC_RESULT, json_object_new_object());
+    } else if (strcmp(method, RPC_TOOLS_LIST) == 0) {
+        Json *result = build_tool_list();
+        *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32603, "Could not build tool list");
     } else *response = rpc_error(id, -32601, "Method not found");
     json_object_put(frame);
     return 200;

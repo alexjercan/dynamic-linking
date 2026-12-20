@@ -181,6 +181,25 @@ def check_schema(client, pi_id, target):
     fields[EDIT_AGENT] = (fields[CREATE_AGENT][0] | {"agent_id": "integer"}, {"agent_id"})
     tools = client.post("tools/list", {})["result"]["tools"]
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
+    by_name = {tool["name"]: tool for tool in tools}
+    readonly = {LIST_AGENTS, BACKGROUND_LIST, BACKGROUND_OUTPUT, TODO_LIST, TODO_GET}
+    destructive = {DELETE_AGENT, BACKGROUND_STOP, TODO_DELETE}
+    for name in by_name:
+        expected = {"readOnlyHint": True} if name in readonly else {}
+        if name in destructive:
+            expected = {"destructiveHint": True}
+        assert by_name[name].get("annotations", {}) == expected
+    questions = by_name[ASK_USER]["inputSchema"]["properties"]["questions"]
+    assert questions["minItems"] == 1 and questions["maxItems"] == 3
+    question = questions["items"]
+    assert question["additionalProperties"] is False and question["required"] == ["question"]
+    assert question["properties"] == {
+        "question": {"type": "string", "minLength": 1},
+        "options": {"type": "array", "minItems": 1, "maxItems": 4,
+                    "items": {"type": "string", "minLength": 1}},
+        "allowMultiple": {"type": "boolean"},
+        "allowFreeform": {"type": "boolean"},
+    }
     guidance = {
         CREATE_AGENT: ("independent", SEND),
         SEND: ("scope", TODO_GET),
