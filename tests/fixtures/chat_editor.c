@@ -341,7 +341,7 @@ static void test_settings_health(void) {
     size_t codex = harness_index(AGENT_PROVIDER_CODEX);
     const char *previous = harness_unavailable[codex];
     ConnectionAccount account = {.status = CONNECTION_CONNECTED, .quota_count = 1,
-                                 .quotas = {{100, 604800, 1835481600}}};
+                                 .quotas = {{.percent_used = 100, .period_seconds = 604800, .reset_unix = 1835481600}}};
     harness_unavailable[codex] = NULL;
     Settings_Health health = provider_health(AGENT_PROVIDER_CODEX, &account);
     assert(!health.issue && !health.checking);
@@ -362,6 +362,16 @@ static void test_settings_health(void) {
     assert(!strcmp(provider_health(AGENT_PROVIDER_CODEX, &account).issue, "Install Codex."));
     harness_unavailable[codex] = previous;
 
+    size_t copilot = harness_index(AGENT_PROVIDER_COPILOT);
+    previous = harness_unavailable[copilot];
+    harness_unavailable[copilot] = NULL;
+    account.quota_count = 1;
+    account.quotas[0] = (ConnectionQuota){.percent_used = 100, .label = "Monthly allowance"};
+    health = provider_health(AGENT_PROVIDER_COPILOT, &account);
+    assert(!health.issue && !health.checking);
+    assert(layout_health_card("GitHub Copilot", health, &account, box, 0, box, false, false, false, NULL) == with_quota);
+    harness_unavailable[copilot] = previous;
+
     settings_open = true;
     settings_page = SETTINGS_HEALTH;
     settings_scroll = 40;
@@ -379,6 +389,109 @@ static void test_settings_health(void) {
     settings_open = true;
     leave_settings_page();
     assert(!settings_open);
+}
+
+static void write_model_file(const char *json) {
+    Platform_State *state = platform_state_open("clanker", NULL, "models.lock");
+    assert(state);
+    assert(platform_state_replace(state, MODEL_CATALOG_FILE, "models.test.tmp", json, strlen(json)));
+    platform_state_close(state);
+}
+
+static void test_model_settings(void) {
+    model_catalog_error = model_catalog_load(&model_catalog);
+    assert(!models_health().issue);
+    assert(model_catalog.lists[MODEL_HARNESS_CODEX].count == 2);
+    assert(model_catalog.lists[MODEL_HARNESS_PI].count == 1);
+    assert(!strcmp(model_catalog.lists[MODEL_HARNESS_COPILOT].items[0].id, "auto"));
+    settings_open = true;
+    settings_page = SETTINGS_HEALTH;
+    settings_scroll = 20;
+    open_model_settings();
+    assert(settings_page == SETTINGS_MODELS && !settings_scroll);
+    strcpy(model_editor.draft.id, "custom-codex");
+    strcpy(model_editor.draft.label, "Custom Codex");
+    save_model_change(model_editor.draft.id, model_editor.draft.label);
+    assert(!model_editor.error && !model_editor.draft.id[0]);
+    leave_settings_page();
+    assert(settings_open && settings_page == SETTINGS_HEALTH && settings_scroll == 20);
+    close_settings();
+
+    open_editor(0, NULL);
+    agent_editor.harness = MODEL_HARNESS_CODEX;
+    assert(model_count() == 3 && !strcmp(model_option(2).id, "custom-codex"));
+    assert(!strcmp(model_option(2).label, "Custom Codex"));
+    select_harness(MODEL_HARNESS_COPILOT);
+    assert(!strcmp(model_option(0).id, "auto"));
+    assert(!strcmp(harnesses[MODEL_HARNESS_COPILOT].levels[agent_editor.thinking], AGENT_THINKING_DEFAULT));
+    assert(!model_catalog_change(&model_catalog, MODEL_HARNESS_AGY, "custom-agy", ""));
+    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
+    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_PI, "missing-provider", ""));
+    agent_editor.harness = MODEL_HARNESS_AGY;
+    assert(model_count() == 2 && !strcmp(model_option(1).label, "custom-agy"));
+    close_editor();
+
+    open_model_settings();
+    save_model_change("custom-codex", NULL);
+    assert(!model_editor.error);
+    close_settings();
+    Agent_Summary saved = {.id = 33, .model = "custom-codex", .provider = AGENT_PROVIDER_CODEX,
+                           .thinking = AGENT_THINKING_MEDIUM};
+    open_editor(0, &saved);
+    assert(model_count() == 3 && !strcmp(model_option(agent_editor.model).id, saved.model));
+    close_editor();
+
+    write_model_file("{\"claude\":[{\"id\":\"custom-claude\"}]}");
+    open_editor(0, NULL);
+    agent_editor.harness = MODEL_HARNESS_CLAUDE;
+    assert(!model_catalog_error && model_count() == 1 && !strcmp(model_option(0).id, "custom-claude"));
+    agent_editor.harness = MODEL_HARNESS_CODEX;
+    assert(!model_count());
+    close_editor();
+
+    write_model_file("{\"codex\":[{\"id\":\"bad id\"}]}");
+    model_catalog_error = model_catalog_load(&model_catalog);
+    assert(models_health().issue && strstr(models_health().issue, MODEL_CATALOG_FILE));
+    assert(!models_health().checking);
+    assert(!model_catalog.lists[MODEL_HARNESS_CODEX].count);
+    assert(model_catalog_change(&model_catalog, MODEL_HARNESS_CODEX, "valid-model", ""));
+    assert(model_catalog_load(&model_catalog));
+    write_model_file("{}");
+    model_catalog_error = model_catalog_load(&model_catalog);
+    assert(!models_health().issue);
+    connections_destroy(&connections);
+}
+
+static void test_provider_errors(void) {
+    const char truncated[] = "429: {\"message\":\"Provider returned error\",\"metadata\":{\"raw\":\"private detail";
+    Provider_Error rate = describe_provider_error(truncated);
+    assert(rate.code == 429 && !strcmp(rate.summary, "Rate limited."));
+    assert(!strcmp(rate.hint, "Try again shortly.") && strstr(rate.cause, "temporarily"));
+    assert(describe_provider_error("Could not resume pi session: 429: {\"metadata\":").code == 429);
+    assert(describe_provider_error("{\"code\":503,\"message\":\"private detail\"}").code == 503);
+    Provider_Error unknown = describe_provider_error("{\"message\":\"private detail\"}");
+    assert(!unknown.code && !strcmp(unknown.summary, "Provider request failed."));
+    assert(!strcmp(describe_provider_error("HTTP 403 Forbidden").summary, "Access denied."));
+    assert(!describe_provider_error(AGENT_STATUS_READY).summary);
+    assert(!describe_provider_error("Install Pi and put pi on PATH.").summary);
+
+    Agent_Reply previous = view;
+    Agent_Reply reply = {.id = 32, .namespace_id = 1};
+    view.id = reply.id;
+    view.namespace_id = reply.namespace_id;
+    strcpy(view.status, truncated);
+    strcpy(reply.status, "HTTP 503");
+    provider_error_expanded = true;
+    Agent_Request get = {.command = AGENT_GET, .id = AGENT_SELECTED_ID};
+    accept_reply(&get, &reply, 0);
+    assert(!provider_error_expanded);
+    provider_error_expanded = true;
+    accept_reply(&get, &reply, 0);
+    assert(provider_error_expanded);
+    ++reply.id;
+    accept_reply(&get, &reply, 0);
+    assert(!provider_error_expanded);
+    view = previous;
 }
 
 static bool has_glyph(const Aids_Array *cells, int cp, unsigned style) {
@@ -905,5 +1018,7 @@ int main(int argc, char **argv) {
     test_tool_reports();
     test_auto_compact_threshold();
     test_settings_health();
+    test_model_settings();
+    test_provider_errors();
     puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");
 }

@@ -60,7 +60,7 @@ static void report(ConnectionAccount account)
 static void complete(Connections *state)
 {
     int64_t deadline = now_ms() + CONNECTION_TIMEOUT_MS + TEST_MARGIN_MS;
-    while (state->codex_probe || state->claude_probe || state->agy_probe || state->pi_probe) {
+    while (state->codex_probe || state->claude_probe || state->agy_probe || state->pi_probe || state->copilot_probe) {
         assert(now_ms() < deadline);
         frame(state);
     }
@@ -69,13 +69,17 @@ static void complete(Connections *state)
     report(state->claude);
     report(state->agy);
     report(state->pi);
+    report(state->copilot);
 }
 
 int main(int argc, char **argv)
 {
+    const Model_List pi_models = argc > 1 && strcmp(argv[1], "pi-models") == 0 ?
+        (Model_List){2, {{"example/missing", ""}, {"example/ready", ""}}} :
+        (Model_List){1, {{"gemma/gemma-4-12B-it-qat", ""}}};
     int64_t start = now_ms();
-    connections_start(&state);
-    connections_start(&state); // Coalesce a reopen before the probes finish.
+    connections_start(&state, &pi_models);
+    connections_start(&state, &pi_models); // Coalesce a reopen before the probes finish.
     assert(now_ms() - start < FRAME_BUDGET_MS);
     bool destroy = argc > 1 && strcmp(argv[1], CASE_DESTROY) == 0;
     if (destroy || (argc > 1 && strcmp(argv[1], CASE_EXIT) == 0)) {
@@ -98,7 +102,7 @@ int main(int argc, char **argv)
     }
     complete(&state);
     if (argc > 1 && strcmp(argv[1], CASE_REOPEN) == 0) {
-        connections_start(&state);
+        connections_start(&state, &pi_models);
         complete(&state);
     }
     connections_destroy(&state);

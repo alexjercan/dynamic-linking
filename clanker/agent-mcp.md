@@ -215,7 +215,8 @@ Claude uses inline `--mcp-config` and `--strict-mcp-config`. New Claude CLI
 launches deny the native `AskUserQuestion` tool. Pi runs with
 `--no-extensions` plus explicit `-e builtin:mcp` and `-e` for the repository's
 `modules/agent/agent-mcp.ts`. The extension uses `pi.registerMcpServer` for
-that Pi session. AGY receives the HTTP server in ACP `session/new`. Codex
+that Pi session. AGY and Copilot receive the HTTP server in ACP session
+requests. Copilot also receives it when it loads a saved session. Codex
 receives it in app-server `thread/start` and `thread/resume`, with approval
 for this Clanker server. Clanker also sets the thread approval policy to
 `never` and the sandbox to `danger-full-access`. Clanker writes no

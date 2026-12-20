@@ -11,18 +11,19 @@ result or timeout, and cancels them when the module unloads.
 
 Codex usage and connection status come from the Codex CLI account. Claude Code reports its own
 sign-in state, 5-hour limit, and weekly limit. AGY reports sign-in state and
-Gemini quotas through `agy usage --json`. The probes do not send prompts or use
-model tokens. Clanker shows limits only when the CLI reports them. The fill
+Gemini quotas through `agy usage --json`. GitHub Copilot reports the monthly
+allowance used through its CLI. The probes do not send prompts or use model
+tokens. Clanker shows limits only when the CLI reports them. The fill
 shows usage. If a reset time is available, the white mark shows elapsed time
 in the window, not a forecast. Reset times use the local clock.
 
 The CLIs own credentials. Sign in through the relevant CLI and reopen
 Settings. A GUI sign-in flow is future work.
 
-An unhealthy provider shows the missing CLI or setup step. Pi checks whether
-its Gemma model is configured and ready to authenticate. Usage limits are
-shown separately from health. Install a missing CLI and reopen Settings or
-the agent editor to check again. Saved agents keep their history and
+An unhealthy provider shows the missing CLI or setup step. Pi is healthy when
+at least one model in Clanker's Pi list is configured and ready to authenticate.
+Usage limits are shown separately from health. Install a missing CLI and reopen
+Settings or the agent editor to check again. Saved agents keep their history and
 configuration if their CLI is missing.
 
 ## Choose a harness
@@ -30,6 +31,17 @@ configuration if their CLI is missing.
 For GPT, select **Codex** and sign in with `codex login`. Clanker starts the
 Codex app server for each agent. It does not import Pi sessions into Codex.
 Existing agents keep their saved harness and history.
+
+For **GitHub Copilot**, run `copilot login` and select **GitHub Copilot** in
+the agent editor. The default Nix development shell provides the `copilot`
+executable where the package is supported. For a standalone build, install
+GitHub Copilot CLI and put `copilot` on PATH. Settings checks the CLI's
+GitHub sign-in state without sending a prompt.
+
+Use the `auto` model or add a model ID available to your Copilot account.
+Select **Default** thinking to use the model's built-in setting, including
+models that do not accept explicit reasoning levels. If you already have a
+Clanker model catalog, add `auto` in **Settings > Models > GitHub Copilot**.
 
 For local inference, select **Pi** and **Gemma 4 12B (llama.cpp)**. This picker
 entry uses the Pi model ID `gemma/gemma-4-12B-it-qat`. Configure that model on
@@ -52,6 +64,46 @@ the `gemma` provider in Pi's `models.json`, using the OpenAI-compatible
 Merge this entry with your existing configuration. Use the URL and context
 limits of your own server. Use the actual API key if the server requires one.
 Clanker does not start llama.cpp or edit Pi settings.
+
+## Edit the model dropdowns
+
+The **Models** health card in **Settings** shows whether Clanker can read and
+validate its model catalog. Click the card and select a harness. Enter the
+model ID that the harness accepts and an optional display name. Click **OK**
+to add the entry to that harness's model dropdown. Use the trash icon to take an
+entry out of the dropdown. Existing agents keep their saved model IDs.
+
+Clanker creates `models.json` with the initial choices in its state directory.
+On Linux this is `$XDG_STATE_HOME/clanker`, or `~/.local/state/clanker` by
+default. On Windows it is `%LOCALAPPDATA%\clanker`. You can edit the file
+directly. Keep its permissions private (`0600` on Linux). Reopen Settings or
+the agent editor to load your changes.
+
+```json
+{
+  "codex": [
+    { "id": "gpt-6.2-sol", "label": "GPT 6.2 Sol" }
+  ],
+  "claude": [
+    { "id": "sonnet" }
+  ],
+  "agy": [
+    { "id": "gemini-4-neon", "label": "Gemini 4 Neon" }
+  ],
+  "pi": [
+    { "id": "gemma/gemma-4-12B-it-qat", "label": "Gemma 4 12B (llama.cpp)" }
+  ],
+  "copilot": [
+    { "id": "auto", "label": "Copilot Auto" }
+  ]
+}
+```
+
+Each list accepts up to 32 unique IDs. An omitted or empty list gives that
+harness no dropdown choices. When a label is omitted, the dropdown shows
+the ID. Pi IDs use `provider/model` format. A custom Pi model also needs to
+be configured in Pi's own `models.json`. All harnesses still need access to
+the model ID you enter.
 
 ## Dictation
 

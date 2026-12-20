@@ -47,6 +47,8 @@
 #define AGY_COMMAND_ACP "acp"
 #define AGY_ARG_STDIO "--stdio"
 #define AGY_ARG_NO_SANDBOX "--sandbox=false"
+#define COPILOT_ARG_MODEL "--model"
+#define COPILOT_ARG_EFFORT "--effort"
 
 /* MCP registration values. */
 #define MCP_TYPE_HTTP "http"
@@ -166,7 +168,7 @@
 #define PI_DISPOSITION_HANDLED "handled"
 #define PI_STOP_ERROR "error"
 
-/* AGY ACP over JSON-RPC 2.0. */
+/* ACP over JSON-RPC 2.0. */
 #define JSONRPC_KEY "jsonrpc"
 #define JSONRPC_VERSION "2.0"
 #define JSONRPC_KEY_METHOD "method"
@@ -178,6 +180,9 @@
 #define ACP_METHOD_INITIALIZE "initialize"
 #define ACP_METHOD_NEW_SESSION "session/new"
 #define ACP_METHOD_RESUME_SESSION "session/resume"
+#define ACP_METHOD_LOAD_SESSION "session/load"
+#define ACP_KEY_AGENT_CAPABILITIES "agentCapabilities"
+#define ACP_KEY_LOAD_SESSION "loadSession"
 #define ACP_METHOD_SET_CONFIG "session/set_config_option"
 #define ACP_METHOD_PROMPT "session/prompt"
 #define ACP_METHOD_CANCEL "session/cancel"
@@ -213,8 +218,10 @@
 #define ACP_KEY_RAW_OUTPUT "rawOutput"
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
+#define COPILOT_AUTH_REQUIRED "Authentication required"
+#define COPILOT_EFFORT_UNSUPPORTED "does not support reasoning effort configuration"
 
-enum { CLAUDE = 1, PI, AGY, CODEX };
+enum { CLAUDE = 1, PI, AGY, CODEX, COPILOT };
 #define CODEX_THREAD_START "thread/start"
 #define CODEX_THREAD_RESUME "thread/resume"
 #define CODEX_TURN_START "turn/start"
@@ -298,6 +305,7 @@ static const struct {
     [CLAUDE] = {AGENT_PROVIDER_CLAUDE, {AGENT_CLAUDE_THINKING_LEVELS}},
     [PI] = {AGENT_PROVIDER_PI, {AGENT_PI_THINKING_LEVELS}},
     [AGY] = {AGENT_PROVIDER_AGY, {AGENT_AGY_THINKING_LEVELS}},
+    [COPILOT] = {AGENT_PROVIDER_COPILOT, {AGENT_COPILOT_THINKING_LEVELS}},
     [CODEX] = {AGENT_PROVIDER_CODEX, {AGENT_CODEX_THINKING_LEVELS}},
 };
 
@@ -452,6 +460,8 @@ const char *agent_protocol_unavailable(const char *provider, const char *resourc
         return platform_executable_available(CLAUDE_BIN) ? NULL : "Install Claude Code and put claude on PATH.";
     case AGY:
         return platform_executable_available(AGY_BIN) ? NULL : "Install Antigravity CLI and put agy on PATH.";
+    case COPILOT:
+        return platform_executable_available(COPILOT_BIN) ? NULL : "Install GitHub Copilot CLI and put copilot on PATH.";
     case CODEX: {
         const char *entry = getenv(CODEX_ENTRY_ENV);
         if (entry && (!platform_path_is_absolute(entry) || !platform_executable_available(entry)))
@@ -584,6 +594,13 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         // AGY receives model, thinking, and MCP configuration through ACP.
         SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO,
                  AGY_ARG_NO_SANDBOX, CLI_ARG_SKIP_PERMISSIONS);
+        return true;
+    case COPILOT:
+        if (eq(thinking, AGENT_THINKING_DEFAULT))
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m);
+        else
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m,
+                     COPILOT_ARG_EFFORT, t);
         return true;
     }
     agent_protocol_free_launch(launch);
@@ -1043,7 +1060,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
     if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
         !io.tool || !io.control_error || !io.session) return false;
     unsigned backend = backend_id(provider);
-    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) || ((backend == AGY || backend == CODEX) && !present(cwd)) ||
+    if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) ||
+        ((backend == AGY || backend == COPILOT || backend == CODEX) && !present(cwd)) ||
         (resume_id && !agent_protocol_valid_session(provider, resume_id))) return false;
     p->backend = backend;
     p->io = io;
@@ -1074,7 +1092,7 @@ static bool send_prompt(Agent_Protocol *p, const char *prompt, unsigned phase)
     p->turn_has_text = false;
     p->denied_permission = false;
     if (p->backend == CODEX) return codex_prompt(p, prompt);
-    if (p->backend == AGY) {
+    if (p->backend == AGY || p->backend == COPILOT) {
         Json *params = session_params(p);
         Json *blocks = json_object_new_array();
         Json *block = json_object_new_object();
@@ -1110,14 +1128,16 @@ bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt)
 bool agent_protocol_can_compact(const Agent_Protocol *p)
 {
     return p->backend == PI || p->backend == CLAUDE || p->backend == CODEX ||
-           (p->backend == AGY && p->agy_compact_available);
+           ((p->backend == AGY || p->backend == COPILOT) && p->acp_compact_available);
 }
 
 const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, uint64_t used, uint64_t capacity)
 {
     if (p->phase != IDLE) return "The provider is not ready to compact.";
-    if (!agent_protocol_can_compact(p)) return "AGY did not advertise live compaction.";
+    if (!agent_protocol_can_compact(p)) return p->backend == AGY ? "AGY did not advertise live compaction." :
+                                                            "Copilot did not advertise live compaction.";
     if (p->backend == AGY && present(instructions)) return "AGY /compact does not accept instructions.";
+    if (p->backend == COPILOT && present(instructions)) return "Copilot /compact does not accept instructions.";
     if (p->backend == CODEX && present(instructions)) return "Codex /compact does not accept instructions.";
     p->compact_confirmed = false;
     p->compact_used = used;
@@ -1189,7 +1209,7 @@ bool agent_protocol_cancel(Agent_Protocol *p)
         // Pi may continue queued steering after abort unless the queue is cleared first.
         return pi_control(p, PI_COMMAND_CLEAR_QUEUE) && pi_control(p, PI_COMMAND_ABORT);
     }
-    if (p->backend == AGY) {
+    if (p->backend == AGY || p->backend == COPILOT) {
         Json *frame = acp_frame();
         put_string(frame, JSONRPC_KEY_METHOD, ACP_METHOD_CANCEL);
         json_object_object_add(frame, JSONRPC_KEY_PARAMS, session_params(p));
@@ -1526,10 +1546,10 @@ static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
 static void acp_commands(Agent_Protocol *p, Json *commands)
 {
     if (!json_object_is_type(commands, json_type_array)) return;
-    p->agy_compact_available = false;
+    p->acp_compact_available = false;
     for (size_t i = 0; i < json_object_array_length(commands); ++i) {
         if (eq(field(json_object_array_get_idx(commands, i), KEY_NAME), ACP_COMMAND_COMPACT)) {
-            p->agy_compact_available = true;
+            p->acp_compact_available = true;
             break;
         }
     }
@@ -1537,8 +1557,9 @@ static void acp_commands(Agent_Protocol *p, Json *commands)
 
 static void acp_line(Agent_Protocol *p, Json *frame)
 {
+    bool copilot = p->backend == COPILOT;
     if (!eq(field(frame, JSONRPC_KEY), JSONRPC_VERSION)) {
-        fail(p, "Invalid AGY ACP frame");
+        fail(p, copilot ? "Invalid Copilot ACP frame" : "Invalid AGY ACP frame");
         return;
     }
     Json *id = NULL;
@@ -1581,62 +1602,81 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     // One request is in flight at a time, so any other response is a protocol error.
     if (p->phase == IDLE || !json_object_is_type(id, json_type_int) ||
         json_object_get_int64(id) != p->request_id) {
-        fail(p, "AGY sent a response with an unexpected id");
+        fail(p, copilot ? "Copilot sent a response with an unexpected id" : "AGY sent a response with an unexpected id");
         return;
     }
     Json *result = get(frame, JSONRPC_KEY_RESULT);
     Json *error = get(frame, KEY_ERROR);
     if (p->phase == COMPACT) {
-        if (error) compact_done(p, false, error_text(field(error, KEY_MESSAGE), NULL, "AGY compaction failed."));
+        if (error) compact_done(p, false, error_text(field(error, KEY_MESSAGE), NULL, "Provider compaction failed."));
         else if (eq(field(result, ACP_KEY_STOP_REASON), ACP_STOP_END_TURN) && p->compact_confirmed)
             compact_done(p, true, NULL);
-        else compact_done(p, false, "AGY did not confirm a reduction in context usage.");
+        else compact_done(p, false, "The provider did not confirm a reduction in context usage.");
         return;
     }
     if (error || !json_object_is_type(result, json_type_object)) {
         // Session setup errors can echo the original request, including its headers.
-        const char *description = p->resume_id ? "AGY session/resume failed" : "AGY session/new failed";
-        fail(p, p->phase == OPEN_SESSION ? description :
-             error_text(field(error, KEY_MESSAGE), NULL, "Invalid or failed AGY ACP response"));
+        const char *message = field(error, KEY_MESSAGE);
+        const char *description = copilot ?
+            (p->resume_id ? "Copilot session/load failed" : "Copilot session/new failed") :
+            (p->resume_id ? "AGY session/resume failed" : "AGY session/new failed");
+        if (copilot && eq(message, COPILOT_AUTH_REQUIRED)) fail(p, "Sign in with copilot login.");
+        else if (copilot && p->phase == OPEN_SESSION && message && strstr(message, COPILOT_EFFORT_UNSUPPORTED))
+            fail(p, "Select Default thinking for this Copilot model.");
+        else fail(p, p->phase == OPEN_SESSION ? description :
+                  error_text(message, NULL, "Invalid or failed ACP response"));
         return;
     }
     switch (p->phase) {
     case INITIALIZE: {
         Json *version = get(result, ACP_KEY_PROTOCOL_VERSION);
         if (!json_object_is_type(version, json_type_int) || json_object_get_int64(version) != ACP_VERSION) {
-            fail(p, "AGY did not negotiate ACP version 1");
+            fail(p, "The provider did not negotiate ACP version 1");
             break;
+        }
+        const char *method = ACP_METHOD_NEW_SESSION;
+        if (p->resume_id) {
+            method = copilot ? ACP_METHOD_LOAD_SESSION : ACP_METHOD_RESUME_SESSION;
+            if (copilot && !json_object_get_boolean(get(get(result, ACP_KEY_AGENT_CAPABILITIES), ACP_KEY_LOAD_SESSION))) {
+                fail(p, "Copilot did not advertise support for loading sessions");
+                break;
+            }
         }
         Json *servers = json_object_new_array();
         if (!mcp_append(servers, mcp_server(p->mcp, true))) {
             json_object_put(servers);
-            fail(p, "Could not prepare AGY MCP registration");
+            fail(p, "Could not prepare ACP MCP registration");
             break;
         }
         Json *params = json_object_new_object();
         if (!mcp_add(params, MCP_KEY_SERVERS, servers) ||
             !mcp_add(params, ACP_KEY_CWD, json_object_new_string(p->cwd))) {
             json_object_put(params);
-            fail(p, "Could not prepare AGY session parameters");
+            fail(p, "Could not prepare ACP session parameters");
             break;
         }
         if (p->resume_id && !mcp_add(params, ACP_KEY_SESSION_ID, json_object_new_string(p->resume_id))) {
             json_object_put(params);
-            fail(p, "Could not prepare AGY session resume");
+            fail(p, "Could not prepare ACP session resume");
             break;
         }
-        acp_request(p, OPEN_SESSION, p->resume_id ? ACP_METHOD_RESUME_SESSION : ACP_METHOD_NEW_SESSION, params);
+        acp_request(p, OPEN_SESSION, method, params);
         break;
     }
     case OPEN_SESSION: {
-        const char *id = session_field(result, ACP_KEY_SESSION_ID);
-        if (!agent_protocol_valid_session(AGENT_PROVIDER_AGY, id) ||
+        Json *returned_id = get(result, ACP_KEY_SESSION_ID);
+        // ACP session/load identifies the session in the request only.
+        const char *id = copilot && p->resume_id && !returned_id ? p->resume_id : session_field(result, ACP_KEY_SESSION_ID);
+        if (!agent_protocol_valid_session(backends[p->backend].provider, id) ||
             (p->resume_id && !eq(id, p->resume_id)) || !p->io.session(p->io.context, id)) {
-            fail(p, "AGY returned a missing, invalid, or mismatched session ID");
+            fail(p, copilot ? "Copilot returned a missing, invalid, or mismatched session ID" :
+                              "AGY returned a missing, invalid, or mismatched session ID");
             break;
         }
-        p->session_id = json_object_get(get(result, ACP_KEY_SESSION_ID));
-        acp_config(p, SET_MODEL, ACP_CONFIG_MODEL, p->model);
+        p->session_id = returned_id ? json_object_get(returned_id) : json_object_new_string(id);
+        if (!p->session_id) fail(p, "Could not retain the ACP session ID");
+        else if (copilot) ready(p);
+        else acp_config(p, SET_MODEL, ACP_CONFIG_MODEL, p->model);
         break;
     }
     case SET_MODEL:
@@ -1650,13 +1690,14 @@ static void acp_line(Agent_Protocol *p, Json *frame)
     case TURN: {
         const char *reason = field(result, ACP_KEY_STOP_REASON);
         if (!present(reason)) {
-            fail(p, "AGY did not return a stop reason");
+            fail(p, "The provider did not return a stop reason");
             break;
         }
-        if (p->denied_permission) text(p, "\n[AGY requested permission; chat did not grant it.]", true);
+        if (p->denied_permission) text(p, copilot ? "\n[Copilot requested permission; chat did not grant it.]" :
+                                                   "\n[AGY requested permission; chat did not grant it.]", true);
         bool cancelled = eq(reason, ACP_OUTCOME_CANCELLED);
         if (!cancelled && !eq(reason, ACP_STOP_END_TURN)) {
-            text(p, "\n[AGY stopped: ", true);
+            text(p, copilot ? "\n[Copilot stopped: " : "\n[AGY stopped: ", true);
             text(p, safe_error(p, reason), true);
             text(p, "]", true);
         }

@@ -32,8 +32,53 @@ if mode == "hang":
         Path(name + ".tmp").rename(name + ".pids")
     while True:
         signal.pause()
+if name == "copilot":
+    assert sys.argv[1:] == ["--headless", "--stdio"]
+    stream = sys.stdin.buffer
+    def expect_request(id_, method):
+        header = stream.readline()
+        assert header.startswith(b"Content-Length: ") and stream.readline() == b"\r\n"
+        request = json.loads(stream.read(int(header.split(b":", 1)[1])))
+        assert request == {"jsonrpc": "2.0", "id": id_, "method": method, "params": {}}
+        with open("copilot.methods", "a") as out:
+            print(method, file=out)
+
+    def send_frame(**message):
+        body = json.dumps(dict(jsonrpc="2.0", **message))
+        frame = f"Content-Length: {len(body)}\r\n\r\n{body}"
+        for offset in range(0, len(frame), 17):
+            print(frame[offset:offset + 17], end="", flush=True)
+            time.sleep(0.01)
+
+    expect_request(1, "auth.getStatus")
+    auth = mode != "out" if mode != "bad" else "unexpected"
+    send_frame(id=1, result={"isAuthenticated": auth})
+    if auth is True:
+        expect_request(2, "account.getQuota")
+        if mode == "quota_hang":
+            signal.pause()
+        if mode == "quota_error":
+            send_frame(id=2, error={"code": -32601, "message": "Method not found"})
+        else:
+            quota = {"entitlementRequests": 1500, "remainingPercentage": 72.5, "resetDate": "2099-01-01T00:00:00.000Z"}
+            if mode == "exhausted":
+                quota.update(remainingPercentage=0, resetDate="2099-01-15T12:52:11Z")
+            if mode == "unlimited":
+                quota.update(entitlementRequests=-1)
+            if mode == "invalid_quota":
+                quota.update(remainingPercentage=200)
+            send_frame(id=2, result={"quotaSnapshots": {"premium_interactions": quota}})
+    sys.exit(0)
 if name == "pi":
-    assert sys.argv[1:] == ["auth", "check", "--model", "gemma/gemma-4-12B-it-qat", "--no-refresh", "--json"]
+    assert sys.argv[1:4] == ["auth", "check", "--model"]
+    assert sys.argv[5:] == ["--no-refresh", "--json"]
+    model = sys.argv[4]
+    with open("pi.models", "a") as out:
+        print(model, file=out)
+    if mode == "custom":
+        mode = {"example/missing": "out", "example/ready": "yes"}[model]
+    else:
+        assert model == "gemma/gemma-4-12B-it-qat"
     assert not sys.stdin.read()
     status, code = {"yes": ("ready", 0), "out": ("not_ready", 1), "bad": ("invalid", 2)}[mode]
     print(json.dumps({"status": status, "provider": "gemma"}))
@@ -158,16 +203,16 @@ def build(work):
     return harness
 
 
-def fixture(work, codex, claude, agy, pi):
+def fixture(work, codex, claude, agy, pi, copilot):
     (work / "bin").mkdir(parents=True)
-    for name, mode in (("codex", codex), ("claude", claude), ("agy", agy), ("pi", pi)):
+    for name, mode in (("codex", codex), ("claude", claude), ("agy", agy), ("pi", pi), ("copilot", copilot)):
         if mode != "missing":
             script = work / "bin" / name
             script.write_text(f"#!{sys.executable}\n{FAKE}")
             script.chmod(0o700)
     # The sole PATH entry makes accidental real account calls impossible.
     env = {**os.environ, "PATH": str(work / "bin"), "CODEX_MODE": codex,
-           "CLAUDE_MODE": claude, "AGY_MODE": agy, "PI_MODE": pi}
+           "CLAUDE_MODE": claude, "AGY_MODE": agy, "PI_MODE": pi, "COPILOT_MODE": copilot}
     env.pop("CLANKER_CODEX_ENTRY", None)
     env.pop("CLANKER_PI_ENTRY", None)
     return env
@@ -199,9 +244,9 @@ def assert_stopped(pids, timeout=2):
 def check_connections(work):
     harness = build(work)
 
-    def run(case, codex, claude, *args, agy="missing", pi="missing"):
+    def run(case, codex, claude, *args, agy="missing", pi="missing", copilot="missing"):
         path = work / case
-        env = fixture(path, codex, claude, agy, pi)
+        env = fixture(path, codex, claude, agy, pi, copilot)
         with subprocess.Popen([harness, *args], env=env, cwd=path, text=True, stdout=subprocess.PIPE) as app:
             try:
                 output, _ = app.communicate(timeout=5)
@@ -211,31 +256,44 @@ def check_connections(work):
                 raise
             assert app.returncode == 0
         assert not (path / "build").exists()
-        return output.splitlines(), path
+        lines = output.splitlines()
+        accounts = 5
+        assert len(lines) % accounts == 0
+        copilot_status = {"yes": "3 1 27.5 2678400 4070908800", "out": "2 0", "exhausted": "3 1 100 0 0",
+                          "quota_error": "3 0", "quota_hang": "3 0", "unlimited": "3 0", "invalid_quota": "3 0"}.get(copilot, "0 0")
+        assert lines[accounts - 1::accounts] == [copilot_status] * (len(lines) // accounts)
+        return [line for index, line in enumerate(lines, 1) if index % accounts], path
 
     windows = "3 2 25 18000 1730947200 52.5 604800 4000000000"
     claude_session = "3 2 23 18000 1797440400"
     claude_windows = claude_session + " 62.5 604800 1835481600"
     agy_weekly = "87.5 604800 1835481600"
-    result, path = run("normal", "yes", "yes", "reopen", agy="yes", pi="yes")
+    result, path = run("normal", "yes", "yes", "reopen", agy="yes", pi="yes", copilot="yes")
     assert result == [windows, claude_windows, "3 2 25 18000 0 " + agy_weekly, "3 0"] * 2
     assert (path / "pi.invocations").read_text().splitlines() == ["started"] * 2
+    assert (path / "copilot.invocations").read_text().splitlines() == ["started"] * 2
+    assert (path / "copilot.methods").read_text().splitlines() == ["auth.getStatus", "account.getQuota"] * 2
     assert (path / "agy.invocations").read_text().splitlines() == ["started"] * 2
     assert (path / "codex.methods").read_text().splitlines() == [*HANDSHAKE, RATE_LIMITS] * 2
     assert (path / "claude.invocations").read_text().splitlines() == ["started"] * 4
     assert (path / "codex.invocations").read_text().splitlines() == ["started"] * 2
 
-    result, path = run("out", "out", "out", agy="out", pi="out")
+    result, path = run("custom-pi", "missing", "missing", "pi-models", pi="custom")
+    assert result == ["0 0", "0 0", "0 0", "3 0"]
+    assert (path / "pi.models").read_text().splitlines() == ["example/missing", "example/ready"]
+
+    result, path = run("out", "out", "out", agy="out", pi="out", copilot="out")
     assert result == ["2 0"] * 4
+    assert (path / "copilot.methods").read_text().splitlines() == ["auth.getStatus"]
     assert not (path / "claude.usage").exists()
     assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
-    result, path = run("bad", "bad", "bad", agy="bad", pi="bad")
+    result, path = run("bad", "bad", "bad", agy="bad", pi="bad", copilot="bad")
     assert result == ["0 0"] * 4
     assert (path / "codex.methods").read_text().splitlines() == HANDSHAKE
 
     result, _ = run("partial", "partial", "partial", agy="partial")
     assert result == ["3 1 25 18000 1730947200", "3 1 23 18000 1797440400", "3 1 " + agy_weekly, "0 0"]
-    result, _ = run("quota-error", "quota_error", "quota_error")
+    result, _ = run("quota-error", "quota_error", "quota_error", copilot="quota_error")
     assert result == ["3 0", "3 0", "0 0", "0 0"]
     result, path = run("closed-pipes", "drop_input", "auth_hang")
     assert result == ["0 0"] * 4 and not (path / "claude.usage").exists()
@@ -244,8 +302,10 @@ def check_connections(work):
     assert result == ["0 0", "3 0", "0 0", "0 0"]
     result, _ = run("oversize", "oversize", "missing")
     assert result == ["3 0", "0 0", "0 0", "0 0"]
-    result, _ = run("quota-timeout", "quota_hang", "quota_hang")
+    result, _ = run("quota-timeout", "quota_hang", "quota_hang", copilot="quota_hang")
     assert result == ["3 0", "3 0", "0 0", "0 0"]
+    for mode in ("exhausted", "unlimited", "invalid_quota"):
+        run("copilot-" + mode, "missing", "missing", copilot=mode)
     result, _ = run("missing-providers", "missing", "missing")
     assert result == ["0 0"] * 4
 

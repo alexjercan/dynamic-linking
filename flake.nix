@@ -63,7 +63,8 @@
               pkgs.llm-agents.claude-code
               pkgs.llm-agents.antigravity-cli
               pkgs.llm-agents.pi
-            ];
+            ] ++ pkgs.lib.optional (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.github-copilot-cli)
+              pkgs.github-copilot-cli;
             buildInputs = clankerLibraries;
           };
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

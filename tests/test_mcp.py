@@ -198,7 +198,7 @@ def check_schema(client, pi_id, target):
         for field, kind in properties.items():
             spec = schema["properties"][field]
             if kind is None:
-                assert set(spec["enum"]) == {"claude", "pi", "agy", "codex"}
+                assert set(spec["enum"]) == {"claude", "pi", "agy", "codex", "copilot"}
             elif kind == "todo_status":
                 assert set(spec["enum"]) == {"pending", "in_progress", "completed", "blocked", "cancelled"}
             elif kind == "nullable_id":

@@ -21,7 +21,9 @@ struct json_object;
 #define PI_BIN "pi"
 #define PI_ENTRY_ENV "CLANKER_PI_ENTRY"
 #define PI_NODE_BIN "node"
-#define PI_GEMMA_MODEL "gemma/gemma-4-12B-it-qat"
+#define COPILOT_BIN "copilot"
+#define COPILOT_ARG_ACP "--acp"
+#define COPILOT_ARG_STDIO "--stdio"
 
 typedef struct {
     const char *url;
@@ -92,7 +94,7 @@ typedef struct Agent_Protocol {
     bool denied_permission;
     bool cancel_requested;
     bool compact_confirmed;
-    bool agy_compact_available;
+    bool acp_compact_available;
     bool codex_compact_usage;
 } Agent_Protocol;
 

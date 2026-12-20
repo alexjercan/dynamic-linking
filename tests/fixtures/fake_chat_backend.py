@@ -79,7 +79,7 @@ def open_session(id, reopening):
         if not path.exists():
             return False
         turn = int(path.read_text())
-    else:
+    elif name != "copilot":
         with path.open("x") as output:
             output.write("0")
     session = path
@@ -395,15 +395,20 @@ for line in sys.stdin:
             send(method="turn/completed", params={"threadId": codex_thread_id, "turn": {"id": codex_turn_id, "status": "interrupted"}})
         else:
             raise AssertionError(request)
-    elif name == "agy":
-        assert "--sandbox=false" in sys.argv
-        assert "--dangerously-skip-permissions" in sys.argv
+    elif name in ("agy", "copilot"):
+        if name == "agy":
+            assert "--sandbox=false" in sys.argv
+            assert "--dangerously-skip-permissions" in sys.argv
+        else:
+            assert sys.argv[1:] == ["--acp", "--stdio", "--model", "auto"]
         assert request["jsonrpc"] == "2.0"
         params = request.get("params", {})
         match request["method"]:
             case "initialize":
                 result = {"protocolVersion": 1}
-            case "session/new" | "session/resume":
+                if name == "copilot":
+                    result["agentCapabilities"] = {"loadSession": True}
+            case "session/new" | "session/resume" | "session/load":
                 assert Path(params["cwd"]) == Path.cwd()
                 server, = params["mcpServers"]
                 assert server.keys() == {"name", "type", "url", "headers"}
@@ -411,7 +416,7 @@ for line in sys.stdin:
                 header, = server["headers"]
                 assert header.keys() == {"name", "value"} and header["name"] == AUTHORIZATION
                 record_mcp(server["url"], header["value"])
-                resume = request["method"] == "session/resume"
+                resume = request["method"] == ("session/load" if name == "copilot" else "session/resume")
                 assert resume == ("sessionId" in params)
                 session_id = params["sessionId"] if resume else str(uuid4())
                 if not open_session(session_id, resume):
@@ -422,7 +427,8 @@ for line in sys.stdin:
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
                         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Replayed AGY text"},
                     }})
-                send(jsonrpc="2.0", id=request["id"], result={"sessionId": session_id})
+                opened = {} if name == "copilot" and resume else {"sessionId": session_id}
+                send(jsonrpc="2.0", id=request["id"], result=opened)
                 if resume:
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
                         "sessionUpdate": "usage_update", "used": turn * 314, "size": 1048576,
@@ -433,6 +439,7 @@ for line in sys.stdin:
                 }})
                 continue
             case "session/set_config_option":
+                assert name == "agy"
                 assert params["sessionId"] == session_id and session
                 config = params["configId"]
                 assert params["value"] == {"model": "gemini-4-neon", "thought_level": "xhigh"}[config]

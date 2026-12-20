@@ -15,6 +15,21 @@
 
 #define CONNECTION_CLAUDE "claude"
 #define CONNECTION_AGY "agy"
+#define COPILOT_ARG_HEADLESS "--headless"
+#define COPILOT_AUTH_METHOD "auth.getStatus"
+#define COPILOT_AUTHENTICATED "isAuthenticated"
+#define COPILOT_QUOTA_METHOD "account.getQuota"
+#define COPILOT_QUOTA_SNAPSHOTS "quotaSnapshots"
+#define COPILOT_PREMIUM_QUOTA "premium_interactions"
+#define COPILOT_ENTITLEMENT "entitlementRequests"
+#define COPILOT_REMAINING "remainingPercentage"
+#define COPILOT_RESET_DATE "resetDate"
+#define COPILOT_MONTH_FORMAT "%4d-%2d"
+#define COPILOT_MONTH_START_FORMAT "%04d-%02d-01T00:00:00Z"
+#define COPILOT_RPC_VERSION "2.0"
+#define COPILOT_RPC_VERSION_KEY "jsonrpc"
+#define COPILOT_RPC_LENGTH "Content-Length: "
+#define COPILOT_RPC_SEPARATOR "\r\n\r\n"
 #define CLAUDE_AUTH "auth"
 #define CLAUDE_STATUS "status"
 #define CLAUDE_JSON "--json"
@@ -96,12 +111,14 @@
 #define RPC_RESETS_AT "resetsAt"
 
 enum { RPC_NOTIFICATION, RPC_INITIALIZE_ID, RPC_ACCOUNT_ID, RPC_RATE_LIMITS_ID };
+enum { COPILOT_AUTH_ID = 1, COPILOT_QUOTA_ID };
 enum { PROBE_OUTPUT_CAP = 64 * 1024, PROBE_INPUT_CAP = 1024, PROBE_READ_CAP = 16 * 1024,
        PROBE_LINES_PER_FRAME = 16, SECONDS_PER_MINUTE = 60,
        SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE, SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR };
 
 typedef enum {
-    CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE, PI_AUTH_PROBE, STOPPED
+    CODEX_INIT, CODEX_ACCOUNT, CODEX_USAGE, CLAUDE_AUTH_PROBE, CLAUDE_USAGE_PROBE, AGY_USAGE_PROBE,
+    PI_AUTH_PROBE, COPILOT_AUTH_PROBE, COPILOT_QUOTA_PROBE, STOPPED
 } ProbePhase;
 
 struct ConnectionProbe {
@@ -219,7 +236,7 @@ static bool codex_queue(Probe *probe, const char *method, int id, json_object *p
 }
 
 // Ignore notifications and server requests. Only use the outstanding response.
-static bool codex_matches(json_object *message, int id)
+static bool probe_reply_matches(json_object *message, int id)
 {
     json_object *response_id = probe_field(message, RPC_ID, json_type_int);
     return response_id && json_object_get_int64(response_id) == id &&
@@ -237,7 +254,7 @@ static void codex_window(ConnectionAccount *account, json_object *limits, const 
     int64_t resets_at = json_object_get_int64(reset);
     if (percent < 0 || minutes <= 0 || resets_at <= 0 ||
         minutes > INT64_MAX / SECONDS_PER_MINUTE || json_object_get_uint64(reset) > INT64_MAX) return;
-    account->quotas[account->quota_count++] = (ConnectionQuota){percent, minutes * SECONDS_PER_MINUTE, resets_at};
+    account->quotas[account->quota_count++] = (ConnectionQuota){percent, minutes * SECONDS_PER_MINUTE, resets_at, NULL};
 }
 
 static bool codex_start(Probe *probe)
@@ -259,7 +276,7 @@ static bool codex_message(Probe *probe, ConnectionAccount *account, json_object 
 {
     int id = probe->phase == CODEX_INIT ? RPC_INITIALIZE_ID :
              probe->phase == CODEX_ACCOUNT ? RPC_ACCOUNT_ID : RPC_RATE_LIMITS_ID;
-    if (!codex_matches(message, id)) return true;
+    if (!probe_reply_matches(message, id)) return true;
     json_object *result = probe_field(message, RPC_RESULT, json_type_object);
     if (!result || json_object_object_get_ex(message, RPC_ERROR, NULL)) return false;
     if (probe->phase == CODEX_INIT) {
@@ -321,7 +338,7 @@ static void claude_window(ConnectionAccount *account, json_object *limits, const
     int64_t resets_at;
     if (!reset || !probe_number(window, USAGE_UTILIZATION, &percent) || percent < 0 ||
         !usage_time(json_object_get_string(reset), &resets_at)) return;
-    account->quotas[account->quota_count++] = (ConnectionQuota){percent, period, resets_at};
+    account->quotas[account->quota_count++] = (ConnectionQuota){percent, period, resets_at, NULL};
 }
 
 static bool probe_string_is(json_object *object, const char *key, const char *expected)
@@ -391,7 +408,7 @@ static void agy_window(ConnectionAccount *account, json_object *groups, const ch
             int64_t reset_unix = 0;
             json_object *reset = probe_field(bucket, AGY_RESET, json_type_string);
             if (reset) usage_time(json_object_get_string(reset), &reset_unix);
-            account->quotas[account->quota_count++] = (ConnectionQuota){100 * (1 - remaining), period, reset_unix};
+            account->quotas[account->quota_count++] = (ConnectionQuota){100 * (1 - remaining), period, reset_unix, NULL};
             return;
         }
     }
@@ -403,13 +420,101 @@ static bool agy_start(Probe *probe)
     return probe_spawn(probe, argv, false);
 }
 
-static bool pi_start(Probe *probe)
+static bool pi_start(Probe *probe, const char *model)
 {
     char *entry = getenv(PI_ENTRY_ENV);
     if (entry && !platform_path_is_absolute(entry)) return false;
     char *argv[] = {PI_NODE_BIN, entry ? entry : PI_BIN, PI_AUTH, PI_AUTH_CHECK, PI_AUTH_MODEL,
-                    PI_GEMMA_MODEL, PI_AUTH_NO_REFRESH, PI_AUTH_JSON, NULL};
+                    (char *)model, PI_AUTH_NO_REFRESH, PI_AUTH_JSON, NULL};
     return probe_spawn(probe, entry ? argv : argv + 1, false);
+}
+
+static bool copilot_queue(Probe *probe, int id, const char *method)
+{
+    char request[256];
+    int length = snprintf(request, sizeof request, "{\"" COPILOT_RPC_VERSION_KEY "\":\"" COPILOT_RPC_VERSION
+                          "\",\"" RPC_ID "\":%d,\"" RPC_METHOD "\":\"%s\",\"" RPC_PARAMS "\":{}}", id, method);
+    if (length < 0 || (size_t)length >= sizeof request) return false;
+    int bytes = snprintf(probe->pending, sizeof probe->pending,
+                         COPILOT_RPC_LENGTH "%d" COPILOT_RPC_SEPARATOR "%s", length, request);
+    if (bytes < 0 || (size_t)bytes >= sizeof probe->pending) return false;
+    probe->queued = (size_t)bytes;
+    return true;
+}
+
+static bool copilot_start(Probe *probe)
+{
+    char *argv[] = {COPILOT_BIN, COPILOT_ARG_HEADLESS, COPILOT_ARG_STDIO, NULL};
+    return copilot_queue(probe, COPILOT_AUTH_ID, COPILOT_AUTH_METHOD) && probe_spawn(probe, argv, true);
+}
+
+static void copilot_quota(ConnectionAccount *account, json_object *result)
+{
+    json_object *snapshots = probe_field(result, COPILOT_QUOTA_SNAPSHOTS, json_type_object);
+    json_object *quota = probe_field(snapshots, COPILOT_PREMIUM_QUOTA, json_type_object);
+    double entitlement, remaining;
+    if (!probe_number(quota, COPILOT_ENTITLEMENT, &entitlement) || entitlement <= 0 ||
+        !probe_number(quota, COPILOT_REMAINING, &remaining) || remaining < 0 || remaining > 100) return;
+
+    ConnectionQuota window = {.percent_used = 100 - remaining, .label = "Monthly allowance"};
+    json_object *reset = probe_field(quota, COPILOT_RESET_DATE, json_type_string);
+    int64_t deadline;
+    int year, month;
+    time_t now = time(NULL);
+    const char *date = reset ? json_object_get_string(reset) : NULL;
+    // Older CLIs may report the fetch time as the reset. Copilot quotas reset at midnight UTC on day one.
+    if (date && usage_time(date, &deadline) && now != (time_t)-1 && deadline > now &&
+        sscanf(date, COPILOT_MONTH_FORMAT, &year, &month) == 2) {
+        char boundary[32];
+        int64_t end, start;
+        snprintf(boundary, sizeof boundary, COPILOT_MONTH_START_FORMAT, year, month);
+        if (usage_time(boundary, &end) && end == deadline) {
+            if (--month == 0) { year--; month = 12; }
+            snprintf(boundary, sizeof boundary, COPILOT_MONTH_START_FORMAT, year, month);
+            if (usage_time(boundary, &start)) {
+                window.reset_unix = end;
+                window.period_seconds = end - start;
+            }
+        }
+    }
+    account->quotas[account->quota_count++] = window;
+}
+
+static bool copilot_frame(Probe *probe, ConnectionAccount *account)
+{
+    // The SDK server uses a Content-Length frame, with no trailing newline on its JSON body.
+    size_t prefix = sizeof COPILOT_RPC_LENGTH - 1, separator = sizeof COPILOT_RPC_SEPARATOR - 1;
+    if (probe->end < prefix) return probe->output_open;
+    if (memcmp(probe->data, COPILOT_RPC_LENGTH, prefix) != 0) return false;
+    size_t at = prefix, size = 0;
+    while (at < probe->end && probe->data[at] >= '0' && probe->data[at] <= '9') {
+        size = size * 10 + (size_t)(probe->data[at++] - '0');
+        if (size > PROBE_OUTPUT_CAP) return false;
+    }
+    if (probe->end - at < separator) return probe->output_open && probe->end < sizeof probe->data;
+    if (at == prefix || !size || memcmp(probe->data + at, COPILOT_RPC_SEPARATOR, separator) != 0) return false;
+    at += separator;
+    if (size > sizeof probe->data - at) return false;
+    if (probe->end - at < size) return probe->output_open;
+    json_object *root = probe_json(aids_string_slice_from_parts((const unsigned char *)probe->data + at, size));
+    probe->head = at + size;
+    bool checking_auth = probe->phase == COPILOT_AUTH_PROBE;
+    int id = checking_auth ? COPILOT_AUTH_ID : COPILOT_QUOTA_ID;
+    if (!probe_reply_matches(root, id) || !probe_string_is(root, COPILOT_RPC_VERSION_KEY, COPILOT_RPC_VERSION)) {
+        json_object_put(root);
+        return probe->output_open || probe->head < probe->end;
+    }
+    json_object *result = probe_field(root, RPC_RESULT, json_type_object);
+    if (checking_auth) {
+        json_object *auth = probe_field(result, COPILOT_AUTHENTICATED, json_type_boolean);
+        if (auth) account->status = json_object_get_boolean(auth) ? CONNECTION_CONNECTED : CONNECTION_SIGNED_OUT;
+    } else {
+        copilot_quota(account, result);
+    }
+    json_object_put(root);
+    if (!checking_auth || account->status != CONNECTION_CONNECTED) return false;
+    probe->phase = COPILOT_QUOTA_PROBE;
+    return copilot_queue(probe, COPILOT_QUOTA_ID, COPILOT_QUOTA_METHOD);
 }
 
 static void agy_usage_document(ConnectionAccount *account, Aids_String_Slice text, int exit_status)
@@ -482,6 +587,8 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
         if (probe->sent == probe->queued) probe->sent = probe->queued = 0;
     }
     if (!probe_read(probe)) return false;
+    if (probe->phase == COPILOT_AUTH_PROBE || probe->phase == COPILOT_QUOTA_PROBE)
+        return probe->queued ? probe->output_open : copilot_frame(probe, account);
     if (probe->phase == CLAUDE_AUTH_PROBE || probe->phase == AGY_USAGE_PROBE || probe->phase == PI_AUTH_PROBE)
         return probe_document(probe, account);
     if (probe->queued > 0) return probe->output_open;
@@ -500,7 +607,7 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
     return true;
 }
 
-static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase phase, int64_t now)
+static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase phase, int64_t now, const char *model)
 {
     if (*slot) return;
     *account = (ConnectionAccount){0};
@@ -514,7 +621,8 @@ static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase pha
     case CODEX_INIT: started = codex_start(probe); break;
     case CLAUDE_AUTH_PROBE: started = claude_auth_start(probe); break;
     case AGY_USAGE_PROBE: started = agy_start(probe); break;
-    case PI_AUTH_PROBE: started = pi_start(probe); break;
+    case PI_AUTH_PROBE: started = pi_start(probe, model); break;
+    case COPILOT_AUTH_PROBE: started = copilot_start(probe); break;
     default: break;
     }
     if (!started) {
@@ -540,23 +648,58 @@ static void probe_pump(Probe **slot, ConnectionAccount *account, int64_t now)
     }
 }
 
-void connections_start(Connections *state)
+static void pi_advance(Connections *state, int64_t now)
+{
+    if (state->pi_probe || !state->pi_count || state->pi.status == CONNECTION_CONNECTED) return;
+    if (state->pi.status == CONNECTION_SIGNED_OUT) state->pi_signed_out = true;
+    if (state->pi_next < state->pi_count) {
+        probe_start(&state->pi_probe, &state->pi, PI_AUTH_PROBE, now, state->pi_models[state->pi_next++]);
+        if (state->pi_probe) return;
+        state->pi_next = state->pi_count;
+    }
+    state->pi.status = state->pi_signed_out ? CONNECTION_SIGNED_OUT : CONNECTION_UNAVAILABLE;
+}
+
+void connections_check_pi(Connections *state, const Model_List *models)
+{
+    size_t count = models ? models->count : 0;
+    if (state->pi_probe && count == state->pi_count) {
+        size_t i = 0;
+        while (i < count && strcmp(models->items[i].id, state->pi_models[i]) == 0) ++i;
+        if (i == count) return;
+    }
+    if (state->pi_probe && state->pi_probe->phase != STOPPED) {
+        probe_kill(state->pi_probe);
+        state->pi_probe->phase = STOPPED;
+    }
+    state->pi_count = count;
+    state->pi_next = 0;
+    state->pi_signed_out = false;
+    state->pi = (ConnectionAccount){.status = count ? CONNECTION_CHECKING : CONNECTION_UNAVAILABLE};
+    for (size_t i = 0; i < count; ++i) strcpy(state->pi_models[i], models->items[i].id);
+    pi_advance(state, platform_monotonic_ms());
+}
+
+void connections_start(Connections *state, const Model_List *pi_models)
 {
     int64_t now = platform_monotonic_ms();
-    probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now);
-    probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now);
-    probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now);
-    probe_start(&state->pi_probe, &state->pi, PI_AUTH_PROBE, now);
+    probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now, NULL);
+    probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now, NULL);
+    probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now, NULL);
+    probe_start(&state->copilot_probe, &state->copilot, COPILOT_AUTH_PROBE, now, NULL);
+    connections_check_pi(state, pi_models);
 }
 
 void connections_pump(Connections *state)
 {
-    if (!state->codex_probe && !state->claude_probe && !state->agy_probe && !state->pi_probe) return;
+    if (!state->codex_probe && !state->claude_probe && !state->agy_probe && !state->pi_probe && !state->copilot_probe) return;
     int64_t now = platform_monotonic_ms();
     probe_pump(&state->codex_probe, &state->codex, now);
     probe_pump(&state->claude_probe, &state->claude, now);
     probe_pump(&state->agy_probe, &state->agy, now);
+    probe_pump(&state->copilot_probe, &state->copilot, now);
     probe_pump(&state->pi_probe, &state->pi, now);
+    pi_advance(state, now);
 }
 
 bool connection_probe_running(const ConnectionProbe *probe)
@@ -566,7 +709,7 @@ bool connection_probe_running(const ConnectionProbe *probe)
 
 void connections_destroy(Connections *state)
 {
-    Probe *probes[] = {state->codex_probe, state->claude_probe, state->agy_probe, state->pi_probe};
+    Probe *probes[] = {state->codex_probe, state->claude_probe, state->agy_probe, state->pi_probe, state->copilot_probe};
     for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
         if (probes[i] && probes[i]->phase != STOPPED) probe_kill(probes[i]);
     }

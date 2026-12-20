@@ -11,6 +11,7 @@
 #include "chat_markdown.h"
 #include "chat_tool.h"
 #include "connections.h"
+#include "model_catalog.h"
 #include "platform.h"
 #include "voice_capture.h"
 
@@ -130,6 +131,7 @@ static Agent_Namespaces *manager;
 static bool tried_manager;
 // The manager owns the registry and transcripts. The UI cache is disposable.
 static Agent_Reply view;
+static bool provider_error_expanded;
 static uint32_t question_draft_id, question_page, question_cursor;
 static int question_text_top;
 typedef struct {
@@ -249,9 +251,9 @@ static struct {
 } agent_editor;
 static Connections connections;
 static bool settings_open;
-static enum { SETTINGS_HEALTH, SETTINGS_DICTATION } settings_page;
+static enum { SETTINGS_HEALTH, SETTINGS_DICTATION, SETTINGS_MODELS } settings_page;
 static int settings_scroll, settings_overview_scroll;
-static bool settings_dictation_focus;
+static int settings_card_focus;
 static Voice_Microphone_Check microphone_check;
 static Voice_Validation speech_check;
 static struct {
@@ -259,6 +261,14 @@ static struct {
     Editor fields[3];
     const char *save_error;
 } voice_editor;
+static Model_Catalog model_catalog;
+static const char *model_catalog_error;
+static struct {
+    Model_Harness harness;
+    Catalog_Model draft;
+    Editor id_edit, label_edit;
+    const char *error;
+} model_editor;
 static struct {
     char *path;
     FilePathList files;
@@ -412,37 +422,25 @@ static void draw_text(const char *text, int x, int y, Color color) {
 }
 
 #define COUNT_OF(array) (sizeof (array) / sizeof (array)[0])
-#define HARNESS(id, label, provider, models, levels) \
-    {id, label, provider, models, COUNT_OF(models), {levels}, \
-     COUNT_OF(((const char *[]){levels}))}
+#define HARNESS(id, label, provider, levels) \
+    {id, label, provider, {levels}, COUNT_OF(((const char *[]){levels}))}
 
 typedef struct {
     const char *id, *label;
 } Model_Option;
 
-static const Model_Option pi_models[] = {
-    {PI_GEMMA_MODEL, "Gemma 4 12B (llama.cpp)"},
-};
-static const Model_Option codex_models[] = {
-    {"gpt-6.2-sol", "GPT 6.2 Sol"}, {"gpt-6-luna", "GPT 6 Luna"},
-};
-static const Model_Option claude_models[] = {
-    {"opus", "Claude Opus"}, {"sonnet", "Claude Sonnet"}, {"haiku", "Claude Haiku"},
-};
-static const Model_Option agy_models[] = {{"gemini-4-neon", "Gemini 4 Neon"}};
-
 static const struct {
     const char *id, *label, *model_provider;
-    const Model_Option *models;
-    size_t model_count;
     const char *levels[AGENT_THINKING_LEVEL_LIMIT];
     size_t level_count;
-} harnesses[] = {
-    HARNESS(AGENT_PROVIDER_PI, "pi", NULL, pi_models, AGENT_PI_THINKING_LEVELS),
-    HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", AGENT_MODEL_PROVIDER_CLAUDE, claude_models,
-            AGENT_CLAUDE_THINKING_LEVELS),
-    HARNESS(AGENT_PROVIDER_AGY, "AGY", AGENT_MODEL_PROVIDER_AGY, agy_models, AGENT_AGY_THINKING_LEVELS),
-    HARNESS(AGENT_PROVIDER_CODEX, "Codex", AGENT_MODEL_PROVIDER_CODEX, codex_models, AGENT_CODEX_THINKING_LEVELS),
+} harnesses[MODEL_HARNESS_COUNT] = {
+    [MODEL_HARNESS_PI] = HARNESS(AGENT_PROVIDER_PI, "Pi", NULL, AGENT_PI_THINKING_LEVELS),
+    [MODEL_HARNESS_CLAUDE] = HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", AGENT_MODEL_PROVIDER_CLAUDE,
+                                    AGENT_CLAUDE_THINKING_LEVELS),
+    [MODEL_HARNESS_AGY] = HARNESS(AGENT_PROVIDER_AGY, "AGY", AGENT_MODEL_PROVIDER_AGY, AGENT_AGY_THINKING_LEVELS),
+    [MODEL_HARNESS_CODEX] = HARNESS(AGENT_PROVIDER_CODEX, "Codex", AGENT_MODEL_PROVIDER_CODEX, AGENT_CODEX_THINKING_LEVELS),
+    [MODEL_HARNESS_COPILOT] = HARNESS(AGENT_PROVIDER_COPILOT, "GitHub Copilot", AGENT_MODEL_PROVIDER_COPILOT,
+                                     AGENT_COPILOT_THINKING_LEVELS),
 };
 
 static const char *harness_unavailable[COUNT_OF(harnesses)];
@@ -547,6 +545,7 @@ static bool closes_editor(enum Agent_Command command) {
 
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
     bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
+    if (switched || strcmp(reply->status, view.status) != 0) provider_error_expanded = false;
     if (voice_active(&voice) && (switched || reply->question.id != view.question.id)) {
         voice_cancel(&voice);
         notice = "Dictation stopped because the active text field changed.";
@@ -2617,6 +2616,7 @@ static const char *folder_name(const char *path) {
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     check_harnesses();
+    model_catalog_error = model_catalog_load(&model_catalog);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
     agent_editor.id = agent ? agent->id : 0;
@@ -2640,18 +2640,20 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
                  "%" PRIu32 "%s", threshold / unit, suffix);
         agent_editor.threshold_edit.caret = agent_editor.threshold_edit.anchor = strlen(agent_editor.compact_threshold);
     }
-    agent_editor.thinking = thinking_index(agent_editor.harness, AGENT_THINKING_MEDIUM);
+    agent_editor.thinking = thinking_index(agent_editor.harness, agent_editor.harness == MODEL_HARNESS_COPILOT ?
+                                           AGENT_THINKING_DEFAULT : AGENT_THINKING_MEDIUM);
     if (agent) {
         size_t h = harness_index(agent->provider);
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
         if (h < COUNT_OF(harnesses)) {
+            const Model_List *list = &model_catalog.lists[h];
             size_t i = 0;
-            while (i < harnesses[h].model_count && strcmp(agent->model, harnesses[h].models[i].id)) ++i;
+            while (i < list->count && strcmp(agent->model, list->items[i].id)) ++i;
             agent_editor.model = i;
             // Preserve explicit IDs already in use, even if they are not in the catalog.
-            if (i == harnesses[h].model_count) {
+            if (i == list->count) {
                 memcpy(agent_editor.existing_model, agent->model, sizeof agent_editor.existing_model);
             }
         }
@@ -2671,13 +2673,16 @@ static void close_editor(void) {
 static size_t model_count(void) {
     size_t h = agent_editor.harness;
     if (h >= COUNT_OF(harnesses)) return 0;
-    return harnesses[h].model_count + (h == agent_editor.existing_harness && agent_editor.existing_model[0]);
+    return model_catalog.lists[h].count + (h == agent_editor.existing_harness && agent_editor.existing_model[0]);
 }
 
 static Model_Option model_option(size_t i) {
     size_t h = agent_editor.harness;
     if (i >= model_count()) return (Model_Option){NULL, "Select a model"};
-    if (i < harnesses[h].model_count) return harnesses[h].models[i];
+    if (i < model_catalog.lists[h].count) {
+        const Catalog_Model *model = &model_catalog.lists[h].items[i];
+        return (Model_Option){model->id, model->label[0] ? model->label : model->id};
+    }
     return (Model_Option){agent_editor.existing_model, agent_editor.existing_model};
 }
 
@@ -2688,6 +2693,7 @@ static void select_harness(size_t h) {
                         harnesses[old].levels[agent_editor.thinking] : AGENT_THINKING_MEDIUM;
     agent_editor.harness = h;
     agent_editor.model = 0;
+    if (h == MODEL_HARNESS_COPILOT) level = AGENT_THINKING_DEFAULT;
     agent_editor.thinking = thinking_index(h, level);
     if (agent_editor.thinking >= harnesses[h].level_count) {
         agent_editor.thinking = thinking_index(h, AGENT_THINKING_MEDIUM);
@@ -2758,6 +2764,7 @@ static bool select_box(Rectangle box, const char *text, bool enabled, bool open)
 
 static const char *thinking_label(const char *level) {
     static const struct { const char *id, *label; } levels[] = {
+        {AGENT_THINKING_DEFAULT, "Default"},
         {AGENT_THINKING_OFF, "Off"}, {AGENT_THINKING_MINIMAL, "Minimal"},
         {AGENT_THINKING_LOW, "Low"}, {AGENT_THINKING_MEDIUM, "Medium"},
         {AGENT_THINKING_HIGH, "High"}, {AGENT_THINKING_XHIGH, "XHigh"},
@@ -2773,18 +2780,26 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool harness = agent_editor.menu == HARNESS_MENU;
     size_t count = harness ? available_harness_count : model_count();
     if (!count) return;
-    size_t cursor = agent_editor.menu_cursor;
-    if (handle_input && key_step(KEY_DOWN) && cursor + 1 < count) ++cursor;
-    if (handle_input && key_step(KEY_UP) && cursor > 0) --cursor;
-    agent_editor.menu_cursor = cursor;
-    int row_height = 30, height = (int)count * row_height;
-    int y = (int)(select.y + select.height);
-    if (y + height > bottom) y = (int)select.y - height;
+    const int row_height = 30;
+    int below_y = (int)(select.y + select.height);
+    int below = bottom - below_y, above = (int)select.y;
+    bool upward = (int)count * row_height > below && above > below;
+    int rows = clamp((upward ? above : below) / row_height, 1, (int)count);
+    int height = rows * row_height, y = upward ? above - height : below_y;
     Rectangle popup = {select.x, y, select.width, height};
+    int cursor = (int)agent_editor.menu_cursor;
+    if (handle_input) {
+        cursor += key_step(KEY_DOWN) - key_step(KEY_UP);
+        if (CheckCollisionPointRec(GetMousePosition(), popup) && rows < (int)count)
+            cursor -= (int)GetMouseWheelMove();
+    }
+    cursor = clamp(cursor, 0, (int)count - 1);
+    agent_editor.menu_cursor = (size_t)cursor;
+    int first = clamp(cursor - rows / 2, 0, (int)count - rows);
     DrawRectangleRec(popup, clanker_gruber.panel);
     bool picked = handle_input && IsKeyPressed(KEY_ENTER);
-    for (size_t i = 0; i < count; ++i) {
-        Rectangle row = {select.x + 1, y + (int)i * row_height + 1, select.width - 2, row_height - 1};
+    for (int i = first; i < first + rows; ++i) {
+        Rectangle row = {select.x + 1, y + (i - first) * row_height + 1, select.width - 2, row_height - 1};
         bool hover = control_hover(row, true);
         if (hover || i == cursor) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
         fitted_label(harness ? harnesses[available_harnesses[i]].label : model_option(i).label, (int)row.x + 10,
@@ -2893,7 +2908,8 @@ static void draw_editor(int bottom, bool accept_input) {
         }
     }
     bool has_models = model_count() > 0;
-    if (select_box(model, model_option(agent_editor.model).label, controls && has_models && !unavailable,
+    const char *model_label = !has_models && !unavailable ? "Add models in Settings" : model_option(agent_editor.model).label;
+    if (select_box(model, model_label, controls && has_models && !unavailable,
                    agent_editor.menu == MODEL_MENU)) {
         agent_editor.menu = MODEL_MENU;
         agent_editor.menu_cursor = agent_editor.model < model_count() ? agent_editor.model : 0;
@@ -2926,7 +2942,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int button_width = 80, button_gap = 8;
     bool cancel = action_button((Rectangle){left, button_y, button_width, button_height},
                                 "Cancel", actions, BUTTON_NORMAL);
-    bool can_submit = manager && (!unavailable || agent_editor.id);
+    bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
     bool submit = action_button((Rectangle){right - submit_width, button_y, submit_width, button_height},
                                 submit_text, actions && can_submit, confirming ? BUTTON_DANGER : BUTTON_PRIMARY);
     bool delete = agent_editor.id && !confirming &&
@@ -2968,9 +2984,11 @@ static void open_settings(void) {
     settings_open = true;
     settings_page = SETTINGS_HEALTH;
     settings_scroll = 0;
-    settings_dictation_focus = false;
+    settings_card_focus = -1;
     check_harnesses();
-    connections_start(&connections);
+    model_catalog_error = model_catalog_load(&model_catalog);
+    connections_start(&connections, model_catalog_error || harness_unavailable[MODEL_HARNESS_PI] ? NULL :
+                      &model_catalog.lists[MODEL_HARNESS_PI]);
     voice_microphone_start(&microphone_check);
     voice_validation_start(&speech_check, &voice_settings);
 }
@@ -2982,6 +3000,29 @@ static void open_dictation_settings(void) {
     voice_editor.draft = voice_settings;
     memset(voice_editor.fields, 0, sizeof voice_editor.fields);
     voice_editor.save_error = NULL;
+}
+
+static void reset_model_fields(void) {
+    model_editor.draft = (Catalog_Model){0};
+    model_editor.id_edit = model_editor.label_edit = (Editor){0};
+    model_editor.error = NULL;
+}
+
+static void open_model_settings(void) {
+    settings_overview_scroll = settings_scroll;
+    settings_scroll = 0;
+    settings_page = SETTINGS_MODELS;
+    model_editor.harness = MODEL_HARNESS_CODEX;
+    reset_model_fields();
+}
+
+static void save_model_change(const char *id, const char *label) {
+    model_editor.error = model_catalog_change(&model_catalog, model_editor.harness, id, label);
+    if (!model_editor.error) {
+        if (label) reset_model_fields();
+        connections_check_pi(&connections, harness_unavailable[MODEL_HARNESS_PI] ? NULL :
+                             &model_catalog.lists[MODEL_HARNESS_PI]);
+    }
 }
 
 static void close_settings(void) {
@@ -3024,14 +3065,14 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     double percent = quota->percent_used;
     int64_t period = quota->period_seconds, reset = quota->reset_unix;
     char period_label[48], reset_label[96], used[24];
-    format_quota_period(period_label, sizeof period_label, period);
+    if (!quota->label) format_quota_period(period_label, sizeof period_label, period);
     snprintf(used, sizeof used, "%.0f%% used", percent);
     int left_width = width * 46 / 100;
     int used_width = text_width("100% used", SMALL_TEXT_SIZE);
     int track_x = x + left_width + SETTINGS_GAP;
     int track_width = width - left_width - used_width - 2 * SETTINGS_GAP;
     int cy = y + SMALL_TEXT_SIZE / 2;
-    fitted_label(period_label, x, cy, left_width, SMALL_TEXT_SIZE, clanker_gruber.text);
+    fitted_label(quota->label ? quota->label : period_label, x, cy, left_width, SMALL_TEXT_SIZE, clanker_gruber.text);
     if (format_quota_reset(reset_label, sizeof reset_label, reset, now)) {
         fitted_label(reset_label, x, cy + SMALL_TEXT_SIZE + 4, left_width,
                      SMALL_TEXT_SIZE, clanker_gruber.muted);
@@ -3060,6 +3101,9 @@ static Settings_Health provider_health(const char *id, const ConnectionAccount *
     const char *missing = harness_unavailable[harness_index(id)];
     if (missing) return (Settings_Health){.issue = missing};
     bool pi = strcmp(id, AGENT_PROVIDER_PI) == 0;
+    if (pi && model_catalog_error) return (Settings_Health){.issue = model_catalog_error};
+    if (pi && !model_catalog.lists[MODEL_HARNESS_PI].count)
+        return (Settings_Health){.issue = "Add a Pi model in Settings."};
     switch (account->status) {
     case CONNECTION_CONNECTED:
         return (Settings_Health){0};
@@ -3067,10 +3111,11 @@ static Settings_Health provider_health(const char *id, const ConnectionAccount *
         return (Settings_Health){.issue = pi ? "Checking Pi model configuration..." : "Checking sign-in...",
                                  .checking = true};
     case CONNECTION_SIGNED_OUT:
-        return (Settings_Health){.issue = pi ? "Configure credentials for the Gemma model in Pi." :
-                                              "Sign in with the CLI, then reopen Settings."};
+        return (Settings_Health){.issue = pi ? "Configure credentials for a listed model in Pi." :
+            strcmp(id, AGENT_PROVIDER_COPILOT) == 0 ? "Run copilot login, then reopen Settings." :
+            "Sign in with the CLI, then reopen Settings."};
     case CONNECTION_UNAVAILABLE:
-        return (Settings_Health){.issue = pi ? "Check the Gemma model configuration in Pi." :
+        return (Settings_Health){.issue = pi ? "Check the listed model configuration in Pi." :
                                               "Account check failed. Check the CLI and reopen Settings."};
     }
     return (Settings_Health){.issue = "Account check failed."};
@@ -3107,6 +3152,10 @@ static Settings_Health dictation_health(void) {
     if (!health.issue) health = microphone_health();
     if (!health.issue) health = speech_health();
     return health;
+}
+
+static Settings_Health models_health(void) {
+    return (Settings_Health){.issue = model_catalog_error};
 }
 
 static void draw_health_row(const char *name, Settings_Health health, int x, int y, int width) {
@@ -3223,8 +3272,135 @@ static int layout_dictation_page(int x, int y, int width, Rectangle area, bool d
     return end - start;
 }
 
+static bool settings_row_visible(Rectangle row, Rectangle area) {
+    return row.y >= area.y && row.y + row.height <= area.y + area.height;
+}
+
+static void draw_model_chip(int x, int y) {
+    Color ink = clanker_gruber.muted;
+    DrawRectangleLines(x - 5, y - 5, 11, 11, ink);
+    DrawRectangleLines(x - 2, y - 2, 5, 5, ink);
+    for (int pin = -2; pin <= 2; pin += 4) {
+        DrawLine(x + pin, y - 8, x + pin, y - 5, ink);
+        DrawLine(x + pin, y + 5, x + pin, y + 8, ink);
+        DrawLine(x - 8, y + pin, x - 5, y + pin, ink);
+        DrawLine(x + 5, y + pin, x + 8, y + pin, ink);
+    }
+}
+
+static bool model_trash_button(Rectangle box, bool enabled) {
+    bool hover = control_hover(box, enabled);
+    int x = (int)(box.x + box.width / 2), y = (int)(box.y + box.height / 2);
+    Color ink = hover ? error_color : clanker_gruber.muted;
+    DrawLine(x - 7, y - 4, x + 7, y - 4, ink);
+    DrawRectangleLines(x - 2, y - 7, 5, 4, ink);
+    DrawLine(x - 5, y - 4, x - 4, y + 7, ink);
+    DrawLine(x + 5, y - 4, x + 4, y + 7, ink);
+    DrawLine(x - 4, y + 7, x + 4, y + 7, ink);
+    DrawLine(x - 2, y - 1, x - 2, y + 4, ink);
+    DrawLine(x + 2, y - 1, x + 2, y + 4, ink);
+    return click(hover);
+}
+
+static int layout_models_page(int x, int y, int width, Rectangle area, bool draw, bool controls) {
+    enum {
+        TAB_HEIGHT = 42, TAB_GAP = 24, ROW_HEIGHT = 35, INPUT_HEIGHT = 30,
+        COLUMN_GAP = 12, ICON_WIDTH = 20, ACTION_WIDTH = 42, SECTION_GAP = 16,
+    };
+    const Model_List *list = &model_catalog.lists[model_editor.harness];
+    const char *error = model_catalog_error ? model_catalog_error : model_editor.error;
+    bool editable = !model_catalog_error;
+
+    int tabs_y = y - DIALOG_PADDING, tabs_bottom = tabs_y + TAB_HEIGHT;
+    int list_heading = tabs_bottom + SECTION_GAP;
+    int list_y = list_heading + LABEL_SIZE + SETTINGS_GAP;
+    int list_rows = list->count ? (int)list->count : 1;
+    int add_heading = list_y + list_rows * ROW_HEIGHT + SECTION_GAP;
+    int form_y = add_heading + SMALL_TEXT_SIZE + SETTINGS_GAP;
+    int form_bottom = form_y + INPUT_HEIGHT + SETTINGS_GAP;
+    int error_y = form_bottom + SETTINGS_GAP;
+    int end = error ? error_y + dialog_paragraph(error, x, error_y, width, false, error_color) : form_bottom;
+    if (!draw) return end - y;
+
+    Color separator = clanker_gruber.surface;
+    DrawLine(x - DIALOG_PADDING, tabs_bottom, x + width + DIALOG_PADDING, tabs_bottom, separator);
+    const Model_Harness tabs[] = {
+        MODEL_HARNESS_CODEX, MODEL_HARNESS_CLAUDE, MODEL_HARNESS_AGY, MODEL_HARNESS_PI, MODEL_HARNESS_COPILOT,
+    };
+    int tab_x = x;
+    for (size_t i = 0; i < COUNT_OF(tabs); ++i) {
+        const char *name = harnesses[tabs[i]].label;
+        int tab_width = text_width(name, LABEL_SIZE);
+        Rectangle tab = {tab_x, tabs_y, tab_width, TAB_HEIGHT};
+        bool active = model_editor.harness == tabs[i];
+        bool hover = control_hover(tab, controls && CheckCollisionPointRec(GetMousePosition(), area));
+        label(name, tab_x, tabs_y + TAB_HEIGHT / 2, LABEL_SIZE, active ? clanker_gruber.accent :
+              hover ? clanker_gruber.text : clanker_gruber.muted);
+        if (active) DrawRectangle(tab_x, tabs_bottom - 1, tab_width, 2, clanker_gruber.accent);
+        if (!active && click(hover)) {
+            model_editor.harness = tabs[i];
+            reset_model_fields();
+            return end - y;
+        }
+        tab_x += tab_width + TAB_GAP;
+    }
+
+    int text_width_total = width - ICON_WIDTH - ACTION_WIDTH - 3 * COLUMN_GAP;
+    int name_width = text_width_total * 20 / 43;
+    int id_width = text_width_total - name_width;
+    int icon_x = x + ICON_WIDTH / 2, name_x = x + ICON_WIDTH + COLUMN_GAP;
+    int id_x = name_x + name_width + COLUMN_GAP, action_x = x + width - ACTION_WIDTH;
+
+    label(TextFormat("Models (%zu)", list->count), x, list_heading + LABEL_SIZE / 2, LABEL_SIZE, clanker_gruber.text);
+    if (!list->count && editable)
+        label("No models configured.", x, list_y + ROW_HEIGHT / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    for (size_t i = 0; i < list->count; ++i) {
+        int row_y = list_y + (int)i * ROW_HEIGHT, cy = row_y + ROW_HEIGHT / 2;
+        if (row_y + ROW_HEIGHT < area.y || row_y > area.y + area.height) continue;
+        Rectangle row = {x, row_y, width, ROW_HEIGHT};
+        Vector2 mouse = GetMousePosition();
+        if (controls && CheckCollisionPointRec(mouse, area) && CheckCollisionPointRec(mouse, row))
+            DrawRectangleRec(row, clanker_gruber.surface);
+        DrawLine(x, row_y + ROW_HEIGHT - 1, x + width, row_y + ROW_HEIGHT - 1, separator);
+        const Catalog_Model *model = &list->items[i];
+        draw_model_chip(icon_x, cy);
+        fitted_label(model->label[0] ? model->label : model->id, name_x, cy, name_width, LABEL_SIZE, clanker_gruber.text);
+        fitted_label(model->id, id_x, cy, id_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        Rectangle remove = {action_x, row_y, ACTION_WIDTH, ROW_HEIGHT};
+        if (model_trash_button(remove, controls && settings_row_visible(remove, area))) {
+            save_model_change(model->id, NULL);
+            return end - y;
+        }
+    }
+
+    label("Add model", x, add_heading + SMALL_TEXT_SIZE / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    draw_model_chip(icon_x, form_y + INPUT_HEIGHT / 2);
+    DrawLine(x, form_bottom, x + width, form_bottom, separator);
+    bool form_enabled = controls && editable;
+    if (form_enabled && IsKeyPressed(KEY_TAB)) {
+        model_editor.id_edit.focused = model_editor.label_edit.focused;
+        model_editor.label_edit.focused = !model_editor.id_edit.focused;
+    }
+    Rectangle name = {name_x, form_y, name_width, INPUT_HEIGHT};
+    Rectangle id = {id_x, form_y, id_width, INPUT_HEIGHT};
+    bool visible = settings_row_visible(name, area);
+    editor_field(&model_editor.label_edit, model_editor.draft.label, sizeof model_editor.draft.label,
+                 "Display name (optional)", name, form_enabled, form_enabled && visible, editable);
+    editor_field(&model_editor.id_edit, model_editor.draft.id, sizeof model_editor.draft.id,
+                 "Model ID", id, form_enabled, form_enabled && visible, editable);
+    if (error) dialog_paragraph(error, x, error_y, width, true, error_color);
+    Rectangle save = {action_x, form_y, ACTION_WIDTH, INPUT_HEIGHT};
+    if (action_button(save, "OK", form_enabled && visible && model_editor.draft.id[0], BUTTON_PRIMARY)) {
+        save_model_change(model_editor.draft.id, model_editor.draft.label);
+        if (!model_editor.error && list->count > (size_t)list_rows)
+            settings_scroll += ROW_HEIGHT;
+    }
+    return end - y;
+}
+
 static int layout_settings_body(int x, int y, int width, time_t now, Rectangle area, bool draw, bool controls) {
     if (settings_page == SETTINGS_DICTATION) return layout_dictation_page(x, y, width, area, draw, controls);
+    if (settings_page == SETTINGS_MODELS) return layout_models_page(x, y, width, area, draw, controls);
     const struct {
         const char *id, *name;
         const ConnectionAccount *account;
@@ -3233,6 +3409,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
         {AGENT_PROVIDER_CLAUDE, "Claude Code", &connections.claude},
         {AGENT_PROVIDER_AGY, "AGY", &connections.agy},
         {AGENT_PROVIDER_PI, "Pi", &connections.pi},
+        {AGENT_PROVIDER_COPILOT, "GitHub Copilot", &connections.copilot},
     };
     int top = y;
     for (size_t i = 0; i < COUNT_OF(providers); ++i) {
@@ -3240,17 +3417,30 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
         y += layout_health_card(providers[i].name, health, providers[i].account,
                                 (Rectangle){x, y, width, 0}, now, area, draw, false, false, NULL) + SETTINGS_GAP;
     }
-    if (draw && controls && IsKeyPressed(KEY_TAB)) settings_dictation_focus = !settings_dictation_focus;
-    bool activated = false;
-    y += layout_health_card("Dictation", dictation_health(), NULL, (Rectangle){x, y, width, 0},
-                            now, area, draw, controls, settings_dictation_focus, &activated);
-    if (activated) open_dictation_settings();
+    const struct {
+        const char *name;
+        Settings_Health health;
+        void (*open)(void);
+    } cards[] = {
+        {"Dictation", dictation_health(), open_dictation_settings},
+        {"Models", models_health(), open_model_settings},
+    };
+    if (draw && controls && IsKeyPressed(KEY_TAB))
+        settings_card_focus = (settings_card_focus + 1) % (int)COUNT_OF(cards);
+    for (int i = 0; i < (int)COUNT_OF(cards); ++i) {
+        if (i) y += SETTINGS_GAP;
+        bool activated = false;
+        y += layout_health_card(cards[i].name, cards[i].health, NULL, (Rectangle){x, y, width, 0},
+                                now, area, draw, controls, settings_card_focus == i, &activated);
+        if (activated) cards[i].open();
+    }
     return y - top;
 }
 
 static void draw_settings(int bottom, bool accept_input) {
     const int margin = 16, header = 44, footer = 54;
-    bool dictation = settings_page == SETTINGS_DICTATION;
+    bool overview = settings_page == SETTINGS_HEALTH;
+    const char *title = overview ? "Settings" : settings_page == SETTINGS_MODELS ? "Models" : "Dictation";
     int w = clamp(GetScreenWidth() - 2 * margin, 1, SETTINGS_WIDTH), x = (GetScreenWidth() - w) / 2;
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING;
     int inner = right - left;
@@ -3262,7 +3452,7 @@ static void draw_settings(int bottom, bool accept_input) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangle(x, y, w, height, clanker_gruber.bg);
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
-    label(dictation ? "Dictation" : "Settings", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
     bool close_hover = control_hover(close, accept_input);
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
@@ -3293,7 +3483,7 @@ static void draw_settings(int bottom, bool accept_input) {
 
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
     bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
-                              dictation ? "Back" : "Done", accept_input, BUTTON_NORMAL);
+                              overview ? "Done" : "Back", accept_input, BUTTON_NORMAL);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) close_settings();
     else if (done) leave_settings_page();
@@ -4043,6 +4233,118 @@ static const char *chat_status(void) {
     return status ? status : status_message();
 }
 
+typedef struct {
+    int code;
+    const char *summary, *hint, *cause;
+} Provider_Error;
+
+static int provider_http_code(Aids_String_Slice text) {
+    static const char prefix[] = "HTTP ";
+    aids_string_slice_trim_left(&text);
+    if (aids_string_slice_starts_with(&text, aids_string_slice_from_cstr(prefix))) {
+        text.str += sizeof prefix - 1;
+        text.len -= sizeof prefix - 1;
+    }
+    if (text.len < 3 || text.str[0] < '4' || text.str[0] > '5' ||
+        text.str[1] < '0' || text.str[1] > '9' || text.str[2] < '0' || text.str[2] > '9' ||
+        (text.len > 3 && text.str[3] != ':' && text.str[3] != ' ')) return 0;
+    return (text.str[0] - '0') * 100 + (text.str[1] - '0') * 10 + (text.str[2] - '0');
+}
+
+static Provider_Error describe_provider_error(const char *status) {
+    if (!status) return (Provider_Error){0};
+    Aids_String_Slice text = aids_string_slice_from_cstr(status);
+    aids_string_slice_trim_left(&text);
+    int code = provider_http_code(text);
+    // The status buffer can truncate a JSON body. Read the HTTP prefix without parsing or displaying the body.
+    const char *separator = strstr(status, ": {");
+    const char *body = separator ? separator + 2 : text.len && text.str[0] == '{' ? (const char *)text.str : NULL;
+    if (!code && separator && separator - status >= 3 && (separator - status == 3 || separator[-4] == ' '))
+        code = provider_http_code(aids_string_slice_from_cstr(separator - 3));
+    if (!code && body) {
+        static const char error_code_key[] = "code";
+        json_object *root = json_tokener_parse(body), *field;
+        if (json_object_object_get_ex(root, error_code_key, &field) && json_object_is_type(field, json_type_int)) {
+            int value = json_object_get_int(field);
+            if (value >= 400 && value < 600) code = value;
+        }
+        json_object_put(root);
+    }
+    if (!code && !body) return (Provider_Error){0};
+    enum { HTTP_UNAUTHORIZED = 401, HTTP_FORBIDDEN = 403, HTTP_NOT_FOUND = 404, HTTP_TOO_MANY_REQUESTS = 429,
+           HTTP_SERVER_ERROR = 500 };
+    switch (code) {
+    case HTTP_TOO_MANY_REQUESTS:
+        return (Provider_Error){code, "Rate limited.", "Try again shortly.",
+                                "The upstream provider is temporarily limiting requests."};
+    case HTTP_UNAUTHORIZED:
+    case HTTP_FORBIDDEN:
+        return (Provider_Error){code, "Access denied.", "Check sign-in and model access.",
+                                "The provider rejected the request credentials or permissions."};
+    case HTTP_NOT_FOUND:
+        return (Provider_Error){code, "Model or endpoint unavailable.", "Check the selected model.",
+                                "The provider could not find the requested resource."};
+    default:
+        if (code >= HTTP_SERVER_ERROR)
+            return (Provider_Error){code, "Provider error.", "Try again shortly.",
+                                    "The upstream provider could not complete the request."};
+        return (Provider_Error){.code = code, .summary = "Provider request failed.",
+                                .cause = "The provider rejected the request."};
+    }
+}
+
+static int layout_error_details(Provider_Error error, const Agent_Summary *agent, int x, int y, int width, bool draw) {
+    const int gap = 6, key_width = 72;
+    char status[24] = {0}, provider[AGENT_MODEL_CAP] = {0};
+    if (error.code) snprintf(status, sizeof status, "HTTP %d", error.code);
+    Model_Info model = model_info(agent);
+    if (agent->provider[0]) snprintf(provider, sizeof provider, "%.*s", (int)model.provider.len,
+                                     (const char *)model.provider.str);
+    const struct { const char *key, *value; } rows[] = {
+        {"Status", status},
+        {"Provider", provider},
+        {"Model", model.model},
+        {"Cause", error.cause},
+    };
+    int height = gap;
+    for (size_t i = 0; i < COUNT_OF(rows); ++i) {
+        if (!rows[i].value || !rows[i].value[0]) continue;
+        if (draw) label(rows[i].key, x, y + height + (SMALL_TEXT_SIZE + 5) / 2, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        height += dialog_paragraph(rows[i].value, x + key_width, y + height, width - key_width, draw, clanker_gruber.text);
+    }
+    return height + gap;
+}
+
+static int layout_provider_error(Provider_Error error, const Agent_Summary *agent, int y, bool draw, bool controls) {
+    const int pad = 10, gap = 6;
+    const int header = line_height + 2 * pad, x = chat_margin, width = chat_width;
+    int height = header;
+    if (provider_error_expanded)
+        height += layout_error_details(error, agent, x + pad, y + header, width - 2 * pad, false);
+    if (draw) {
+        const char *toggle = provider_error_expanded ? "Hide details -" : "Show details +";
+        int toggle_width = text_width(toggle, SMALL_TEXT_SIZE);
+        Rectangle box = {x, y, width, header};
+        bool hover = control_hover(box, controls);
+        Rectangle panel = {x, y, width, height};
+        DrawRectangleRec(panel, clanker_gruber.panel);
+        if (hover) DrawRectangleRec(box, clanker_gruber.surface);
+        DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
+        int cy = y + header / 2, toggle_x = x + width - pad - toggle_width;
+        int summary_width = toggle_x - x - 2 * pad;
+        fitted_label(error.summary, x + pad, cy, summary_width, CHAT_TEXT_SIZE, error_color);
+        int hint_x = x + pad + text_width(error.summary, CHAT_TEXT_SIZE) + gap;
+        if (error.hint) fitted_label(error.hint, hint_x, cy, toggle_x - gap - hint_x, SMALL_TEXT_SIZE, clanker_gruber.muted);
+        label(toggle, toggle_x, cy, SMALL_TEXT_SIZE, hover ? clanker_gruber.text : clanker_gruber.muted);
+        if (provider_error_expanded) {
+            DrawLine(x, y + header, x + width, y + header, clanker_gruber.border);
+            layout_error_details(error, agent, x + pad, y + header, width - 2 * pad, true);
+        }
+        if (click(hover)) provider_error_expanded = !provider_error_expanded;
+    }
+    return height;
+}
+
 static const char *compaction_instructions(void) {
     Aids_String_Slice text = builder_slice(&draft);
     aids_string_slice_trim_left(&text);
@@ -4741,7 +5043,9 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     }
     int meta_top = prompt_metadata(meta_bottom, agent, false);
     const char *status = chat_status();
-    int status_y = meta_top - ui(STATUS_GAP) - (status ? line_height : 0);
+    Provider_Error error = describe_provider_error(status == view.status || status == action_status ? status : NULL);
+    int status_height = error.summary ? layout_provider_error(error, agent, 0, false, false) : status ? line_height : 0;
+    int status_y = meta_top - ui(STATUS_GAP) - status_height;
     Job_Panel_Layout jobs = {0};
     int jobs_bottom = status_y - ui(BUBBLE_GAP);
     measure_job_panel(&jobs, jobs_bottom, workspace_bottom);
@@ -4749,7 +5053,8 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     draw_transcript(chat_margin, transcript_bottom);
     draw_job_panel(&jobs, jobs_bottom, !modal && !action_pending());
     for (size_t i = 0; i < jobs.count; ++i) aids_string_builder_free(&jobs.rows[i].text);
-    if (status) draw_status(status_y, status);
+    if (error.summary) layout_provider_error(error, agent, status_y, true, !modal);
+    else if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
     if (view.id) draw_context(context_bottom - CONTEXT_SIZE / 2, agent);
     if (!showing_question) draw_composer(editor, layout, agent, draft_enabled, modal);
@@ -4762,6 +5067,7 @@ static void update(float delta_seconds) {
         tried_manager = true;
         if (!manager) manager = agent_namespaces_open(chat_resources);
         voice_settings_read = voice_settings_load(&voice_settings);
+        model_catalog_error = model_catalog_load(&model_catalog);
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
     if (manager) agent_namespaces_tick(manager);

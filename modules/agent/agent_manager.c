@@ -427,7 +427,8 @@ static bool opened_session(void *context, const char *id) {
     const char *token = a->authorization + sizeof AGENT_MCP_BEARER - 1;
     if (strstr(id, token)) return false;
     if (!a->resuming) snprintf(a->session_id, sizeof a->session_id, "%s", id);
-    a->resume = true;
+    // Copilot persists a new session when it handles its first prompt.
+    if (strcmp(a->info.provider, AGENT_PROVIDER_COPILOT) != 0) a->resume = true;
     return true;
 }
 

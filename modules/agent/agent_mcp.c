@@ -83,7 +83,8 @@
     "\"" TODO_ASSIGNED "\":" SCHEMA_NULLABLE_ID ",\"" TODO_STATUS "\":" SCHEMA_TODO_STATUS
 #define SCHEMA_START "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":"
 #define SCHEMA_AGENT_SETTINGS "\"" MCP_NAME "\":" SCHEMA_TEXT ",\"" ARG_HARNESS "\":{\"enum\":[\"" \
-    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\",\"" AGENT_PROVIDER_CODEX "\"]}," \
+    AGENT_PROVIDER_CLAUDE "\",\"" AGENT_PROVIDER_PI "\",\"" AGENT_PROVIDER_AGY "\",\"" AGENT_PROVIDER_CODEX "\",\"" \
+    AGENT_PROVIDER_COPILOT "\"]}," \
     "\"" ARG_PROVIDER "\":" SCHEMA_TEXT ",\"" ARG_MODEL_ID "\":" SCHEMA_TEXT ",\"" ARG_THINKING "\":" SCHEMA_TEXT
 #define JSON_DEPTH 16
 #define RPC_ID_MAX 128
@@ -210,6 +211,7 @@ static const char *native_model_provider(const char *harness) {
     if (strcmp(harness, AGENT_PROVIDER_CLAUDE) == 0) return AGENT_MODEL_PROVIDER_CLAUDE;
     if (strcmp(harness, AGENT_PROVIDER_AGY) == 0) return AGENT_MODEL_PROVIDER_AGY;
     if (strcmp(harness, AGENT_PROVIDER_CODEX) == 0) return AGENT_MODEL_PROVIDER_CODEX;
+    if (strcmp(harness, AGENT_PROVIDER_COPILOT) == 0) return AGENT_MODEL_PROVIDER_COPILOT;
     return NULL;
 }
 

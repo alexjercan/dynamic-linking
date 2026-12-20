@@ -10,7 +10,7 @@ import stat
 import subprocess
 
 from test_chat import (
-    ADD_FOLDER, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
+    ADD_FOLDER, CANCEL, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
     context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
     wait_for_compaction,
 )
@@ -372,11 +372,39 @@ def test_namespaces(root, display, state_home):
         assert other.namespace_id == 1 and b"Only in root" in other.transcript
 
 
+def test_copilot(work, display, state_home):
+    prepare_chat_workspace(work)
+    build = work / "build"
+    config = dict(provider=b"copilot", model=b"auto", thinking=b"default")
+    with start(work, display, "copilot", state_home):
+        used = request(build, CREATE, name=b"Copilot conversation", **config).id
+        prompt(build, used, b"First message", b"copilot turn 1: First message")
+        idle = request(build, CREATE, name=b"Unused Copilot agent", **config).id
+        until(lambda: request(build, GET, idle).status == b"Ready", "empty Copilot session ready")
+        used_session, idle_session = session_open(build, 0), session_open(build, 1)
+        assert not used_session["resume"] and not idle_session["resume"]
+        client = Mcp(build, 0, "copilot")
+        copilot = next(agent for agent in client.tool(LIST_AGENTS, {})["agents"] if agent["agent_id"] == used)
+        assert copilot["harness"] == "copilot" and copilot["provider"] == "github"
+    with start(work, display, "copilot-reopen", state_home):
+        prompt(build, idle, b"Start fresh", b"copilot turn 1: Start fresh")
+        prompt(build, used, b"Continue", b"copilot turn 2: Continue")
+        assert session_open(build, 2)["resume"] is False
+        assert session_open(build, 2)["session"] != idle_session["session"]
+        assert session_open(build, 3) == used_session | {"resume": True}
+        assert b"Replayed AGY text" not in request(build, GET, used).transcript
+        assert request(build, PROMPT, used, prompt=b"Wait for cancellation").ok
+        until(lambda: b"Partial answer" in request(build, GET, used).transcript, "Copilot partial reply")
+        assert request(build, CANCEL, used).ok
+        until(lambda: request(build, GET, used).status == b"Ready", "Copilot turn cancelled")
+
+
 def main():
     with chat_window() as (work, display, state_home):
         test_workspace(work, display, state_home)
         test_default_path(work, display)
         test_namespaces(work.parent / "namespace root", display, state_home / "namespace-tests")
+        test_copilot(work.parent / "copilot workspace", display, state_home / "copilot-tests")
     print("PASS: workspace and namespace persistence, canonical deduplication, working directory isolation, and provider resume")
 
 

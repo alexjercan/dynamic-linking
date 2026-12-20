@@ -94,6 +94,10 @@ Clanker starts AGY with `--sandbox=false` and
 `--dangerously-skip-permissions`. AGY can run commands and modify files
 with the permissions of your OS user.
 
+Clanker starts GitHub Copilot CLI in ACP mode with the selected model and
+thinking setting. **Default** uses Copilot's reasoning setting for the model.
+Clanker declines interactive permission requests from Copilot.
+
 ## Talk to agents
 
 - Enter sends the prompt. Shift+Enter adds a line break.
@@ -101,7 +105,7 @@ with the permissions of your OS user.
   next to the return arrow to stop the turn. The session, partial reply, and unsent draft
   stay open. Cancel does not undo changes the agent already made.
 - To steer the agent, send another message while it works. Pi uses the message
-  before its next model call. Codex, Claude Code, and AGY stop the current
+  before its next model call. Codex, Claude Code, AGY, and Copilot stop the current
   turn, then use the new message in the same session. The new message is marked
   **Queued** until it is delivered. Click the stop button or press Esc while
   the harness stops the current turn to discard the queued message.
