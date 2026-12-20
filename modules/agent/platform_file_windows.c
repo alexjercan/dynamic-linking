@@ -293,15 +293,18 @@ static TOKEN_USER *current_owner(void) {
 static PSECURITY_DESCRIPTOR owner_security(PSID sid) {
     wchar_t *name;
     if (!ConvertSidToStringSidW(sid, &name)) { errno = file_error(GetLastError()); return NULL; }
-    wchar_t descriptor[256];
-    int count = swprintf(descriptor, sizeof descriptor / sizeof *descriptor, PRIVATE_DACL, name, name);
+    // The descriptor uses the SID for both the owner and the allowed entry.
+    size_t capacity = ARRAYSIZE(PRIVATE_DACL) + 2 * wcslen(name);
+    wchar_t *descriptor = malloc(capacity * sizeof *descriptor);
+    if (!descriptor) { LocalFree(name); errno = ENOMEM; return NULL; }
+    int count = swprintf(descriptor, capacity, PRIVATE_DACL, name, name);
     LocalFree(name);
-    if (count < 0) { errno = EINVAL; return NULL; }
+    if (count < 0 || (size_t)count >= capacity) { free(descriptor); errno = EINVAL; return NULL; }
     PSECURITY_DESCRIPTOR security;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(descriptor, SDDL_REVISION_1, &security, NULL)) {
-        errno = file_error(GetLastError());
-        return NULL;
-    }
+    BOOL ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(descriptor, SDDL_REVISION_1, &security, NULL);
+    DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    free(descriptor);
+    if (!ok) { errno = file_error(error); return NULL; }
     return security;
 }
 
