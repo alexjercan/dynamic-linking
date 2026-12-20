@@ -98,7 +98,7 @@ typedef struct Agent_Protocol {
     bool codex_compact_usage;
 } Agent_Protocol;
 
-/* Model and thinking are required. No defaults are applied.
+/* Model, thinking, and all callback functions are required.
  * Transport must be ready before start. ACP, Codex, and resumed Pi negotiate before
  * signaling ready. Keep resume_id (NULL for fresh) alive until free.
  * Only one prompt may run at a time.

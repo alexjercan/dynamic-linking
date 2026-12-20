@@ -878,24 +878,30 @@ static bool codex_initialize(Agent_Protocol *p)
 
 static void codex_open(Agent_Protocol *p)
 {
-    if (!codex_send(p, CODEX_INITIALIZED, NULL, false)) return;
     Json *params = json_object_new_object(), *config = json_object_new_object(), *server = json_object_new_object();
-    put_string(params, ACP_KEY_CWD, p->cwd);
-    put_string(params, KEY_MODEL, p->model);
-    put_string(params, CODEX_MODEL_PROVIDER, AGENT_MODEL_PROVIDER_CODEX);
-    // Bypass Codex approvals and sandboxing, like Claude --dangerously-skip-permissions.
-    put_string(params, CODEX_APPROVAL_POLICY, CODEX_APPROVAL_NEVER);
-    put_string(params, CODEX_SANDBOX, CODEX_SANDBOX_FULL_ACCESS);
-    put_string(config, CODEX_REASONING_EFFORT, p->thinking);
-    put_string(server, KEY_URL, p->mcp.url);
-    // Match the other harnesses for the private Clanker server only.
-    put_string(server, CODEX_TOOL_APPROVAL_KEY, CODEX_TOOL_APPROVE);
-    json_object_object_add(server, CODEX_HTTP_HEADERS, mcp_headers(p->mcp, false));
-    json_object_object_add(config, CODEX_MCP_SETTING, server);
-    json_object_object_add(params, CODEX_CONFIG, config);
-    if (p->resume_id) {
-        put_string(params, CODEX_THREAD_ID, p->resume_id);
-        json_object_object_add(params, CODEX_EXCLUDE_TURNS, json_object_new_boolean(true));
+    bool configured = mcp_add(params, ACP_KEY_CWD, json_object_new_string(p->cwd)) &&
+        mcp_add(params, KEY_MODEL, json_object_new_string(p->model)) &&
+        mcp_add(params, CODEX_MODEL_PROVIDER, json_object_new_string(AGENT_MODEL_PROVIDER_CODEX)) &&
+        mcp_add(params, CODEX_APPROVAL_POLICY, json_object_new_string(CODEX_APPROVAL_NEVER)) &&
+        mcp_add(params, CODEX_SANDBOX, json_object_new_string(CODEX_SANDBOX_FULL_ACCESS)) &&
+        mcp_add(config, CODEX_REASONING_EFFORT, json_object_new_string(p->thinking)) &&
+        mcp_add(server, KEY_URL, json_object_new_string(p->mcp.url)) &&
+        mcp_add(server, CODEX_TOOL_APPROVAL_KEY, json_object_new_string(CODEX_TOOL_APPROVE)) &&
+        mcp_add(server, CODEX_HTTP_HEADERS, mcp_headers(p->mcp, false)) &&
+        mcp_add(config, CODEX_MCP_SETTING, json_object_get(server)) &&
+        mcp_add(params, CODEX_CONFIG, json_object_get(config)) &&
+        (!p->resume_id || (mcp_add(params, CODEX_THREAD_ID, json_object_new_string(p->resume_id)) &&
+                           mcp_add(params, CODEX_EXCLUDE_TURNS, json_object_new_boolean(true))));
+    json_object_put(server);
+    json_object_put(config);
+    if (!configured) {
+        json_object_put(params);
+        fail(p, "Could not build the Codex session and MCP configuration");
+        return;
+    }
+    if (!codex_send(p, CODEX_INITIALIZED, NULL, false)) {
+        json_object_put(params);
+        return;
     }
     p->phase = OPEN_SESSION;
     codex_send(p, p->resume_id ? CODEX_THREAD_RESUME : CODEX_THREAD_START, params, true);
@@ -1086,7 +1092,8 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io)
 {
     if (p->backend || !io.send || !io.text || !io.ready || !io.done || !io.error || !io.usage ||
-        !io.tool || !io.control_error || !io.session) return false;
+        !io.tool || !io.control_error || !io.session || !io.compacted || !io.steer_delivered ||
+        !io.steer_removed) return false;
     unsigned backend = backend_id(provider);
     if (!valid_config(backend, model, thinking) || !valid_mcp(mcp) ||
         ((backend == AGY || backend == COPILOT || backend == CODEX) && !present(cwd)) ||

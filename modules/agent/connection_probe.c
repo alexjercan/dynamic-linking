@@ -195,8 +195,9 @@ static json_object *probe_field(json_object *object, const char *key, enum json_
 
 static bool probe_queue_json(Probe *probe, json_object *message)
 {
-    Aids_String_Slice line = aids_string_slice_from_cstr(
-        json_object_to_json_string_ext(message, JSON_C_TO_STRING_PLAIN));
+    const char *json = message ? json_object_to_json_string_ext(message, JSON_C_TO_STRING_PLAIN) : NULL;
+    if (!json) return false;
+    Aids_String_Slice line = aids_string_slice_from_cstr(json);
     if (line.len >= sizeof(probe->pending) - probe->queued) return false;
     memcpy(probe->pending + probe->queued, line.str, line.len);
     probe->queued += line.len;
