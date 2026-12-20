@@ -494,6 +494,15 @@ static void test_provider_errors(void) {
     view = previous;
 }
 
+static void test_folder_paths(void) {
+    assert(!strcmp(folder_name("/"), "/"));
+    assert(!strcmp(folder_name("/home/work/project"), "project"));
+    assert(!strcmp(folder_name("/home/work/project\\name"), "project\\name"));
+    assert(platform_path_parent_length("/", sizeof "/" - 1) == 0);
+    assert(platform_path_parent_length("/project", sizeof "/project" - 1) == 1);
+    assert(platform_path_parent_length("/work/project/", sizeof "/work/project/" - 1) == sizeof "/work" - 1);
+}
+
 static bool has_glyph(const Aids_Array *cells, int cp, unsigned style) {
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)cells->items;
     for (size_t i = 0; i < cells->count; ++i) {
@@ -1077,5 +1086,6 @@ int main(int argc, char **argv) {
     test_settings_health();
     test_model_settings();
     test_provider_errors();
+    test_folder_paths();
     puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");
 }

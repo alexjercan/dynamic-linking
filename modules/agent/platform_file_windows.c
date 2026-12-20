@@ -175,8 +175,24 @@ bool platform_path_is_directory(const char *path) {
 
 const char *platform_path_name(const char *path) {
     const char *name = path;
-    for (const char *p = path; *p; ++p) if (*p == '/' || *p == '\\') name = p + 1;
+    for (const char *p = path; *p; ++p) if (platform_path_is_separator(*p)) name = p + 1;
     return name;
+}
+
+size_t platform_path_root_length(const char *path, size_t length) {
+    if (length < 3) return 0;
+    char first = path[0];
+    if (((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) &&
+        path[1] == ':' && platform_path_is_separator(path[2])) return 3;
+    if (!platform_path_is_separator(first) || !platform_path_is_separator(path[1])) return 0;
+
+    // A UNC path starts with a server and share. The share is the root.
+    size_t end = 2;
+    while (end < length && !platform_path_is_separator(path[end])) ++end;
+    if (end == 2 || end == length || (end == 3 && (path[2] == '.' || path[2] == '?'))) return 0;
+    size_t share = ++end;
+    while (end < length && !platform_path_is_separator(path[end])) ++end;
+    return end > share ? end : 0;
 }
 
 bool platform_desktop_open(const char *absolute_path) {

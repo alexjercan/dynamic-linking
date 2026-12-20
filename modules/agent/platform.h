@@ -47,6 +47,26 @@ bool platform_path_resolve(const char *path, char *out, size_t capacity);
 bool platform_current_directory(char *out, size_t capacity);
 bool platform_path_is_directory(const char *path);
 const char *platform_path_name(const char *path);
+static inline bool platform_path_is_separator(char c) {
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+size_t platform_path_root_length(const char *path, size_t length);
+
+/* Number of bytes in the parent prefix, or zero at a root or without an absolute path. */
+static inline size_t platform_path_parent_length(const char *path, size_t length) {
+    size_t root = platform_path_root_length(path, length);
+    if (!root) return 0;
+    while (length > root && platform_path_is_separator(path[length - 1])) --length;
+    if (length == root) return 0;
+    while (length > root && !platform_path_is_separator(path[length - 1])) --length;
+    while (length > root && platform_path_is_separator(path[length - 1])) --length;
+    return length;
+}
+
 bool platform_desktop_open(const char *absolute_path);
 
 typedef struct Platform_File Platform_File;

@@ -2088,7 +2088,7 @@ static void draw_tool_target(Chat_Message message, Tool_Icon icon, int x, int y,
     if (preview.len >= AGENT_TOOL_PREVIEW_CAP) preview.len = AGENT_TOOL_PREVIEW_CAP - 1;
     if (icon == TOOL_READ || icon == TOOL_EDIT || icon == TOOL_WRITE) {
         size_t at = preview.len;
-        while (at && preview.str[at - 1] != '/') --at;
+        while (at && !platform_path_is_separator(preview.str[at - 1])) --at;
         if (at && at < preview.len) {
             const char *base = TextFormat("%.*s", (int)(preview.len - at), preview.str + at);
             const char *prefix = TextFormat("%.*s", (int)at, preview.str);
@@ -2834,8 +2834,8 @@ static size_t thinking_index(size_t h, const char *level) {
 }
 
 static const char *folder_name(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return slash && slash[1] ? slash + 1 : path;
+    const char *name = platform_path_name(path);
+    return *name ? name : path;
 }
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
@@ -3730,9 +3730,9 @@ static int folder_path_order(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-static void open_folder_picker(const char *path) {
-    char *copy = strdup(path);
-    if (!copy || !DirectoryExists(copy)) {
+static void open_folder_picker(Aids_String_Slice path) {
+    char *copy = NULL;
+    if (!path.len || aids_string_slice_to_cstr(&path, &copy) != AIDS_OK || !DirectoryExists(copy)) {
         free(copy);
         notice = "Could not open the folder.";
         return;
@@ -3764,10 +3764,11 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     DrawRectangle(x, y, width, header, clanker_gruber.panel);
     DrawRectangleLinesEx((Rectangle){x, y, width, height}, 1, clanker_gruber.border);
     label("Add Project", left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
-    bool parent = strcmp(folder_picker.path, "/") != 0;
-    bool up = action_button((Rectangle){left, y + header + 7, 48, 34}, "Up", enabled && parent, BUTTON_NORMAL);
-    if (parent && (up || (enabled && IsKeyPressed(KEY_BACKSPACE)))) {
-        open_folder_picker(GetPrevDirectoryPath(folder_picker.path));
+    Aids_String_Slice parent = aids_string_slice_from_cstr(folder_picker.path);
+    parent.len = platform_path_parent_length((const char *)parent.str, parent.len);
+    bool up = action_button((Rectangle){left, y + header + 7, 48, 34}, "Up", enabled && parent.len, BUTTON_NORMAL);
+    if (parent.len && (up || (enabled && IsKeyPressed(KEY_BACKSPACE)))) {
+        open_folder_picker(parent);
         return;
     }
     fitted_label(folder_picker.path, left + 58, y + header + 24, inner - 58, SMALL_TEXT_SIZE, clanker_gruber.muted);
@@ -3777,7 +3778,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
         folder_picker.selected = clamp(folder_picker.selected + movement, 0, last);
         if (movement) folder_picker.top = clamp(folder_picker.top, folder_picker.selected - rows + 1, folder_picker.selected);
         if (IsKeyPressed(KEY_RIGHT)) {
-            open_folder_picker(folder_picker.files.paths[folder_picker.selected]);
+            open_folder_picker(aids_string_slice_from_cstr(folder_picker.files.paths[folder_picker.selected]));
             return;
         }
         if (CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, list_y, inner, rows * FOLDER_PICKER_ROW_HEIGHT}))
@@ -3794,7 +3795,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
         if (hover || selected) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.surface);
         fitted_label(folder_name(path), left + 8, (int)row.y + FOLDER_PICKER_ROW_HEIGHT / 2, inner - 16,
                      SMALL_TEXT_SIZE, selected ? clanker_gruber.accent : clanker_gruber.text);
-        if (click(hover)) { open_folder_picker(path); return; }
+        if (click(hover)) { open_folder_picker(aids_string_slice_from_cstr(path)); return; }
     }
     int buttons_y = y + height - 46;
     if (notice) fitted_label(notice, left, buttons_y - 15, inner, SMALL_TEXT_SIZE, clanker_gruber.accent);
@@ -4247,7 +4248,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
     int add_y = list_y + rows * stride + SETTINGS_GAP;
     if (action_button((Rectangle){left, add_y, width, SETTINGS_BUTTON_HEIGHT},
-                      "+ Add Project", enabled, BUTTON_NORMAL)) open_folder_picker(GetWorkingDirectory());
+                      "+ Add Project", enabled, BUTTON_NORMAL)) open_folder_picker(aids_string_slice_from_cstr(GetWorkingDirectory()));
     if (action_button((Rectangle){left, add_y + SETTINGS_BUTTON_HEIGHT + SETTINGS_GAP, width, SETTINGS_BUTTON_HEIGHT},
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;

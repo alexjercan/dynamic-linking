@@ -52,6 +52,10 @@ const char *platform_path_name(const char *path) {
     return separator ? separator + 1 : path;
 }
 
+size_t platform_path_root_length(const char *path, size_t length) {
+    return length && platform_path_is_separator(path[0]) ? 1 : 0;
+}
+
 bool platform_desktop_open(const char *path) {
     GFile *file = g_file_new_for_path(path);
     char *uri = g_file_get_uri(file);

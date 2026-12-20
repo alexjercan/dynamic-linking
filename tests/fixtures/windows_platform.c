@@ -258,6 +258,24 @@ static void test_socket(void) {
 
 
 static void test_files(void) {
+    assert(!strcmp(platform_path_name("C:\\work/project\\file.c"), "file.c"));
+    assert(platform_path_is_separator('/') && platform_path_is_separator('\\'));
+    const struct { const char *path, *parent; } paths[] = {
+        {"C:\\", ""},
+        {"d:/", ""},
+        {"C:relative", ""},
+        {"C:\\project\\", "C:\\"},
+        {"d:/work\\project", "d:/work"},
+        {"\\\\server\\share", ""},
+        {"\\\\server\\share\\", ""},
+        {"\\\\server\\share\\project", "\\\\server\\share"},
+        {"\\\\server\\share\\project\\src", "\\\\server\\share\\project"},
+    };
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+        size_t length = platform_path_parent_length(paths[i].path, strlen(paths[i].path));
+        assert(length == strlen(paths[i].parent) && !memcmp(paths[i].path, paths[i].parent, length));
+    }
+
     wchar_t current[NAME_CAP], path[NAME_CAP + 32];
     DWORD size = GetCurrentDirectoryW(NAME_CAP, current);
     assert(size > 0 && size < NAME_CAP);
