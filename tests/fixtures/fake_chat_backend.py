@@ -96,8 +96,10 @@ with CLI_LAUNCH_LOG.open("a") as log:
 if name == "claude":
     assert sys.argv.count("--strict-mcp-config") == 1
     assert set(option("--disallowed-tools").split(",")) == {
-        "AskUserQuestion", "Agent", "TeamCreate", "SendMessage", "Workflow", "Skill",
+        "AskUserQuestion", "Agent", "TeamCreate", "SendMessage", "Workflow", "Skill", "Monitor",
     }
+    assert os.environ["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert os.environ["CLAUDE_CODE_DISABLE_AGENT_VIEW"] == "1"
     config = json.loads(option("--mcp-config"))
     assert config.keys() == {"mcpServers"} and config["mcpServers"].keys() == {"clanker"}
     server = config["mcpServers"]["clanker"]

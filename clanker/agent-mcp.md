@@ -99,6 +99,10 @@ unassigns its tasks without deleting them.
 
 ## Run a background command
 
+Clanker-managed Claude Code sessions use `background_start` for background
+commands. Clanker turns off Claude Code's native shell backgrounding,
+background sessions, and Monitor tool. Foreground shell commands are available.
+
 Codex, Pi, Claude Code, and AGY can start jobs directly. For example, use
 `background_start` to watch a GitHub Actions run without blocking the turn:
 

@@ -29,7 +29,9 @@
 #define CLAUDE_ARG_MCP_CONFIG "--mcp-config"
 #define CLAUDE_ARG_STRICT_MCP_CONFIG "--strict-mcp-config"
 #define CLAUDE_ARG_DISALLOWED_TOOLS "--disallowed-tools"
-#define CLAUDE_DISALLOWED_TOOLS "AskUserQuestion,Agent,TeamCreate,SendMessage,Workflow,Skill"
+#define CLAUDE_DISALLOWED_TOOLS "AskUserQuestion,Agent,TeamCreate,SendMessage,Workflow,Skill,Monitor"
+#define CLAUDE_ENV_DISABLE_BACKGROUND_TASKS "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="
+#define CLAUDE_ENV_DISABLE_AGENT_VIEW "CLAUDE_CODE_DISABLE_AGENT_VIEW="
 #define CLI_ARG_SESSION_ID "--session-id"
 #define CLAUDE_ARG_RESUME "--resume"
 #define PI_ARG_SESSION "--session"
@@ -496,24 +498,30 @@ const char *agent_protocol_unavailable(const char *provider, const char *resourc
     return "Unknown harness.";
 }
 
-static bool pi_mcp_env(Agent_Launch *launch, Agent_Mcp mcp, char *const envp[])
+static bool agent_launch_env(Agent_Launch *launch, char *const envp[],
+                             const char *first_prefix, char *first, const char *second_prefix, char *second)
 {
     size_t count = 0;
     while (envp[count]) ++count;
     launch->child_env = calloc(count + 3, sizeof *launch->child_env);
-    launch->url_env = join_strings(PI_ENV_MCP_URL, mcp.url);
-    launch->authorization_env = join_strings(PI_ENV_MCP_AUTH, mcp.authorization);
-    if (!launch->child_env || !launch->url_env || !launch->authorization_env) return false;
+    if (!launch->child_env) return false;
     size_t out = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (!platform_environment_has(envp[i], PI_ENV_MCP_URL) &&
-            !platform_environment_has(envp[i], PI_ENV_MCP_AUTH))
+        if (!platform_environment_has(envp[i], first_prefix) && !platform_environment_has(envp[i], second_prefix))
             launch->child_env[out++] = envp[i];
     }
-    launch->child_env[out++] = launch->url_env;
-    launch->child_env[out] = launch->authorization_env;
+    launch->child_env[out++] = first;
+    launch->child_env[out] = second;
     launch->envp = launch->child_env;
     return true;
+}
+
+static bool pi_mcp_env(Agent_Launch *launch, Agent_Mcp mcp, char *const envp[])
+{
+    launch->url_env = join_strings(PI_ENV_MCP_URL, mcp.url);
+    launch->authorization_env = join_strings(PI_ENV_MCP_AUTH, mcp.authorization);
+    return launch->url_env && launch->authorization_env &&
+           agent_launch_env(launch, envp, PI_ENV_MCP_URL, launch->url_env, PI_ENV_MCP_AUTH, launch->authorization_env);
 }
 
 void agent_protocol_free_launch(Agent_Launch *launch)
@@ -538,7 +546,10 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
     switch (backend) {
     case CLAUDE:
         launch->config_or_extension = claude_mcp_config(mcp);
-        if (!launch->config_or_extension) break;
+        if (!launch->config_or_extension ||
+            !agent_launch_env(launch, envp,
+                              CLAUDE_ENV_DISABLE_BACKGROUND_TASKS, CLAUDE_ENV_DISABLE_BACKGROUND_TASKS "1",
+                              CLAUDE_ENV_DISABLE_AGENT_VIEW, CLAUDE_ENV_DISABLE_AGENT_VIEW "1")) break;
         SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
                  CLI_ARG_SKIP_PERMISSIONS, resume ? CLAUDE_ARG_RESUME : CLI_ARG_SESSION_ID, (char *)id,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
