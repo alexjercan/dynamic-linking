@@ -12,7 +12,7 @@
 #define CHAT_FILE_IMAGE_LIMIT (16u * 1024u * 1024u)
 #define CHAT_FILE_PIXEL_LIMIT (12u * 1024u * 1024u)
 
-typedef enum { FILE_OTHER, FILE_IMAGE, FILE_SOURCE, FILE_TEXT, FILE_MARKDOWN } Chat_File_Type;
+typedef enum { FILE_OTHER, FILE_IMAGE, FILE_SOURCE, FILE_TEXT, FILE_MARKDOWN, FILE_VIDEO } Chat_File_Type;
 
 typedef struct {
     char path[PATH_MAX];

@@ -31,6 +31,10 @@ app, or enlarge the preview. You can also click an image to enlarge it. Press
 Escape to close the enlarged preview. Use the mouse wheel over long text to
 scroll within the preview.
 
+Choose **Play video** to watch a local MP4, WebM, MOV, or other supported
+video in the enlarged preview. Use the progress bar to seek, Space to pause
+or resume, and **Mute** to silence audio. Closing the preview stops playback.
+
 Clanker keeps file references in chat history, not copies of the files. A
 preview shows the current file at that path. If the file is gone or no longer
 readable, the path remains available to copy. Supported previews include PNG,

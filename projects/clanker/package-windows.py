@@ -7,10 +7,11 @@ import subprocess
 import zipfile
 
 SYSTEM_DLLS = frozenset("""
-    advapi32 bcrypt cfgmgr32 combase comdlg32 crypt32 dnsapi dwmapi gdi32 imm32
-    iphlpapi kernel32 msvcrt ncrypt normaliz ole32 oleaut32 opengl32 psapi rpcrt4
-    secur32 setupapi shell32 shlwapi ucrtbase user32 userenv version winhttp winmm
-    wldap32 ws2_32 wsock32
+    advapi32 avicap32 avrt bcrypt bcryptprimitives cfgmgr32 combase comdlg32
+    crypt32 dnsapi dwmapi dwrite gdi32 gdiplus imm32 iphlpapi kernel32 msimg32
+    msvcrt ncrypt normaliz ntdll ole32 oleaut32 opengl32 psapi rpcrt4 secur32
+    setupapi shcore shell32 shlwapi ucrtbase user32 userenv usp10 uxtheme
+    version winhttp winmm wldap32 ws2_32 wsock32 xmllite
 """.split())
 DLL_NAME = re.compile(r"DLL Name:\s*(\S+)")
 

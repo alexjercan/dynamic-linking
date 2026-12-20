@@ -826,6 +826,17 @@ static void test_file_loading(const char *directory) {
     assert(file->available && file->type == FILE_IMAGE && file->status && !file->texture.id);
     assert(!unlink(path));
 
+    assert(chat_file_type("clip.WEBM") == FILE_VIDEO && chat_file_type("clip.MP4") == FILE_VIDEO);
+    snprintf(path, sizeof path, "%s/large.mp4", directory);
+    FILE *video = fopen(path, "wb");
+    assert(video && !ftruncate(fileno(video), CHAT_FILE_IMAGE_LIMIT + 1) && !fclose(video));
+    file = await_file(path);
+    assert(file->available && file->type == FILE_VIDEO && !file->status && !file->texture.id && !file->text);
+    assert(!unlink(path));
+    chat_video_open(path);
+    assert(chat_video_update()->error);
+    chat_video_close();
+
     snprintf(path, sizeof path, "%s/unsupported.bin", directory);
     FILE *binary = fopen(path, "wb");
     assert(binary && fputc(0, binary) == 0 && !fclose(binary));

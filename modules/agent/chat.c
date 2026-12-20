@@ -10,6 +10,7 @@
 #include "chat_file.h"
 #include "chat_markdown.h"
 #include "chat_tool.h"
+#include "chat_video.h"
 #include "connections.h"
 #include "model_catalog.h"
 #include "platform.h"
@@ -18,6 +19,7 @@
 #include <inttypes.h>
 #include <json-c/json.h>
 #include <limits.h>
+#include <math.h>
 #include <raylib.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -41,6 +43,8 @@
 #define FILE_HEADER_HEIGHT 30
 #define FILE_IMAGE_HEIGHT 420
 #define FILE_TEXT_HEIGHT 220
+#define FILE_VIDEO_HEIGHT 56
+#define FILE_VIDEO_CONTROLS 36
 #define FILE_ACTION_WIDTH 26
 #define FILE_ICON_SIZE 16
 #define FILE_PREVIEW_PENDING "Loading preview..."
@@ -165,6 +169,8 @@ static Aids_Array file_states = {.item_size = sizeof(File_Row_State)};
 static Aids_Array file_scroll_areas = {.item_size = sizeof(Rectangle)};
 static char enlarged_file[PATH_MAX];
 static int enlarged_file_scroll;
+
+static void close_enlarged_file(void);
 static struct { char text[PATH_MAX]; int x, y; } file_tip;
 static Aids_Array transcript_rows = {.item_size = sizeof(Transcript_Row)};
 static Aids_Array transcript_glyphs = {.item_size = sizeof(Markdown_Glyph)};
@@ -486,6 +492,7 @@ void clanker_chat_shutdown(void) {
     connections_destroy(&connections);
     voice_microphone_stop(&microphone_check, true);
     voice_transcription_cancel(&speech_check.request);
+    close_enlarged_file();
     chat_file_clear();
     aids_array_free(&file_states);
     aids_array_free(&file_scroll_areas);
@@ -557,7 +564,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         group_overrides.count = 0;
         copied_message.until = 0;
         file_states.count = file_scroll_areas.count = 0;
-        enlarged_file[0] = 0;
+        close_enlarged_file();
         chat_file_invalidate();
         follow_transcript();
         clear_editor_text(&draft);
@@ -1556,6 +1563,10 @@ static void file_type_icon(Chat_File_Type type, int x, int cy, Color ink) {
             DrawCircle(x + 5, cy - 2, 1, ink);
             DrawLine(x + 2, cy + 4, x + 8, cy, ink);
             DrawLine(x + 8, cy, x + 13, cy + 4, ink);
+        } else if (type == FILE_VIDEO) {
+            DrawLine(x + 5, cy - 3, x + 5, cy + 3, ink);
+            DrawLine(x + 5, cy + 3, x + 10, cy, ink);
+            DrawLine(x + 10, cy, x + 5, cy - 3, ink);
         } else {
             DrawLine(x + 4, cy - 2, x + 10, cy - 2, ink);
             DrawLine(x + 4, cy + 2, x + 10, cy + 2, ink);
@@ -1576,6 +1587,8 @@ static void file_chevron(int x, int cy, bool down, Color ink) {
 static int file_text_layout(Chat_File *file, int width);
 
 static int file_body_height(Chat_File *file, int width, int max_height, bool enlarged) {
+    if (file && file->available && file->type == FILE_VIDEO)
+        return enlarged ? max_height : clamp(ui(FILE_VIDEO_HEIGHT), 1, max_height);
     if (file && file->texture.id) {
         float scale = (float)width / file->width;
         if (scale > (float)max_height / file->height) scale = (float)max_height / file->height;
@@ -1760,27 +1773,38 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
     }
 }
 
+static void close_enlarged_file(void) {
+    if (enlarged_file[0] && chat_file_type(enlarged_file) == FILE_VIDEO) chat_video_close();
+    enlarged_file[0] = 0;
+}
+
 static void enlarge_file(const char *path) {
     strcpy(enlarged_file, path);
     enlarged_file_scroll = 0;
+    if (chat_file_type(path) == FILE_VIDEO) chat_video_open(path);
 }
+
+static void draw_file_video(const char *path, Rectangle box, int top, int bottom, bool enabled, bool enlarged);
 
 static int layout_file_preview(const char *path, int x, int y, int width, int max_height, int top, int bottom,
                                bool draw, bool enabled, bool enlarged, int *scroll) {
     Chat_File *file = chat_file_find(path);
-    int header = ui(FILE_HEADER_HEIGHT), body = file_body_height(file, width - 2, max_height, enlarged);
+    Chat_File_Type type = chat_file_type(path);
+    int header = ui(FILE_HEADER_HEIGHT);
+    int body = enlarged && type == FILE_VIDEO ? max_height : file_body_height(file, width - 2, max_height, enlarged);
     if (!draw || y >= bottom || y + header + body <= top) return header + body;
     chat_file_request(path);
     Rectangle panel = {x, y, width, header + body};
     DrawRectangleRec(panel, clanker_gruber.panel);
     DrawRectangleLinesEx(panel, 1, clanker_gruber.border);
     int pad = ui(FILE_CHIP_PAD), cy = y + header / 2;
-    file_type_icon(chat_file_type(path), x + pad, cy, clanker_gruber.muted);
+    file_type_icon(type, x + pad, cy, clanker_gruber.muted);
     int left = x + 2 * pad + FILE_ICON_SIZE, action = ui(FILE_ACTION_WIDTH);
     int right = x + width - pad - action;
+    bool video = file && file->available && file->type == FILE_VIDEO;
     if (file_action((Rectangle){right, y + 1, action, header - 2}, enlarged ? FILE_CLOSE : FILE_EXPAND, top, bottom,
-                    enabled && (enlarged || (file && (file->texture.id || file->text))))) {
-        if (enlarged) { enlarged_file[0] = 0; return header + body; }
+                    enabled && (enlarged || video || (file && (file->texture.id || file->text))))) {
+        if (enlarged) { close_enlarged_file(); return header + body; }
         enlarge_file(path);
     }
     right -= action;
@@ -1813,7 +1837,9 @@ static int layout_file_preview(const char *path, int x, int y, int width, int ma
             over_control |= hover;
             if (click(hover)) enlarge_file(path);
         }
-    } else if (file && file->text) draw_file_text(file, box, top, bottom, enabled, scroll);
+    } else if (video || (enlarged && type == FILE_VIDEO))
+        draw_file_video(path, box, top, bottom, enabled, enlarged);
+    else if (file && file->text) draw_file_text(file, box, top, bottom, enabled, scroll);
     else fitted_label(file && file->status ? file->status : FILE_PREVIEW_PENDING, x + pad, (int)box.y + body / 2,
                       width - 2 * pad, SMALL_TEXT_SIZE, clanker_gruber.muted);
     return header + body;
@@ -1875,7 +1901,7 @@ static int layout_file_row(Chat_Message message, size_t byte, int y, int top, in
 
 static void draw_enlarged_file(int bottom) {
     if (!enlarged_file[0]) return;
-    if (IsKeyPressed(KEY_ESCAPE)) { enlarged_file[0] = 0; return; }
+    if (IsKeyPressed(KEY_ESCAPE)) { close_enlarged_file(); return; }
     DrawRectangle(0, 0, GetScreenWidth(), bottom, Fade(clanker_gruber.bg, 0.9f));
     int margin = ui(CHAT_MARGIN), width = GetScreenWidth() - 2 * margin;
     int height = bottom - 2 * margin - ui(FILE_HEADER_HEIGHT);
@@ -2588,6 +2614,59 @@ static bool action_button(Rectangle box, const char *text, bool enabled, Button_
           (int)(box.y + box.height / 2), BUTTON_TEXT_SIZE, !enabled ? clanker_gruber.disabled :
           emphasized ? clanker_gruber.bg : clanker_gruber.text);
     return click(hover);
+}
+
+static void draw_video_controls(Rectangle row, const Chat_Video *video, bool enabled) {
+    const char *play = video->ended ? "Replay" : video->paused ? "Play" : "Pause";
+    int button = ui(76), gap = ui(8);
+    if (action_button((Rectangle){row.x, row.y, button, row.height}, play, enabled, BUTTON_NORMAL) ||
+        (enabled && IsKeyPressed(KEY_SPACE))) chat_video_toggle_play();
+    if (action_button((Rectangle){row.x + button + gap, row.y, button, row.height},
+                      video->muted ? "Unmute" : "Mute", enabled, BUTTON_NORMAL)) chat_video_toggle_mute();
+    if (video->duration <= 0) return;
+    int duration = (int)fmin(video->duration, INT_MAX), position = (int)fmin(video->position, duration);
+    char time[64];
+    snprintf(time, sizeof time, "%d:%02d / %d:%02d", position / 60, position % 60, duration / 60, duration % 60);
+    int time_width = text_width(time, SMALL_TEXT_SIZE);
+    int x = (int)row.x + 2 * (button + gap), cy = (int)(row.y + row.height / 2);
+    int width = (int)(row.x + row.width) - x - gap - time_width;
+    if (width <= 0) return;
+    bool hover = control_hover((Rectangle){x, row.y, width, row.height}, enabled);
+    DrawRectangle(x, cy - 2, width, 4, hover ? clanker_gruber.hover : clanker_gruber.border);
+    double fraction = fmin(1.0, video->position / video->duration);
+    DrawRectangle(x, cy - 2, (int)(width * fraction), 4, clanker_gruber.accent);
+    if (click(hover)) chat_video_seek((GetMousePosition().x - x) / width);
+    label(time, x + width + gap, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+}
+
+static void draw_file_video(const char *path, Rectangle box, int top, int bottom, bool enabled, bool enlarged) {
+    int pad = ui(FILE_CHIP_PAD), height = ui(FILE_VIDEO_CONTROLS);
+    if (!enlarged) {
+        Rectangle play = {box.x + pad, box.y + (box.height - height) / 2, ui(116), height};
+        if (action_button(play, "Play video", enabled, BUTTON_NORMAL) && file_hover(play, top, bottom, true))
+            enlarge_file(path);
+        return;
+    }
+
+    const Chat_Video *video = chat_video_update();
+    int visible_height = (int)box.height - height - 2 * pad;
+    if (visible_height <= 0) return;
+    if (video->texture.id) {
+        Texture2D texture = video->texture;
+        float scale = fminf(box.width / texture.width, (float)visible_height / texture.height);
+        float width = texture.width * scale, frame_height = texture.height * scale;
+        Rectangle dest = {box.x + (box.width - width) / 2, box.y + (visible_height - frame_height) / 2,
+                          width, frame_height};
+        DrawTexturePro(texture, (Rectangle){0, 0, texture.width, texture.height}, dest, (Vector2){0}, 0, WHITE);
+    } else {
+        fitted_label(video->error ? video->error : "Loading video...", (int)box.x + pad,
+                     (int)box.y + visible_height / 2, (int)box.width - 2 * pad, SMALL_TEXT_SIZE,
+                     video->error ? error_color : clanker_gruber.muted);
+    }
+    if (!video->error) {
+        Rectangle row = {box.x + pad, box.y + visible_height + pad, box.width - 2 * pad, height};
+        draw_video_controls(row, video, enabled && video->ready);
+    }
 }
 
 static bool stop_button(Rectangle box, bool enabled) {

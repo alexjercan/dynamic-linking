@@ -11,6 +11,7 @@
   stb,
   libwebp,
   glib,
+  mpv-unwrapped,
   makeWrapper,
   mesa,
   portable ? false,
@@ -31,7 +32,7 @@ llvmPackages.stdenv.mkDerivation {
   };
 
   nativeBuildInputs = [pkg-config] ++ lib.optional portable makeWrapper;
-  buildInputs = [raylib json_c curl openssl llhttp md4c stb libwebp glib];
+  buildInputs = [raylib json_c curl openssl llhttp md4c stb libwebp glib mpv-unwrapped];
   enableParallelBuilding = true;
   # The AppImage cannot rely on the host's GL driver matching its bundled libraries.
   # Link the Mesa vendor libraries so GLVND can find them without changing LD_LIBRARY_PATH.

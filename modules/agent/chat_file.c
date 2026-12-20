@@ -53,6 +53,7 @@ const char *chat_file_name(const char *path) {
 Chat_File_Type chat_file_type(const char *path) {
     static const struct { Chat_File_Type type; const char *ext[35]; } formats[] = {
         {FILE_IMAGE, {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".psd", ".pnm", ".ppm", ".pgm"}},
+        {FILE_VIDEO, {".webm", ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".mpeg", ".mpg", ".ogv"}},
         {FILE_SOURCE, {".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".sh", ".fish", ".java", ".cs", ".rb", ".lua", ".zig", ".nix", ".json", ".toml", ".yaml", ".yml", ".xml", ".css", ".sql", ".diff", ".patch", ".ini"}},
         {FILE_TEXT, {".txt", ".log", ".csv", ".tsv", ".out", ".rst"}},
         {FILE_MARKDOWN, {".md", ".mdown", ".markdown"}},
@@ -101,9 +102,9 @@ static void load_file(Chat_File *file) {
     file->identity = info;
     file->size = info.size;
     file->type = chat_file_type(file->path);
-    if (file->type == FILE_OTHER) {
+    if (file->type == FILE_VIDEO || file->type == FILE_OTHER) {
         platform_file_close(opened);
-        file->status = "No preview available for this file type.";
+        if (file->type == FILE_OTHER) file->status = "No preview available for this file type.";
         return;
     }
     bool image = file->type == FILE_IMAGE;
