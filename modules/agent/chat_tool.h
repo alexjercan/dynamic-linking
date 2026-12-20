@@ -20,7 +20,7 @@ typedef enum { DIFF_CONTEXT, DIFF_HEADER, DIFF_ADDED, DIFF_REMOVED } Tool_Diff_L
 typedef struct {
     char meta[TOOL_METADATA_CAP];
     size_t added, removed;
-    long double seconds;
+    double seconds;
     bool diff, counts_incomplete, timed, observed;
 } Tool_Display;
 

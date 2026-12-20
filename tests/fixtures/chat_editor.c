@@ -335,6 +335,11 @@ static void test_auto_compact_threshold(void) {
     agent.compact_threshold = 0;
     assert(format_context(label, sizeof label, &agent) == 30);
     assert(strcmp(label, "300K / 1M (30%)") == 0);
+    memcpy(agent.provider, AGENT_PROVIDER_PI, sizeof AGENT_PROVIDER_PI);
+    agent.context_used = 1234567;
+    agent.context_capacity = 1500000;
+    assert(format_context(label, sizeof label, &agent) == 82);
+    assert(strcmp(label, "~1.23M / 1.5M (82%)") == 0);
 }
 
 static void test_settings_health(void) {
@@ -651,7 +656,7 @@ static void test_compact_tool_group(void) {
     rows = (const Transcript_Row *)transcript_rows.items;
     assert(transcript_rows.count == 8 && rows[1].group.expanded);
     assert(rows[1].group.state == AGENT_TOOL_COMPLETE && rows[1].group.timed == 2 && rows[1].group.observed);
-    assert(rows[1].group.seconds == 1.5L);
+    assert(rows[1].group.seconds == 1.5);
     assert(rows[5].kind == TRANSCRIPT_GROUP && rows[5].group.state == AGENT_TOOL_FAILED && rows[5].group.count == 2);
     assert(rows[7].kind == TRANSCRIPT_GROUP && rows[7].group.state == AGENT_TOOL_RUNNING);
 

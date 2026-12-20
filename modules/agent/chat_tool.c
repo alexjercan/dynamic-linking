@@ -408,11 +408,11 @@ static void tool_timing(Tool_Display *display, Json *record, Json *output, Json 
     Json *wall = get(get(output, KEY_STRUCTURED_CONTENT), KEY_WALL_TIME);
     double seconds = json_object_get_double(wall);
     if (number(record, TOOL_REPORT_DURATION, &duration) || report_number(output, extra, detail, KEY_DURATION, &duration))
-        display->seconds = (long double)duration / 1000;
+        display->seconds = (double)duration / 1000;
     else if (pi && (json_object_is_type(wall, json_type_double) || json_object_is_type(wall, json_type_int)) &&
              isfinite(seconds) && seconds >= 0) display->seconds = seconds;
     else if (number(record, TOOL_REPORT_ELAPSED, &duration)) {
-        display->seconds = (long double)duration / 1000;
+        display->seconds = (double)duration / 1000;
         display->observed = true;
     } else return;
     display->timed = true;
@@ -426,7 +426,7 @@ static void shell_meta(Tool_Display *display, Json *output, Json *extra, Json *d
         snprintf(display->meta, sizeof display->meta, "exit %" PRIu64, code);
     if (!display->timed) return;
     size_t at = strlen(display->meta);
-    snprintf(display->meta + at, sizeof display->meta - at, "%s%s%.2Lfs",
+    snprintf(display->meta + at, sizeof display->meta - at, "%s%s%.2fs",
              at ? "  " : "", display->observed ? "~" : "", display->seconds);
 }
 

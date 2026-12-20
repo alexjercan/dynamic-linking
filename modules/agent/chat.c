@@ -153,7 +153,7 @@ static size_t transcript_dirty_at;
 typedef struct {
     uint64_t serial;
     size_t latest, latest_running, count, timed;
-    long double seconds;
+    double seconds;
     Agent_Tool_State state;
     bool expanded, observed;
 } Tool_Group;
@@ -2254,7 +2254,7 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     if (active && !group->expanded && group->count > 1)
         snprintf(meta, sizeof meta, "+%zu %s", group->count - 1, group->count == 2 ? "call" : "calls");
     else if (!active && group->timed == group->count)
-        snprintf(meta, sizeof meta, "%s%.2Lfs", group->observed ? "~" : "", group->seconds);
+        snprintf(meta, sizeof meta, "%s%.2fs", group->observed ? "~" : "", group->seconds);
     int meta_width = text_width(meta, SMALL_TEXT_SIZE);
     if (meta_width > 0 && meta_width + TOOL_ICON_SLOT < target_right - target_x) {
         fitted_label(meta, target_right - meta_width, cy, meta_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
@@ -4372,7 +4372,7 @@ static void format_tokens(char *out, size_t cap, uint64_t tokens) {
         return;
     }
     bool millions = tokens >= 1000000;
-    snprintf(out, cap, "%.*Lf", millions ? 2 : 1, (long double)tokens / (millions ? 1000000 : 1000));
+    snprintf(out, cap, "%.*f", millions ? 2 : 1, (double)tokens / (millions ? 1000000 : 1000));
     size_t end = strlen(out);
     while (end && out[end - 1] == '0') --end;
     if (end && out[end - 1] == '.') --end;
@@ -4382,7 +4382,7 @@ static void format_tokens(char *out, size_t cap, uint64_t tokens) {
     }
 }
 
-static long double format_context(char *out, size_t size, const Agent_Summary *agent) {
+static double format_context(char *out, size_t size, const Agent_Summary *agent) {
     uint64_t limit = agent->compact_threshold ? agent->compact_threshold : agent->context_capacity;
     if (!limit) {
         snprintf(out, size, "n/a");
@@ -4394,18 +4394,18 @@ static long double format_context(char *out, size_t size, const Agent_Summary *a
         snprintf(out, size, "n/a / %s", total);
         return 0;
     }
-    long double percent = 100.0L * agent->context_used / limit;
-    if (percent < 100) percent = (int)(percent + 0.5L);
+    double percent = 100.0 * agent->context_used / limit;
+    if (percent < 100) percent = (int)(percent + 0.5);
     char used[24];
     format_tokens(used, sizeof used, agent->context_used);
     const char *estimate = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ? "~" : "";
-    snprintf(out, size, "%s%s / %s (%.0Lf%%)", estimate, used, total, percent);
+    snprintf(out, size, "%s%s / %s (%.0f%%)", estimate, used, total, percent);
     return percent;
 }
 
 static void draw_context(int cy, const Agent_Summary *agent) {
     char context[80];
-    long double percent = format_context(context, sizeof context, agent);
+    double percent = format_context(context, sizeof context, agent);
     float fill = percent >= 100 ? 1.0f : (float)(percent / 100);
     Color color = percent >= 90 ? error_color : percent >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
     int left = chat_margin, right = left + chat_width;
