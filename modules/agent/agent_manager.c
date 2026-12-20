@@ -1466,6 +1466,18 @@ static bool agent_in_subtree(const Agent_Manager *manager, const Agent *agent, u
     return false;
 }
 
+static const char *agent_tree_delete_error(const Agent_Manager *manager, const Agent *root) {
+    if (root->info.busy) return "Wait for the agent to stop before deleting it.";
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        const Agent *agent = items[i];
+        if (!(agent->info.busy || agent->question.id || agent->question_reply || agent->opening_prompt)) continue;
+        if (agent_in_subtree(manager, agent, root->info.id))
+            return "Finish active work or answer pending questions in this agent tree before deleting it.";
+    }
+    return NULL;
+}
+
 static const char *delete_agent_with_tasks(Agent_Manager *manager, Agent *agent) {
     Todo_Tree next;
     if (!todo_clone(&next, &manager->todos)) return "Could not prepare to-do unassignment.";
@@ -1562,8 +1574,10 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = edit_agent(a, r);
     } else if (r->command == AGENT_DELETE) {
         if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
-        else if (a->info.busy) error = "Wait for the agent to stop before deleting it.";
-        else error = delete_agent_with_tasks(manager, a);
+        else {
+            error = agent_tree_delete_error(manager, a);
+            if (!error) error = delete_agent_with_tasks(manager, a);
+        }
         id = *selected;
         a = find_agent(agents, id);
     } else if (r->command == AGENT_ANSWER || r->command == AGENT_DISMISS_QUESTION) {

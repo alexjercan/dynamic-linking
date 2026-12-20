@@ -5,7 +5,7 @@ import os
 import subprocess
 
 from test_chat import (
-    ADD_FOLDER, CREATE, DELETE, GET, LIST, PROMPT, TOGGLE_FOLDER, TOGGLE_TREE,
+    ADD_FOLDER, CANCEL, CREATE, DELETE, GET, LIST, PROMPT, TOGGLE_FOLDER, TOGGLE_TREE,
     chat_window, launches, prepare_chat_workspace, request, until,
 )
 from test_mcp import CREATE_AGENT, DELETE_AGENT, Mcp, PI, PI_HOLD
@@ -128,6 +128,11 @@ def test_tree(work, display, state_home):
         assert resumed.agents(grandchild)[grandchild]["parent_id"] == child
         assert request(build, PROMPT, grandchild, prompt=PI_HOLD.encode()).ok
         until(lambda: list_agents().agent(grandchild).busy, "resumed descendant active")
+        rejected = request(build, DELETE, root)
+        assert not rejected.ok and rejected.agent(grandchild).busy
+        assert set(resumed.agents(grandchild)) == {root, child, other, grandchild, sibling}
+        assert request(build, CANCEL, grandchild).ok
+        until(lambda: not list_agents().agent(grandchild).busy, "descendant stopped")
         deleted = request(build, DELETE, root)
         assert deleted.ok and deleted.selected == other and deleted.count == 1
         resumed.revoked()
