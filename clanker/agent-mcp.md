@@ -40,6 +40,10 @@ levels apply as in the GUI.
 including Claude Code. The worker inherits the caller's namespace and appears
 under the caller in the sidebar tree when it starts.
 
+Clanker-managed Claude Code sessions delegate through `create_agent` and
+`send_message`. Clanker disables Claude Code's native delegation tools,
+including the Skill tool, which can run skills in separate agents.
+
 `edit_agent` leaves omitted settings unchanged. For Pi, an unqualified model
 keeps the current Pi provider unless you supply another. A qualified model ID
 can change both. To change only the Pi provider, supply `provider` alone.
