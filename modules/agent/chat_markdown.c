@@ -51,7 +51,7 @@ static int indent(const Layout *l, size_t depth) {
 
 static bool decoration(Layout *l, int row, bool code, int left) {
     for (int q = 0; q < l->quote && q * QUOTE_INDENT < left; ++q) {
-        if (!glyph(l, q * QUOTE_INDENT, row, '|', MARKDOWN_DIM)) return false;
+        if (!glyph(l, q * QUOTE_INDENT, row, '|', MARKDOWN_DIM | MARKDOWN_DECORATION)) return false;
     }
     return !code || glyph(l, left, row, 0, MARKDOWN_CODE_ROW);
 }
@@ -90,6 +90,10 @@ static bool flush(Layout *l, bool empty) {
         size_t next, end = wrap(cells, at, l->text.count, l->columns - col, l->code, &next);
         if (!draw_cells(l, cells, at, end, col, l->row++)) return false;
         if (next >= l->text.count) break;
+        if (end > at) {
+            Markdown_Glyph *last = (Markdown_Glyph *)l->out->items + l->out->count - 1;
+            last->style |= next > end ? MARKDOWN_WRAP | MARKDOWN_WRAP_SPACE : MARKDOWN_WRAP;
+        }
         at = next;
         col = left;
     }
@@ -346,4 +350,31 @@ int chat_markdown_layout(Aids_String_Slice text, int columns, Aids_Array *glyphs
         return -1;
     }
     return l.row ? l.row : 1;
+}
+
+bool chat_markdown_selection(const Markdown_Glyph *glyphs, size_t count, Aids_String_Builder *text) {
+    const Markdown_Glyph *previous = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        const Markdown_Glyph *glyph = &glyphs[i];
+        if (!glyph->codepoint || glyph->style & MARKDOWN_DECORATION) continue;
+        if (previous) {
+            int rows = glyph->row - previous->row;
+            if (rows == 1 && previous->style & MARKDOWN_WRAP) {
+                if ((previous->style & MARKDOWN_WRAP_SPACE) && aids_string_builder_appendc(text, ' ') != AIDS_OK)
+                    return false;
+            } else if (rows) {
+                for (int j = 0; j < rows; ++j)
+                    if (aids_string_builder_appendc(text, '\n') != AIDS_OK) return false;
+            } else {
+                for (int col = previous->column + 1; col < glyph->column; ++col)
+                    if (aids_string_builder_appendc(text, ' ') != AIDS_OK) return false;
+            }
+        }
+        int bytes;
+        const char *utf8 = CodepointToUTF8(glyph->codepoint, &bytes);
+        if (aids_string_builder_append_slice(text, aids_string_slice_from_parts(
+                (const unsigned char *)utf8, (size_t)bytes)) != AIDS_OK) return false;
+        previous = glyph;
+    }
+    return true;
 }

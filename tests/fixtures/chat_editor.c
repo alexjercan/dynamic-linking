@@ -699,6 +699,51 @@ static void test_markdown_transcript(void) {
     aids_array_free(&transcript_rows);
 }
 
+static void test_message_selection(void) {
+    const char message[] = AGENT_TRANSCRIPT_ASSISTANT "Try **caf\xc3\xa9** &amp; tea.";
+    chat_margin = 18;
+    chat_width = 300;
+    transcript_scroll.offset = 0;
+    transcript_dirty_at = 0;
+    assert(measure_transcript(message, 0, 200));
+    const Transcript_Row *row = (const Transcript_Row *)transcript_rows.items;
+    Rectangle area = {chat_margin, 0, chat_width, 200};
+    Rectangle box = message_text_box(row, row->y);
+
+    mouse = (Vector2){box.x + 10 * cell_width, box.y + 5};
+    mouse_down = mouse_pressed = true;
+    update_message_selection(area, true, false);
+    assert(message_selection.dragging && message_selection.anchor == 10);
+    mouse = (Vector2){box.x + 4 * cell_width, box.y + 5};
+    mouse_down = mouse_pressed = false;
+    update_message_selection(area, true, false);
+    assert(!message_selection.dragging && message_selection.caret == 4);
+    ctrl = true;
+    key = KEY_C;
+    update_message_selection(area, true, false);
+    assert(strcmp(clipboard, "caf\xc3\xa9 &") == 0);
+
+    frame(KEY_V, true, false, true);
+    assert(strstr(text, "caf\xc3\xa9 &"));
+    mouse_pressed = true;
+    mouse = (Vector2){0, 0};
+    update_message_selection(area, true, false);
+    assert(!selected_message());
+    mouse_pressed = ctrl = false;
+    key = 0;
+    aids_array_free(&transcript_glyphs);
+    aids_array_free(&transcript_rows);
+
+    Aids_Array glyphs = {.item_size = sizeof(Markdown_Glyph)};
+    Aids_String_Builder selected = {.items.item_size = 1};
+    assert(chat_markdown_layout(aids_string_slice_from_cstr("hello world  \nagain"), 6, &glyphs) == 3);
+    assert(chat_markdown_selection((const Markdown_Glyph *)glyphs.items, glyphs.count, &selected));
+    assert(aids_string_builder_appendc(&selected, 0) == AIDS_OK);
+    assert(strcmp(builder_text(&selected), "hello world\nagain") == 0);
+    aids_array_free(&glyphs);
+    aids_string_builder_free(&selected);
+}
+
 static void test_peer_transcript(void) {
     const char text[] =
         AGENT_TRANSCRIPT_PEER "Clanker message #4\nLegacy envelope"
@@ -1021,6 +1066,7 @@ int main(int argc, char **argv) {
     test_namespace_switch();
     test_markdown();
     test_markdown_transcript();
+    test_message_selection();
     test_chat_cell_spacing();
     test_peer_transcript();
     test_file_transcript();

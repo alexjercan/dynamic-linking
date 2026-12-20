@@ -129,9 +129,9 @@ Copilot still applies its deny rules and managed policy.
 - Messages display Markdown headings, lists, task lists, quotes, code, emphasis,
   links, and tables. Links are labels, and images show their alt text. Clanker
   does not open links, fetch images, or render HTML. Tool details stay plain text.
-- Use the copy button in the top-right corner of a message to copy its original
-  Markdown. The button shows a checkmark after copying. Clicks on the message
-  body do not copy it. Use Ctrl+V to paste.
+- Drag across text in a message and press Ctrl+C to copy what you selected.
+  Use Ctrl+V to paste in the composer or another application. The copy button
+  in the top-right corner still copies the whole message as Markdown.
 - Consecutive tool calls form a collapsed group. Assistant text starts a new
   segment. While a group is active, its header shows the latest call and a
   spinner, even between calls. A finished group shows the call count, status,

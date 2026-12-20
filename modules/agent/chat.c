@@ -164,6 +164,8 @@ typedef struct {
         struct { size_t header; Tool_Display display; } call;
     };
 } Transcript_Row;
+typedef struct { size_t byte, end, anchor, caret; bool dragging; } Message_Selection;
+static Message_Selection message_selection;
 typedef struct { size_t byte; int selected, scroll; } File_Row_State;
 static Aids_Array file_states = {.item_size = sizeof(File_Row_State)};
 static Aids_Array file_scroll_areas = {.item_size = sizeof(Rectangle)};
@@ -558,6 +560,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         notice = "Dictation stopped because the active text field changed.";
     }
     if (switched) {
+        message_selection = (Message_Selection){0};
         question_draft_id = 0;
         all_tools_open = false;
         tool_override = 0;
@@ -606,6 +609,7 @@ static bool update_transcript(const Agent_Reply *reply) {
         transcript.items.items = bytes;
         transcript.items.capacity = size;
     }
+    if (switched || at < message_selection.end) message_selection = (Message_Selection){0};
     if (count) memcpy(transcript.items.items + at, history_delta.items.items, count);
     transcript.items.items[size - 1] = '\0';
     transcript.items.count = size;
@@ -1297,6 +1301,16 @@ static int bubble_columns(void) {
     return clamp((bubble_text_right() - chat_margin - ui(BUBBLE_PADDING)) / cell_width, 1, INT_MAX);
 }
 
+static const Markdown_Glyph *message_glyphs(const Transcript_Row *row) {
+    return (const Markdown_Glyph *)transcript_glyphs.items + row->glyph_at;
+}
+
+static void message_selection_bounds(size_t *first, size_t *end) {
+    size_t anchor = message_selection.anchor, caret = message_selection.caret;
+    *first = anchor < caret ? anchor : caret;
+    *end = anchor < caret ? caret : anchor;
+}
+
 static void draw_bubble_box(Chat_Message message, int y, int height) {
     Rectangle box = {chat_margin, y, chat_width, height};
     Color fill = message.queued ? clanker_gruber.panel : message.user ? clanker_gruber.user : clanker_gruber.surface;
@@ -1469,7 +1483,10 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
         return;
     }
     y += header;
-    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)transcript_glyphs.items + row->glyph_at;
+    const Markdown_Glyph *glyphs = message_glyphs(row);
+    size_t selected_first = 0, selected_end = 0;
+    if (row->kind == TRANSCRIPT_TEXT && row->byte == message_selection.byte && row->end == message_selection.end)
+        message_selection_bounds(&selected_first, &selected_end);
     int first_row = top > y ? (top - y) / line_height : 0;
     size_t lo = 0, hi = row->glyph_count;
     while (lo < hi) {
@@ -1496,6 +1513,8 @@ static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row
         if (g.style & MARKDOWN_CODE) {
             DrawRectangle(px, py, cell_width, line_height, clanker_gruber.bg);
         }
+        if (i >= selected_first && i < selected_end && !(g.style & MARKDOWN_DECORATION))
+            DrawRectangle(px, py, cell_width, line_height, clanker_gruber.selected);
         Vector2 pos = {px, py};
         // Split the line's leading above and below the ink instead of leaving it below.
         pos.y += (line_height - CHAT_TEXT_SIZE) / 2;
@@ -2407,6 +2426,7 @@ static bool measure_transcript(const char *text, int top, int bottom) {
     transcript_height = 0;
     transcript_glyphs.count = 0;
     transcript_tool_text.items.count = 0;
+    if (transcript_layout_width != chat_width) message_selection = (Message_Selection){0};
     if (transcript_layout_width == chat_width) {
         const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
         size_t hi = transcript_rows.count;
@@ -2489,11 +2509,95 @@ static size_t first_visible_row(const Transcript_Row *rows, size_t count, int of
     return lo ? lo - 1 : 0;
 }
 
+static Rectangle message_text_box(const Transcript_Row *row, int y) {
+    int x = chat_margin + ui(BUBBLE_PADDING), height = row->markdown_rows * line_height;
+    return (Rectangle){x, y + row->height - ui(BUBBLE_GAP) - ui(BUBBLE_PADDING) - height,
+                       bubble_text_right() - x, height};
+}
+
+static size_t message_caret(const Transcript_Row *row, Rectangle box, Vector2 mouse) {
+    if (mouse.y < box.y) return 0;
+    if (mouse.y >= box.y + box.height) return row->glyph_count;
+    int line = (int)((mouse.y - box.y) / line_height);
+    float column = (mouse.x - box.x) / cell_width;
+    const Markdown_Glyph *glyphs = message_glyphs(row);
+    size_t lo = 0, hi = row->glyph_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const Markdown_Glyph *glyph = &glyphs[mid];
+        if (glyph->row < line || (glyph->row == line && glyph->column + 0.5f <= column)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static const Transcript_Row *selected_message(void) {
+    if (!message_selection.end) return NULL;
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    size_t lo = 0, hi = transcript_rows.count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (rows[mid].byte < message_selection.byte) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == transcript_rows.count || rows[lo].kind != TRANSCRIPT_TEXT ||
+        rows[lo].byte != message_selection.byte || rows[lo].end != message_selection.end) return NULL;
+    return rows + lo;
+}
+
+static void copy_message_selection(const Transcript_Row *row) {
+    size_t first, end;
+    message_selection_bounds(&first, &end);
+    if (first == end || end > row->glyph_count) return;
+    Aids_String_Builder text = {.items.item_size = 1};
+    if (!chat_markdown_selection(message_glyphs(row) + first, end - first, &text)) notice = "Could not copy text.";
+    else if (text.items.count) copy_transcript_text(aids_string_slice_from_parts(text.items.items, text.items.count));
+    aids_string_builder_free(&text);
+}
+
+static void update_message_selection(Rectangle area, bool enabled, bool modal) {
+    if (modal) {
+        message_selection.dragging = false;
+        return;
+    }
+    Vector2 mouse = GetMousePosition();
+    int origin = (int)area.y - transcript_scroll.offset;
+    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (pressed) message_selection = (Message_Selection){0};
+    if (enabled && transcript_rows.count && CheckCollisionPointRec(mouse, area)) {
+        const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+        const Transcript_Row *row = rows + first_visible_row(rows, transcript_rows.count, (int)mouse.y - origin);
+        Rectangle box = message_text_box(row, origin + row->y);
+        if (row->kind == TRANSCRIPT_TEXT && row->glyph_count && CheckCollisionPointRec(mouse, box)) {
+            over_field = true;
+            if (pressed) {
+                size_t caret = message_caret(row, box, mouse);
+                message_selection = (Message_Selection){row->byte, row->end, caret, caret, true};
+                draft_edit.focused = question_edit.focused = false;
+            }
+        }
+    }
+    const Transcript_Row *row = selected_message();
+    if (!row) {
+        message_selection = (Message_Selection){0};
+        return;
+    }
+    if (message_selection.dragging) {
+        message_selection.caret = message_caret(row, message_text_box(row, origin + row->y), mouse);
+        message_selection.dragging = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        over_field |= message_selection.dragging;
+    }
+    bool editor_focused = view.question.id ? question_edit.focused : draft_edit.focused;
+    if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_C))
+        copy_message_selection(row);
+}
+
 static void draw_transcript(int top, int bottom) {
     transcript_scroll.over_resume = false;
     const char *text = (const char *)transcript.items.items;
     if (bottom <= top || !transcript.items.count || !*text) {
         transcript_scroll.dragging = false;
+        message_selection.dragging = false;
         return;
     }
     bool modal = chat_modal_open();
@@ -2514,6 +2618,7 @@ static void draw_transcript(int top, int bottom) {
     Rectangle resume = transcript_resume_button(area);
     transcript_scroll.over_resume = resume_transcript_on_click(resume, transcript_height - (bottom - top), !modal);
     over_control |= active || transcript_scroll.over_resume;
+    update_message_selection(area, !under_toggle && !active && !transcript_scroll.over_resume, modal);
     file_scroll_areas.count = 0;
     file_tip.text[0] = 0;
     BeginScissorMode(chat_margin, top, chat_width, bottom - top);
