@@ -143,16 +143,24 @@ def test_tree(work, display, state_home):
         extra_resumed.revoked()
 
     # Older installs could delete a parent without deleting its children.
-    # Keep these workers and their creator IDs. Absent saved flags default open.
+    # Keep these workers and their explicit creator IDs.
     saved["agents"] = [state[id] for id in (grandchild, sibling, child, other)]
-    state[sibling].pop("collapsed")
-    state[other].pop("parentId")
-    path.write_text(json.dumps(saved))
+    valid_tree = json.dumps(saved)
+    path.write_text(valid_tree)
     with start(work, display, "legacy-orphans", state_home):
         legacy = request(build, GET, other, namespace_id=1)
         assert legacy.count == 4 and legacy.agent(child).parent_id == root
         assert not legacy.agent(sibling).collapsed and legacy.agent(other).parent_id == 0
         assert request(build, DELETE, child).count == 2
+
+    for key in ("compactThreshold", "autoClaimTodos", "parentId", "collapsed"):
+        invalid_tree = json.loads(valid_tree)
+        del invalid_tree["agents"][0][key]
+        saved_invalid = json.dumps(invalid_tree)
+        path.write_text(saved_invalid)
+        with start(work, display, f"missing-{key}", state_home) as (app, log):
+            wait_for(app, log, "Could not decode workspace state")
+        assert path.read_text() == saved_invalid
 
     # Only strictly older parent IDs are valid. A self-edge or forward edge
     # cannot enter the in-memory tree, even when entries are out of ID order.

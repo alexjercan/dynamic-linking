@@ -178,11 +178,7 @@ def test_workspace(work, display, state_home):
     for pid in (line.split()[1] for line in launches(build)):
         assert not Path(f"/proc/{pid}").exists()
 
-    legacy_state = json.loads(saved)
-    assert legacy_state["agents"][2]["compactThreshold"] == 0  # Explicit Off survives restart.
-    legacy_state["agents"][1].pop("compactThreshold")  # Old state without a threshold gets the default.
-    saved = json.dumps(legacy_state).encode()
-    state_path.write_bytes(saved)
+    assert entries[2]["compactThreshold"] == 0  # Explicit Off survives restart.
 
     initial_launches = launches(build)
     with start(work, display, "resumed", state_home):
@@ -204,7 +200,7 @@ def test_workspace(work, display, state_home):
             view = request(build, GET, id)
             agent = view.agent(id)
             assert agent.running and not agent.busy and not view.live_size
-            assert agent.compact_threshold == (0 if provider == "agy" else 250_000)
+            assert agent.compact_threshold == (250_000 if provider == "pi" else 0)
             assert agent.name == provider.upper().encode()
             assert all(getattr(agent, key) == value for key, value in CONFIGS[provider].items())
             assert view.transcript == entries[id - 1]["transcript"].encode()
@@ -288,7 +284,7 @@ def test_namespaces(root, display, state_home):
         first = request(root_build, LIST)
         assert first.ok and first.namespace_id == 1 and not first.count
         before = json.loads(catalog.read_bytes())["folders"]
-        assert before == [{"path": str(root), "expanded": True}]
+        assert before == [{"path": str(root), "expanded": True, "closed": False}]
         added = request(root_build, ADD_FOLDER, prompt=os.fsencode(alias))
         assert added.ok and added.namespace_id == 1
         duplicate = request(root_build, ADD_FOLDER, prompt=os.fsencode(extra))
@@ -359,6 +355,14 @@ def test_namespaces(root, display, state_home):
         assert opened.namespace_id == 2 and opened.agent(1).name == b"Extra Pi"
         other = request(extra_build, GET, 1, namespace_id=1)
         assert other.namespace_id == 1 and b"Only in root" in other.transcript
+
+    invalid_catalog = json.loads(catalog.read_bytes())
+    del invalid_catalog["folders"][0]["closed"]
+    saved_invalid = json.dumps(invalid_catalog)
+    catalog.write_text(saved_invalid)
+    with start(root, display, "namespace-missing-closed", state_home) as (app, log):
+        wait_for(app, log, "Could not load the shared namespace catalog")
+    assert catalog.read_text() == saved_invalid
 
 
 def test_copilot(work, display, state_home):

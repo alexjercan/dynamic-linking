@@ -142,7 +142,6 @@ typedef struct {
     bool todo_dispatch_failed;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
-    bool parent_known;
     bool question_reply;
     Agent_Question question;
     int64_t question_interrupt_at;
@@ -1361,7 +1360,6 @@ const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agen
     *id = ++manager->last_id;
     Agent *a = create_agent(manager, r, *id);
     if (!a) return AGENT_ALLOCATION_FAILED;
-    a->parent_known = true;
     a->info.parent_id = sender;
     if (!start_agent(a)) {
         aids_log(AIDS_ERROR, "Agents: %s", a->status);
@@ -1389,7 +1387,6 @@ const char *agent_mcp_ask(Agent_Manager *manager, uint32_t id, Agent_Question *q
         if (!find_agent(&manager->agents, a->info.parent_id)) return "Your parent agent is no longer registered.";
         return "Ask your parent agent with send_message. Find its ID with list_agents.";
     }
-    if (!a->parent_known) return "This agent has no verified creator and cannot ask the user directly.";
     if (a->question.id) return "An unanswered question already blocks this agent.";
     if (a->info.busy != AGENT_ACTIVE) return "Ask a question during an active turn.";
     if (manager->last_question == UINT32_MAX) return "Question ID limit reached";
@@ -1551,7 +1548,6 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
             if (!created) error = AGENT_ALLOCATION_FAILED;
             else {
                 a = created;
-                a->parent_known = true;
                 *selected = id = a->info.id;
                 start_agent(a);
             }
@@ -1694,8 +1690,10 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         !json_object_is_type(agents, json_type_array) || json_object_array_length(agents) > AGENT_LIMIT) return false;
     for (size_t i = 0; i < json_object_array_length(agents); ++i) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
-        Agent_Request r = {.compact_threshold = AGENT_AUTO_COMPACT_DEFAULT};
-        uint64_t id, serial;
+        Agent_Request r = {0};
+        uint64_t id, serial, threshold, parent;
+        Json *auto_claim = json_object_object_get(entry, STATE_AUTO_CLAIM_TODOS);
+        Json *collapsed = json_object_object_get(entry, STATE_COLLAPSED);
         const char *transcript;
         size_t length;
         if (!read_uint(entry, STATE_ID, last_id, &id) || id == AGENT_SELECTED_ID ||
@@ -1706,34 +1704,19 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_text(entry, STATE_MODEL, r.model, sizeof r.model) ||
             !read_text(entry, STATE_THINKING, r.thinking, sizeof r.thinking) ||
             !read_string(json_object_object_get(entry, STATE_TRANSCRIPT), &transcript, &length) ||
-            validate_create(manager, &r)) return false;
-        uint64_t threshold;
-        Json *setting;
-        if (json_object_object_get_ex(entry, STATE_COMPACT_THRESHOLD, &setting)) {
-            if (!read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold)) return false;
-            r.compact_threshold = (uint32_t)threshold;
-        }
-        if (json_object_object_get_ex(entry, STATE_AUTO_CLAIM_TODOS, &setting)) {
-            if (!json_object_is_type(setting, json_type_boolean)) return false;
-            r.auto_claim_todos = json_object_get_boolean(setting);
-        }
+            !read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold) ||
+            !read_uint(entry, STATE_PARENT, id - 1, &parent) ||
+            !json_object_is_type(auto_claim, json_type_boolean) ||
+            !json_object_is_type(collapsed, json_type_boolean)) return false;
+        r.compact_threshold = (uint32_t)threshold;
+        r.auto_claim_todos = json_object_get_boolean(auto_claim);
+        if (validate_create(manager, &r)) return false;
         Agent *a = create_agent(manager, &r, (uint32_t)id);
         if (!a || !append_slice(&a->transcript,
                                 aids_string_slice_from_parts((const unsigned char *)transcript, length))) return false;
         a->tool_serial = serial;
-        // Missing ownership never grants permission to contact the user.
-        uint64_t parent;
-        Json *owner;
-        if (json_object_object_get_ex(entry, STATE_PARENT, &owner)) {
-            if (!read_uint(entry, STATE_PARENT, id - 1, &parent)) return false;
-            a->parent_known = true;
-            a->info.parent_id = (uint32_t)parent;
-        }
-        Json *collapsed;
-        if (json_object_object_get_ex(entry, STATE_COLLAPSED, &collapsed)) {
-            if (!json_object_is_type(collapsed, json_type_boolean)) return false;
-            a->info.collapsed = json_object_get_boolean(collapsed);
-        }
+        a->info.parent_id = (uint32_t)parent;
+        a->info.collapsed = json_object_get_boolean(collapsed);
         // Only explicit false represents a fresh session. A missing, null,
         // or malformed identity must not start a new conversation.
         a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
@@ -1766,7 +1749,7 @@ static bool save_agent(Json *agents, const Agent *a) {
     const char *transcript = a->transcript.items.count ? (const char *)a->transcript.items.items : "";
     if (entry && a->transcript.items.count < INT_MAX &&
         put(entry, STATE_ID, json_object_new_uint64(a->info.id)) &&
-        (!a->parent_known || put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id))) &&
+        put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id)) &&
         put(entry, STATE_COLLAPSED, json_object_new_boolean(a->info.collapsed)) &&
         put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
@@ -2057,7 +2040,9 @@ static bool catalog_append(Json *folders, const char *path) {
     if (json_object_array_length(folders) >= NAMESPACE_LIMIT) return false;
     Json *entry = json_object_new_object();
     if (entry && put(entry, NAMESPACE_PATH, json_object_new_string(path)) &&
-        put(entry, NAMESPACE_EXPANDED, json_object_new_boolean(true)) && json_object_array_add(folders, entry) == 0) return true;
+        put(entry, NAMESPACE_EXPANDED, json_object_new_boolean(true)) &&
+        put(entry, NAMESPACE_CLOSED, json_object_new_boolean(false)) &&
+        json_object_array_add(folders, entry) == 0) return true;
     json_object_put(entry);
     return false;
 }
@@ -2102,11 +2087,11 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         Json *entry = json_object_array_get_idx(folders, i);
         const char *path;
         size_t length;
-        Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED), *closed = NULL;
-        bool has_closed = json_object_object_get_ex(entry, NAMESPACE_CLOSED, &closed);
+        Json *expanded = json_object_object_get(entry, NAMESPACE_EXPANDED);
+        Json *closed = json_object_object_get(entry, NAMESPACE_CLOSED);
         if (!read_string(json_object_object_get(entry, NAMESPACE_PATH), &path, &length) || !platform_path_is_absolute(path) ||
             length >= PATH_MAX || namespace_find(spaces, path) || !json_object_is_type(expanded, json_type_boolean) ||
-            (has_closed && !json_object_is_type(closed, json_type_boolean))) {
+            !json_object_is_type(closed, json_type_boolean)) {
             ok = false;
             break;
         }
