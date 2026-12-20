@@ -60,10 +60,12 @@ def test_reload(work, display):
         try:
             wait_for(app, log, "Ready:")
             assert "Registered" not in log.read_text()
-            send(app, "register module.c")
+            send(app, " \t\r\nstatus\textra\r\n")
+            wait_for(app, log, "Usage: status")
+            send(app, "\t register\tmodule.c")
             time.sleep(0.1)
             assert "Registered" not in log.read_text()
-            send(app, " src/module.h\n")
+            send(app, " \t src/module.h\r\n")
             wait_for(app, log, "module.c: Activated generation 1")
 
             state_version = work / "state_version.h"
@@ -81,7 +83,9 @@ def test_reload(work, display):
             send(app, "unregister handoff.c\n")
             wait_for(app, log, "handoff.c: Unregistered")
 
-            send(app, "register overlay.cpp size.h -- c++ {source}\n")
+            send(app, "register overlay.cpp size.h\t--\r\n")
+            wait_for(app, log, "Missing compiler after --")
+            send(app, "register overlay.cpp size.h\t--\tc++ {source}\n")
             wait_for(app, log, "Compiler arguments need one {source} and one {output}")
             send(
                 app,
