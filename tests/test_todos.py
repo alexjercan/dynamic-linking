@@ -175,15 +175,15 @@ def test_todos(work, display, state_home):
         click(929, 154)  # Edit Worker.
         key("ctrl+a")
         xdo("type", "--delay", "45", "Renamed Worker")
-        click(400, 545)  # Open confirmation.
+        click(300, 545)  # Open confirmation.
         key("Return")  # Require an explicit click on Delete Agent.
         assert agents()[worker_id] == b"Worker" and child_id in agents()
         click(266, 368)  # Cancel confirmation and restore the draft.
-        click(620, 545)  # Save the retained draft.
+        click(720, 545)  # Save the retained draft.
         until(lambda: agents().get(worker_id) == b"Renamed Worker", "save the agent draft after cancelling deletion")
 
         click(929, 154)
-        click(400, 545)
+        click(300, 545)
         click(681, 368)  # Confirm deletion of Worker and its child.
         until(lambda: not {worker_id, child_id} & agents().keys(), "confirm agent subtree deletion")
         assert "assigned_to" not in todo(root, deepest) and todo(root, deepest)["status"] == "completed"
@@ -283,7 +283,7 @@ def test_todo_claim(work, display, state_home):
         until(lambda: b"Partial answer" in request(build, GET, first).transcript, "busy worker")
         xdo("windowfocus", window)
         click(929, 115)  # Edit the first agent.
-        click(630, 253)  # Enable Auto-claim to-dos.
+        click(730, 253)  # Enable Auto-claim to-dos.
         xdo("keydown", "Return", "sleep", "0.10", "keyup", "Return")
         until(lambda: request(build, GET, first).agent(first).auto_claim_todos, "save the worker setting")
         assert task(held)["status"] == "pending"

@@ -76,7 +76,7 @@ def test_prompts(work, display, state_home):
                 xdo("type", "--delay", "45", line)
 
         def choose_template(index):
-            click(320, 338)
+            click(220, 338)
             for _ in range(index):
                 key("Down")
             key("Return")
@@ -84,13 +84,13 @@ def test_prompts(work, display, state_home):
         xdo("windowfocus", window)
         click(895, 76)
         type_text("Planner")
-        click(320, 385)
+        click(220, 385)
         type_text(PLANNER)
         choose_template(3)  # Custom follows the three built-in templates.
         type_text("Planner")
-        click(651, 338)  # Save the prompt already in the editor.
+        click(751, 338)  # Save the prompt already in the editor.
         assert saved_prompt.read_text() == PLANNER
-        click(655, 545)
+        click(755, 545)
         planner = until(lambda: (reply if (reply := agents()).count else None), "create Planner with instructions").id
         planner_mcp = Mcp(build, 0, "codex")
         assert inputs(build, planner_mcp, "turn/start") == []
@@ -98,7 +98,7 @@ def test_prompts(work, display, state_home):
         click(895, 76)
         type_text("Planner copy")
         choose_template(3)  # Saved Planner, distinct from the built-in Planner.
-        click(655, 545)
+        click(755, 545)
         until(lambda: agents().count == 2, "create a second agent from the saved preset")
         planner_copy = Mcp(build, 1, "codex").tool("list_agents", {})["self_id"]
 
@@ -106,14 +106,14 @@ def test_prompts(work, display, state_home):
         choose_template(3)
         key("ctrl+a")
         type_text(PLANNER_UPDATED)
-        click(651, 338)  # Editing a loaded template shows Custom with its name filled.
-        click(655, 545)
+        click(751, 338)  # Editing a loaded template shows Custom with its name filled.
+        click(755, 545)
         assert saved_prompt.read_text() == PLANNER_UPDATED
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
         click(929, 115)
         key("ctrl+a")
         type_text("Planner resized")
-        click(655, 305)
+        click(755, 305)
         until(lambda: agents().agent(planner).name == b"Planner resized", "save editor at minimum height")
         xdo("windowsize", window, "960", "640", "sleep", "0.2")
         turn(planner_mcp, planner, "Plan a change", combined(PLANNER_UPDATED, "Plan a change"), kind="turn/start")
@@ -190,7 +190,7 @@ def test_prompts(work, display, state_home):
         click(895, 76)
         type_text("Restored template")
         choose_template(3)
-        click(655, 545)
+        click(755, 545)
         restored = until(lambda: (reply if (reply := agents()).count == 5 else None), "create from reopened templates").id
         restored_client = Mcp(build, resumed_at + 2, "codex")
         turn(restored_client, restored, "Reopened workspace request",
@@ -199,19 +199,19 @@ def test_prompts(work, display, state_home):
         for index, template in enumerate((BUILTIN_PLANNER, BUILTIN_WORKER, BUILTIN_REVIEWER)):
             click(929, 271)  # Edit the last agent in the project.
             choose_template(index)
-            click(655, 545)
+            click(755, 545)
             request_text = f"Default template {index}"
             turn(restored_client, restored, request_text, combined(template, request_text), kind="turn/start")
 
         click(929, 271)
         saved_prompt.write_text("Edited outside Clanker while the agent editor is open.")
         choose_template(3)
-        click(655, 545)
+        click(755, 545)
         turn(restored_client, restored, "Read changed template",
              combined(saved_prompt.read_text(), "Read changed template"), kind="turn/start")
         click(929, 271)
         choose_template(4)
-        click(655, 545)
+        click(755, 545)
         turn(restored_client, restored, "Read project template",
              combined(legacy["text"], "Read project template"), kind="turn/start")
 
@@ -219,7 +219,7 @@ def test_prompts(work, display, state_home):
         for i in range(1, 17):
             (saved_prompt.parent / f"Team template {i:02}.md").write_text(f"Team instructions {i}")
         choose_template(19)  # The last new file is below the first page of the dropdown.
-        click(655, 545)
+        click(755, 545)
         turn(restored_client, restored, "Read newly added file", combined("Team instructions 16", "Read newly added file"),
              kind="turn/start")
 

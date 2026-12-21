@@ -103,6 +103,8 @@ enum {
 #define METADATA_SIZE CHAT_TEXT_SIZE
 #define CONTEXT_SIZE CHAT_TEXT_SIZE
 #define DIALOG_WIDTH 450
+#define AGENT_DIALOG_WIDTH 650
+#define SKILL_PICKER_WIDTH 460
 #define DIALOG_PADDING 18
 #define DIALOG_LABEL_SIZE SMALL_TEXT_SIZE
 #define DIALOG_ROW_HEIGHT 42
@@ -2420,6 +2422,7 @@ static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const cha
 }
 
 static int editor_width(void) { return clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH); }
+static int agent_editor_width(void) { return clamp(GetScreenWidth() - 32, 1, AGENT_DIALOG_WIDTH); }
 
 typedef struct { int header, label_gap, label_row, field, pad_bottom; } Editor_Metrics;
 
@@ -2890,7 +2893,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
             int width = text_width(template_label(presets, i), LABEL_SIZE) + 20;
             if (width > menu_width) menu_width = width;
         }
-        menu_width = clamp(menu_width, (int)select.width, editor_width() - 2 * DIALOG_PADDING);
+        menu_width = clamp(menu_width, (int)select.width, agent_editor_width() - 2 * DIALOG_PADDING);
     }
     Rectangle popup = {select.x, y, menu_width, height};
     int cursor = (int)agent_editor.menu_cursor;
@@ -3093,7 +3096,8 @@ static void draw_agent_scrollbar(Rectangle area, int offset, int content_height)
 
 static void draw_skill_picker(int bottom, bool controls) {
     const int header = 42, search_height = 30, search_gap = 8, footer = 46, pad = 12;
-    int height = clamp(bottom - 24, 1, 396), width = editor_width();
+    int height = clamp(bottom - 24, 1, 396);
+    int width = clamp(GetScreenWidth() - 24, 1, SKILL_PICKER_WIDTH);
     int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
     Rectangle dialog = {x, y, width, height};
     bool close = draw_editor_header(dialog, bottom, header, "Add skills", NULL, controls);
@@ -3177,7 +3181,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int skills_height = SKILLS_HEADER_HEIGHT + attached_skill_rows() * SKILL_ROW_HEIGHT + 8;
     int content_height = chrome + prompt_height + skills_height;
     int height = clamp(content_height, 1, bottom - 8);
-    int w = editor_width(), x = (GetScreenWidth() - w) / 2;
+    int w = agent_editor_width(), x = (GetScreenWidth() - w) / 2;
     int y = clamp((bottom - height) / 2, 0, bottom);
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING, inner = right - left;
     int actions_y = y + height - footer;

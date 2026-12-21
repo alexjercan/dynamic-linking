@@ -60,14 +60,14 @@ def test_skills(work, display, state_home):
         xdo("windowfocus", window)
         click(895, 76)
         type_text("Skill owner")
-        click(632, 467)
+        click(732, 467)
         click(480, 217)
         click(480, 217)
         type_text("CUSTOM PROOF")  # Search includes the edited description and stays focused after an attachment.
         click(480, 217)
         click(645, 481)  # Done closes the picker and keeps the attached skills in the draft.
 
-        click(320, 308)  # Selecting a template leaves attached skills in place.
+        click(220, 308)  # Selecting a template leaves attached skills in place.
         key("Down")
         key("Down")
         key("Return")
@@ -77,7 +77,7 @@ def test_skills(work, display, state_home):
             click(465, 308)
             type_text("Review checklist")
             capture("agent-editor.png")
-        click(655, 576)
+        click(755, 576)
         owner = until(lambda: (reply if (reply := request(build, LIST)).count else None), "create agent with skills").id
         owner_mcp = Mcp(build, 0, "codex")
         assert [skill["id"] for skill in skills(owner_mcp)] == ATTACHED
@@ -96,28 +96,28 @@ def test_skills(work, display, state_home):
         def remove_two():
             click(929, 115)
             click(330, 467)  # Remove Project to-dos by clicking the row.
-            click(674, 497)  # Remove Background jobs by clicking its X.
+            click(774, 497)  # Remove Background jobs by clicking its X.
 
         remove_two()
-        click(311, 558)  # Cancel discards both removals.
+        click(211, 558)  # Cancel discards both removals.
         assert [skill["id"] for skill in skills(owner_mcp)] == ATTACHED
 
         click(929, 115)
-        click(630, 437)
+        click(730, 437)
         click(675, 129)  # Close the picker with X, with the original skills still attached.
         click(330, 467)
-        click(674, 497)
-        click(655, 558)
+        click(774, 497)
+        click(755, 558)
         until(lambda: [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]], "save removals")
         owner_mcp.tool(EDIT_AGENT, {"agent_id": owner, "name": "Skill owner"})
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
 
         click(929, 154)  # Edit the separate agent with an empty skill list.
-        click(632, 467)
+        click(732, 467)
         xdo("mousemove", "--window", window, "480", "420", "click", "5", "sleep", "0.12")
         click(480, 437)  # The last skill is accessible after scrolling the results.
         click(645, 481)
-        click(655, 558)
+        click(755, 558)
         until(lambda: [skill["id"] for skill in skills(other_mcp)] == ["project-cleanup"], "attach a scrolled result")
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
 
@@ -132,14 +132,14 @@ def test_skills(work, display, state_home):
                 key("Return")
             type_text(line)
         scroll(480, 230, 3)  # The prompt is at its last line, so the body receives the wheel.
-        click(632, 238)
+        click(732, 238)
         key("Return")  # The search field owns this key, even though Create Agent is underneath.
         assert request(build, LIST).count == 2
         scroll(480, 250, 6)
         capture("agent-skills-short.png")
         click(480, 252)
         click(645, 296)
-        click(655, 305)
+        click(755, 305)
 
         def find_short_agent():
             listing = request(build, LIST)
