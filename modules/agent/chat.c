@@ -2339,6 +2339,31 @@ static bool action_button(Rectangle box, const char *text, bool enabled, Button_
     return click(hover);
 }
 
+typedef struct { bool cancel, submit, remove; } Editor_Actions;
+
+static int editor_footer_height(int bottom) {
+    return bottom < 500 ? 44 : 64;
+}
+
+static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const char *submit_text,
+                                         Button_Style style, bool show_remove, bool accept, bool ready) {
+    int footer = editor_footer_height(bottom);
+    int height = bottom < 500 ? 30 : 38;
+    int edge = (int)(dialog.y + dialog.height) - footer;
+    int y = edge + (footer - height) / 2;
+    int left = (int)dialog.x + DIALOG_PADDING, right = (int)(dialog.x + dialog.width) - DIALOG_PADDING;
+    int width = 80, gap = 8, submit_width = text_width(submit_text, BUTTON_TEXT_SIZE) + 30;
+    DrawRectangle((int)dialog.x + 1, edge, (int)dialog.width - 2, footer - 1, clanker_gruber.bg);
+    DrawLine((int)dialog.x, edge, (int)(dialog.x + dialog.width) - 1, edge, clanker_gruber.border);
+    Editor_Actions result;
+    result.cancel = action_button((Rectangle){left, y, width, height}, "Cancel", accept, BUTTON_NORMAL);
+    result.submit = action_button((Rectangle){right - submit_width, y, submit_width, height},
+                                  submit_text, accept && ready, style);
+    result.remove = show_remove && action_button((Rectangle){left + width + gap, y, width, height},
+                                                 "Delete", accept && ready, BUTTON_DANGER);
+    return result;
+}
+
 static void draw_video_controls(Rectangle row, const Chat_Video *video, bool enabled) {
     const char *play = video->ended ? "Replay" : video->paused ? "Play" : "Pause";
     int button = ui(76), gap = ui(8);
@@ -2670,7 +2695,7 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     bool controls = actions && !confirming;
     bool compact = bottom < 500;
-    int header = compact ? 36 : 50, footer = compact ? 44 : 64;
+    int header = compact ? 36 : 50, footer = editor_footer_height(bottom);
     int label_top = compact ? 6 : 18, label_gap = compact ? 3 : 8;
     int field = compact ? 30 : DIALOG_ROW_HEIGHT, segment = compact ? 27 : 36;
     int label_row = label_top + DIALOG_LABEL_SIZE + label_gap;
@@ -2771,35 +2796,26 @@ static void draw_editor(int bottom, bool accept_input) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
     }
-    DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
-    int button_height = compact ? 30 : 38, button_y = actions_y + (footer - button_height) / 2;
     const char *submit_text = confirming ? "Delete Agent" : agent_editor.id ? "Save Changes" : "Create Agent";
-    int submit_width = text_width(submit_text, BUTTON_TEXT_SIZE) + 30;
-    int button_width = 80, button_gap = 8;
-    bool cancel = action_button((Rectangle){left, button_y, button_width, button_height},
-                                "Cancel", actions, BUTTON_NORMAL);
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
-    bool submit = action_button((Rectangle){right - submit_width, button_y, submit_width, button_height},
-                                submit_text, actions && can_submit, confirming ? BUTTON_DANGER : BUTTON_PRIMARY);
-    bool delete = agent_editor.id && !confirming &&
-                  action_button((Rectangle){left + button_width + button_gap, button_y, button_width, button_height},
-                                "Delete", controls && manager, BUTTON_DANGER);
+    Editor_Actions buttons = draw_editor_footer((Rectangle){x, y, w, height}, bottom, submit_text,
+        confirming ? BUTTON_DANGER : BUTTON_PRIMARY, agent_editor.id && !confirming, actions, can_submit);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
     } else if (confirming) {
-        if (cancel || click(close_hover) || escape) {
+        if (buttons.cancel || click(close_hover) || escape) {
             agent_editor.confirm_delete = false;
             notice = NULL;
-        } else if (submit) {
+        } else if (buttons.submit) {
             if (queue_action(AGENT_DELETE, agent_editor.id)) queued.namespace_id = agent_editor.namespace_id;
         }
-    } else if (click(close_hover) || cancel) {
+    } else if (click(close_hover) || buttons.cancel) {
         close_editor();
-    } else if (delete) {
+    } else if (buttons.remove) {
         agent_editor.confirm_delete = true;
         notice = NULL;
-    } else if (submit || (controls && can_submit && IsKeyPressed(KEY_ENTER))) {
+    } else if (buttons.submit || (controls && can_submit && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
 }
@@ -4715,9 +4731,11 @@ static void draw_todo_delete(int bottom, bool accept, float scale, const Todo_Tr
     for (const Todo *child = task && task->child ? todo_next(tree, task, false) : NULL;
          child && child->depth > task->depth; child = todo_next(tree, child, false)) ++descendants;
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
-    int height = todo_pixels(166, scale), x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
+    int height = todo_pixels(124, scale) + editor_footer_height(bottom);
+    int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
     int pad = todo_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
-    draw_todo_dialog_frame((Rectangle){x, y, width, height}, bottom);
+    Rectangle dialog = {x, y, width, height};
+    draw_todo_dialog_frame(dialog, bottom);
     draw_todo_heading(descendants ? "Delete to-do and subtasks?" : "Delete to-do?", todo_editor.id,
                       left, inner, y + todo_pixels(24, scale));
     fitted_label(task ? task->title : todo_editor.original.title, left, y + todo_pixels(56, scale),
@@ -4728,15 +4746,10 @@ static void draw_todo_delete(int bottom, bool accept, float scale, const Todo_Tr
                  descendants ? error_color : clanker_gruber.muted);
     if (todo_editor.delete_error[0])
         fitted_label(todo_editor.delete_error, left, y + todo_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
-    int button_y = y + height - todo_pixels(42, scale);
-    int button_w = todo_pixels(104, scale), gap = todo_pixels(8, scale);
-    Rectangle remove = {left + inner - button_w, button_y, button_w, todo_pixels(30, scale)};
-    Rectangle cancel = {remove.x - gap - button_w, button_y, button_w, remove.height};
-    bool cancelled = action_button(cancel, "Cancel", accept, BUTTON_NORMAL);
-    bool deleting = action_button(remove, "Delete", accept, BUTTON_DANGER);
-    if (cancelled || (accept && IsKeyPressed(KEY_ESCAPE))) todo_editor.mode = TODO_DIALOG_FORM;
-    else if (deleting) queue_todo(todo_editor.ns, (Todo_Change){.op = TODO_DELETE, .id = todo_editor.id,
-                                                               .recursive = descendants > 0}, true);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Delete to-do", BUTTON_DANGER, false, accept, true);
+    if (buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) todo_editor.mode = TODO_DIALOG_FORM;
+    else if (buttons.submit) queue_todo(todo_editor.ns, (Todo_Change){.op = TODO_DELETE, .id = todo_editor.id,
+                                                                     .recursive = descendants > 0}, true);
 }
 
 static void draw_todo_description(Rectangle area, bool controls) {
@@ -4768,11 +4781,13 @@ static void draw_todo_editor(int bottom, bool accept) {
     if (controls && IsKeyPressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
     int parent_space = todo_editor.parent ? 24 : 0;
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
-    int height = todo_pixels(352 + parent_space + (progress ? 34 : 0), scale);
+    int body = todo_pixels(310 + parent_space + (progress ? 34 : 0), scale);
+    int height = body + editor_footer_height(bottom);
     int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
     int pad = todo_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
     int form_y = y + todo_pixels(parent_space, scale);
-    draw_todo_dialog_frame((Rectangle){x, y, width, height}, bottom);
+    Rectangle dialog = {x, y, width, height};
+    draw_todo_dialog_frame(dialog, bottom);
     draw_todo_heading(edit ? "Edit to-do" : todo_editor.parent ? "Add sub-to-do" : "Add to-do",
                       todo_editor.id, left, inner, y + todo_pixels(24, scale));
     if (todo_editor.parent)
@@ -4807,30 +4822,16 @@ static void draw_todo_editor(int bottom, bool accept) {
         DrawRectangle(left, bar_y, inner * (int)task->completed / (int)task->leaves, 3, green_color);
     }
 
-    int button_y = y + height - todo_pixels(42, scale);
-    int button_w = todo_pixels(104, scale);
-    Rectangle save = {left + inner - button_w, button_y, button_w, todo_pixels(30, scale)};
-    Rectangle cancel = {save.x - gap - button_w, button_y, button_w, save.height};
-    bool deleting = false;
-    if (edit) {
-        Rectangle remove = {left, button_y, button_w, save.height};
-        bool hover = control_hover(remove, controls);
-        Color ink = hover ? error_color : ColorLerp(error_color, clanker_gruber.muted, 0.3f);
-        if (hover) DrawRectangleRec(remove, clanker_gruber.hover);
-        draw_trash_icon(left + 13, (int)(remove.y + remove.height / 2), ink);
-        fitted_label("Delete", left + 27, (int)(remove.y + remove.height / 2), button_w - 27, BUTTON_TEXT_SIZE, ink);
-        deleting = click(hover);
-    }
-    bool cancelled = action_button(cancel, "Cancel", controls, BUTTON_NORMAL);
-    bool submit = action_button(save, edit ? "Save" : "Add", controls, BUTTON_PRIMARY);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, edit ? "Save Changes" : "Add",
+                                                BUTTON_PRIMARY, edit, controls, true);
     if (todo_editor.error[0])
-        fitted_label(todo_editor.error, left, button_y - todo_pixels(12, scale), inner, SMALL_TEXT_SIZE, error_color);
+        fitted_label(todo_editor.error, left, y + body - SMALL_TEXT_SIZE / 2, inner, SMALL_TEXT_SIZE, error_color);
 
-    if (deleting) {
+    if (buttons.remove) {
         todo_editor.delete_error[0] = '\0';
         todo_editor.mode = TODO_DIALOG_DELETE;
-    } else if (cancelled) todo_editor.mode = TODO_DIALOG_NONE;
-    else if (submit || (controls && todo_editor.title_edit.focused && IsKeyPressed(KEY_ENTER))) submit_todo_editor();
+    } else if (buttons.cancel) todo_editor.mode = TODO_DIALOG_NONE;
+    else if (buttons.submit || (controls && todo_editor.title_edit.focused && IsKeyPressed(KEY_ENTER))) submit_todo_editor();
     if (todo_editor.assign_open) todo_dropdown(assignment, bottom, accept, true);
     if (todo_editor.status_open) todo_dropdown(state, bottom, accept, false);
     if (open_assignment || open_status) {
