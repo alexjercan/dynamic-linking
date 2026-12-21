@@ -964,6 +964,15 @@ static void test_fixed_editor_layout(void) {
     assert(editor_layout(&editing, &field, "two\nlines", 7, 100, false, NULL));
     assert(field.count == 2 && field.visible == 1);
     editor_free_layout(&field);
+
+    field.fixed_multiline_height = FIELD_HEIGHT + 2 * editing.line_height;
+    assert(editor_layout(&editing, &field, "", 200, 100, true, NULL));
+    int top = (int)field.rect.y;
+    assert(top == 200 - field.fixed_multiline_height && editor_first_height(&editing, &field) == FIELD_HEIGHT);
+    assert(editor_layout(&editing, &field, "one\ntwo\nthree\nfour", 200, 100, true, NULL));
+    assert(field.count == 4 && field.visible == 3 && field.rect.y == top);
+    assert(editor_first_height(&editing, &field) == FIELD_HEIGHT);
+    editor_free_layout(&field);
 }
 
 static void test_fitted_labels(void) {

@@ -54,16 +54,24 @@ def test_todos(work, display, state_home):
         owner = request(build, CREATE, name=b"Owner", **CONFIGS["pi"]).id
         root = Mcp(build, 0, "pi")
         assert listed(root) == []
-        click(930, 154)  # The empty To-dos header follows the project and its first agent.
+        click(904, 154)  # The empty To-dos header follows the project and its first agent.
         xdo("type", "--delay", "45", "Prototype review")
         key("Return")
         plan = until(lambda: listed(root), "create a root to-do from the sidebar")[0]["id"]
-        assert todo(root, plan)["title"] == "Prototype review"
+        initial = todo(root, plan)
+        assert initial["title"] == "Prototype review" and initial["status"] == "pending"
+        assert not initial["description"] and "assigned_to" not in initial
 
         worker_id = root.tool(CREATE_AGENT, PI | {"name": "Worker"})["agent_id"]
         worker = Mcp(build, 1, "pi")
         branch = create(worker, "Branch", parent_id=plan, assigned_to=worker_id, description="Worker brief")
-        leaf = create(root, "Leaf", parent_id=branch, status="completed")
+        click(904, 271)  # The nested row's plus lines up with the header plus.
+        xdo("type", "--delay", "45", "Leaf")
+        click(620, 410)  # Status field in Add sub-to-do.
+        click(620, 495)  # Completed.
+        click(681, 467)  # Add.
+        leaf = until(lambda: listed(root, parent_id=branch), "add a sub-to-do from a nested row")[0]["id"]
+        assert todo(root, leaf)["title"] == "Leaf" and todo(root, leaf)["status"] == "completed"
         assert [x["id"] for x in listed(worker)] == [plan, branch, leaf]
         detail = todo(worker, leaf)
         assert [p["id"] for p in detail["ancestors"]] == [branch, plan]
@@ -85,33 +93,44 @@ def test_todos(work, display, state_home):
         click(639, 232)
         until(lambda: not disk()["tasks"][0]["collapsed"], "expand a task subtree")
 
-        click(929, 232)
-        click(815, 290)  # Edit to-do.
+        click(929, 232)  # Open Edit directly.
         key("ctrl+a")
         xdo("type", "--delay", "45", "Revised prototype")
-        key("Return")
-        until(lambda: todo(root, plan)["title"] == "Revised prototype", "edit to-do in the sidebar dialog")
-        click(929, 232)
-        click(815, 320)  # Assign agent.
-        click(350, 290)
-        click(350, 376)  # Nested Worker in the project selector.
-        click(681, 361)
-        until(lambda: todo(root, plan).get("assigned_to") == worker_id, "assign a nested agent using the selector")
-        click(929, 232)
-        click(815, 350)  # Change status.
-        click(350, 290)
-        click(350, 405)
-        click(681, 361)
-        until(lambda: todo(root, plan)["status"] == "blocked", "change explicit status using the selector")
+        click(240, 260)
+        xdo("type", "--delay", "45", "First line")
+        key("shift+Return")
+        xdo("type", "--delay", "45", "Second line")
+        click(350, 384)  # Assigned agent, next to Status.
+        click(350, 466)  # Worker.
+        click(620, 384)
+        click(620, 494)  # Blocked.
 
-        # Task dots, then Delete to-do. A whole subtree requires a separate confirmation.
-        click(929, 232)
-        click(815, 386)
-        key("Escape")
+        click(275, 472)  # Delete opens confirmation, with the current draft still in memory.
+        click(570, 362)  # Cancel deletion and return to Edit.
         assert todo(worker, leaf)["parent_id"] == branch
+        assert todo(root, plan)["title"] == "Prototype review"
+        click(681, 472)  # Save the entire draft in one operation.
+        changed = until(lambda: (t := todo(root, plan))["title"] == "Revised prototype" and t,
+                        "save revised to-do")
+        assert changed["description"] == "First line\nSecond line"
+        assert changed["status"] == "blocked" and changed["assigned_to"] == worker_id
+
         click(929, 232)
-        click(815, 386)
-        click(681, 361)
+        key("ctrl+a")
+        xdo("type", "--delay", "45", "Discard this title")
+        click(570, 472)  # Cancel the form.
+        assert todo(root, plan) == changed
+
+        temporary = create(worker, "Temporary", parent_id=branch)
+        click(929, 349)  # Edit dots stay aligned across all rows.
+        click(275, 455)
+        click(681, 362)
+        until(lambda: temporary not in [t["id"] for t in listed(root)], "confirmed leaf deletion")
+        assert todo(root, leaf)["parent_id"] == branch
+
+        click(929, 232)
+        click(275, 472)
+        click(681, 362)
         until(lambda: not listed(root), "confirmed subtree deletion through the sidebar")
 
         parent = create(root, "Project plan", description="Private project state")

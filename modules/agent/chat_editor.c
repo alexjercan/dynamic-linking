@@ -214,13 +214,22 @@ bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, in
     l->source = ok && multiline ? source : NULL;
     l->revision = context->revision;
     int max_rows = l->max_visible ? l->max_visible : PROMPT_MAX_ROWS;
+    bool fixed = multiline && l->fixed_multiline_height > 0;
+    if (fixed) max_rows = 1 + (l->fixed_multiline_height > FIELD_HEIGHT ?
+                              (l->fixed_multiline_height - FIELD_HEIGHT) / context->line_height : 0);
     l->visible = editor_clamp(l->count, 1, multiline ? max_rows : 1);
-    int height = (l->rect.height > 0 && !multiline ? (int)l->rect.height : FIELD_HEIGHT) +
-                 (l->visible - 1) * context->line_height;
+    int height = fixed ? l->fixed_multiline_height :
+        (l->rect.height > 0 && !multiline ? (int)l->rect.height : FIELD_HEIGHT) +
+        (l->visible - 1) * context->line_height;
     l->rect.y = multiline ? y - height : y;
     l->rect.width = width;
     l->rect.height = height;
     return ok;
+}
+
+static int editor_first_height(const Editor_Context *context, const Text_Layout *l) {
+    if (l->fixed_multiline_height > 0) return editor_clamp(l->fixed_multiline_height, 1, FIELD_HEIGHT);
+    return (int)l->rect.height - (l->visible - 1) * context->line_height;
 }
 
 void editor_free_layout(Text_Layout *layout) {
@@ -347,8 +356,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     if (e->dragging) {
         e->blink_start = GetTime();
         float x = mouse.x - l->rect.x - FIELD_PADDING;
-        float y_in = mouse.y - l->rect.y -
-                     (l->rect.height - (l->visible - 1) * context->line_height - context->line_height) / 2;
+        float y_in = mouse.y - l->rect.y - (editor_first_height(context, l) - context->line_height) / 2;
         int row = e->top + editor_clamp((int)(y_in / context->line_height), 0, l->visible - 1);
         if (!multiline && !pressed) {
             if (x < 0 && e->left > 0) --e->left;
@@ -394,7 +402,7 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
                  const Editor *e, const Text_Layout *l, const char *text,
                  const char *placeholder, bool enabled) {
     Rectangle r = l->rect;
-    int first_height = (int)r.height - (l->visible - 1) * context->line_height;
+    int first_height = editor_first_height(context, l);
     int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - font.baseSize) / 2;
     BeginScissorMode(x, (int)r.y, (int)r.width - 2 * FIELD_PADDING, (int)r.height);
     if (!*text) DrawTextEx(font, placeholder, (Vector2){x, y}, font.baseSize, 0,

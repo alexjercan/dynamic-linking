@@ -39,7 +39,7 @@ typedef struct {
     Text_Row single_row;
     const Aids_String_Builder *source;
     uint64_t revision;
-    int count, columns, visible, max_visible;
+    int count, columns, visible, max_visible, fixed_multiline_height;
     Rectangle rect;
 } Text_Layout;
 
