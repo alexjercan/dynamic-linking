@@ -1,8 +1,15 @@
 ---
 name: proof-of-work
-description: Collect tests, screenshots and other evidence.
+description: Attach inspectable evidence for Clanker work and review findings.
 ---
 
-Verify the requested outcome. Record the checks and relevant results.
-Attach useful workspace artifacts with attach_files when the user
-needs to inspect them.
+# Proof of work
+
+Attach evidence with Clanker MCP `attach_files`. Use a screenshot for a
+visible change, an HTML demonstration for behavior someone can try, or
+a test report or Markdown record for results they can inspect.
+
+Explain what changed or what went wrong, which checks ran, and how the
+user can verify the result. Call out any checks you could not complete.
+For a review, every finding needs its own proof. One artifact can support
+several findings if you identify the evidence for each.

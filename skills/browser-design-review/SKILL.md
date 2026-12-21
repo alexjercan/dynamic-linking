@@ -1,8 +1,23 @@
 ---
 name: browser-design-review
-description: Open UI previews and inspect layouts.
+description: Open HTML in Clanker and handle feedback anchored to a preview revision.
 ---
 
-Open the workspace HTML with open_file. Review the rendered layout and
-use feedback from the browser to identify the element, file revision
-and requested change.
+# Browser design review
+
+Call `open_file` with the workspace path of the HTML file you want the
+user to review. The browser tab can then refresh as that file changes.
+End the turn after opening it so the user can send feedback.
+
+- **Planner:** Open an existing design when asked. Inspect the selected
+  element or text in context and propose the change. Create to-dos only
+  when the user asks to track comments for that review. Include the
+  full comment verbatim, file path, revision, target, and a browser
+  acceptance check.
+- **Worker:** Open the HTML for requested review or visual handoff. On
+  feedback, use the revision and target to locate the change. Edit the
+  same file, verify the result, and explain what changed.
+
+If the reviewed target has changed and you cannot identify it reliably,
+ask the user to confirm it. To route later feedback directly to a
+worker, have that worker open the same HTML from its own session.

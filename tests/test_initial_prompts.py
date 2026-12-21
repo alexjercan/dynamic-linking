@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -15,10 +16,6 @@ from test_workspace import CONFIGS, start, state_file
 PLANNER = "Investigate and plan only. Never implement.\nCreate Clanker MCP to-dos only on request."
 WORKER = "Implement the assigned work.\nVerify each change."
 PLANNER_UPDATED = "Investigate and summarize only."
-BUILTIN_PLANNER = "Investigate and plan. Never implement. Create or update Clanker to-dos only when I ask."
-BUILTIN_WORKER = "Implement the assigned task. Keep changes focused, run relevant tests, and report what changed."
-BUILTIN_REVIEWER = ("Review changes for correctness and regressions. Report actionable findings with evidence. "
-                    "Do not edit files unless asked.")
 MARKER = b" Initial instructions applied [Done]\n"
 
 
@@ -196,7 +193,10 @@ def test_prompts(work, display, state_home):
         turn(restored_client, restored, "Reopened workspace request",
              combined(PLANNER_UPDATED, "Reopened workspace request"), kind="turn/start")
 
-        for index, template in enumerate((BUILTIN_PLANNER, BUILTIN_WORKER, BUILTIN_REVIEWER)):
+        for index, name in enumerate(("planner", "worker", "reviewer")):
+            template = (Path(__file__).resolve().parents[1] / "prompts" / f"{name}.md").read_text(
+                encoding="utf-8"
+            ).strip()
             click(929, 271)  # Edit the last agent in the project.
             choose_template(index)
             click(755, 545)

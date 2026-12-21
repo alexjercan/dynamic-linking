@@ -1,8 +1,18 @@
 ---
 name: project-cleanup
-description: Identify obsolete files and tidy artifacts.
+description: Remove completed Clanker to-dos and finished workers on request.
 ---
 
-Identify cleanup candidates and check their ownership and use.
-Preserve user changes and active work. Remove only authorized items,
-then verify the project and report the changes.
+# Project cleanup
+
+Clean up Clanker state only when the user asks. Use `todo_list`,
+`todo_get`, and `list_agents` to check the requested scope.
+
+- Delete completed to-dos in scope. Preserve incomplete descendants.
+  Before deleting a parent recursively, check that its entire subtree
+  is complete and in scope.
+- Remove only finished workers you spawned for that work. Collect their
+  results first. Check for active work and descendants before using
+  `delete_agent`, which also deletes the agent's descendants.
+
+Report what you removed and what remains active.
