@@ -344,6 +344,22 @@ static void test_auto_compact_threshold(void) {
     assert(strcmp(label, "~1.23M / 1.5M (82%)") == 0);
 }
 
+static void test_agy_health(const char *state_home) {
+    char executable[PATH_MAX];
+    int len = snprintf(executable, sizeof executable, "%s/agy", state_home);
+    assert(len > 0 && (size_t)len < sizeof executable);
+    assert(symlink("/proc/self/exe", executable) == 0);
+    const char *path = getenv("PATH");
+    char *saved_path = path ? strdup(path) : NULL;
+    assert(!path || saved_path);
+    assert(setenv("PATH", state_home, 1) == 0);
+    check_harnesses();
+    assert(!harness_unavailable[MODEL_HARNESS_AGY]);
+    assert(agent_protocol_unavailable(AGENT_PROVIDER_AGY, state_home));
+    assert((saved_path ? setenv("PATH", saved_path, 1) : unsetenv("PATH")) == 0);
+    free(saved_path);
+}
+
 static void test_settings_health(void) {
     ConnectionAccount account = {.status = CONNECTION_CONNECTED, .quota_count = 1,
                                  .quotas = {{.percent_used = 100, .period_seconds = 604800, .reset_unix = 1835481600}}};
@@ -1165,6 +1181,7 @@ int main(int argc, char **argv) {
     test_tool_reports();
     test_auto_compact_threshold();
     test_settings_health();
+    test_agy_health(argv[1]);
     test_model_settings();
     test_voice_settings_json();
     test_provider_errors();

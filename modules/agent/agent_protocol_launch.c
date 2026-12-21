@@ -97,7 +97,7 @@ static char *join_strings(const char *first, const char *second)
 
 static bool agent_resource_readable(const char *resources, const char *relative)
 {
-    if (!resources || !platform_path_is_absolute(resources)) return false;
+    if (!resources || !*resources) return false;
     char *path = join_strings(resources, relative);
     Platform_File *file = path ? platform_file_open(path, NULL) : NULL;
     free(path);
@@ -269,7 +269,8 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         return true;
     }
     case PROTOCOL_AGY:
-        if (!agy_policy_available(resources)) break;
+        // AGY starts in the agent workspace, so pass an absolute policy path.
+        if (!resources || !platform_path_is_absolute(resources) || !agy_policy_available(resources)) break;
         launch->config_or_extension = join_strings(resources, AGY_POLICY_DIR);
         if (!launch->config_or_extension) break;
         // AGY receives model, thinking, and MCP configuration through ACP.
