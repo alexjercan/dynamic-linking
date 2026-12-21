@@ -17,6 +17,7 @@ registration. The loader does not register Agents or start its listener.
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 | `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
 | `preview_file` | `path`: one file path | `presented`; adds an inline preview to the caller's chat. |
+| `open_file` | `path`: workspace-relative HTML file | Opens a browser review and returns its `review_id`. |
 | `background_start` | `argv`: executable and arguments, optional `timeout_seconds` | A `job_id` and start status. Returns without waiting for the command. |
 | `background_list` | None | Your agent's jobs and their status. |
 | `background_output` | `job_id` | Your job's status and retained combined output, with a truncation flag. |
@@ -30,6 +31,23 @@ registration. The loader does not register Agents or start its listener.
 
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
+
+### Browser reviews
+
+Call `open_file({"path":"artifacts/checkout.html"})` once for a review. Clanker
+opens a tab in the default browser and adds **Open review** to the agent chat.
+If the browser cannot open, the tool returns the review ID with
+`browser_launch_failed`. Use the transcript entry to try again. Click an
+element, select text, or choose
+**Comment on file**. **Send** routes each comment and its target to the agent
+that opened the review, even if a different agent is selected in Clanker.
+Comments wait when the agent cannot accept them. The tab shows delivery status.
+
+The same tab refreshes when the HTML or a loaded local asset changes. Send or
+dismiss the current comment to refresh a preview while composing. Use static
+HTML and workspace-local assets. Use relative URLs inside CSS. The preview
+disables page scripts. Markdown and source files still use Clanker's inline
+preview. Closing the workspace ends its browser reviews.
 `harness` is `codex`, `pi`, `claude`, or `agy`. For Pi, supply `provider`
 separately or qualify `model_id` as `provider/model`. The list returns
 qualified Pi model IDs. Codex, Claude, and AGY use their native model IDs and

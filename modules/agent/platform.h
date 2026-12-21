@@ -68,6 +68,7 @@ static inline size_t platform_path_parent_length(const char *path, size_t length
 }
 
 bool platform_desktop_open(const char *absolute_path);
+bool platform_desktop_open_uri(const char *uri);
 
 typedef struct Platform_File Platform_File;
 typedef struct {
@@ -77,6 +78,8 @@ typedef struct {
 } Platform_File_Info;
 /* Reject special files without activating them. */
 Platform_File *platform_file_open(const char *path, Platform_File_Info *info);
+/* Confirm that the already-open file is inside a canonical workspace root. */
+bool platform_file_inside(Platform_File *file, const char *root);
 ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size);
 void platform_file_close(Platform_File *file);
 bool platform_file_same(Platform_File_Info a, Platform_File_Info b);

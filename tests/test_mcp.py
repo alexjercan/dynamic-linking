@@ -23,6 +23,7 @@ from test_reload import FIXTURES, send, wait_for
 LIST_AGENTS = "list_agents"
 SEND = "send_message"
 CREATE_AGENT = "create_agent"
+OPEN_FILE = "open_file"
 DELETE_AGENT = "delete_agent"
 EDIT_AGENT = "edit_agent"
 ASK_USER = "ask_user"
@@ -164,6 +165,7 @@ def check_schema(client, pi_id, target):
         ASK_USER: ({"questions": "array"}, {"questions"}),
         ATTACH_FILES: ({"paths": "array"}, {"paths"}),
         PREVIEW_FILE: ({"path": "string"}, {"path"}),
+        OPEN_FILE: ({"path": "string"}, {"path"}),
         BACKGROUND_START: ({"argv": "array", "timeout_seconds": "integer"}, {"argv"}),
         BACKGROUND_LIST: ({}, set()),
         BACKGROUND_OUTPUT: ({"job_id": "integer"}, {"job_id"}),

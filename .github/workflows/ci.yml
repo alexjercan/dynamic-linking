@@ -79,7 +79,7 @@ jobs:
             mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-md4c mingw-w64-ucrt-x86_64-stb
             mingw-w64-ucrt-x86_64-libwebp mingw-w64-ucrt-x86_64-glib2
-            mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-mpv mingw-w64-ucrt-x86_64-libxml2
       - name: Fetch pinned llhttp sources
         run: |
           mkdir -p build/windows-deps/llhttp

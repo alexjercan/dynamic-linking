@@ -8,7 +8,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 25u
+#define AGENT_MANAGER_STATE_VERSION 26u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -47,6 +47,7 @@
 #define AGENT_TRANSCRIPT_BACKGROUND AGENT_RECORD_PREFIX "Background: "
 #define AGENT_TRANSCRIPT_ATTACH AGENT_RECORD_PREFIX "Attach: "
 #define AGENT_TRANSCRIPT_PREVIEW AGENT_RECORD_PREFIX "Preview: "
+#define AGENT_TRANSCRIPT_REVIEW AGENT_RECORD_PREFIX "Review: "
 #define AGENT_ATTACHMENT_LIMIT 16
 #define AGENT_TOOL_NAME_CAP 96
 #define AGENT_TOOL_HEADING_CAP (AGENT_TOOL_NAME_CAP + 32)
@@ -198,6 +199,8 @@ typedef struct {
 Agent_Namespaces *agent_namespaces_open(const char *resources);
 void agent_namespaces_destroy(Agent_Namespaces *spaces);
 void agent_namespaces_tick(Agent_Namespaces *spaces);
+void agent_namespaces_suspend_reviews(Agent_Namespaces *spaces);
+const char *agent_namespaces_open_review(Agent_Namespaces *spaces, uint32_t ns, uint32_t worker, const char *path);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
 typedef struct Todo_Tree Todo_Tree;
 typedef struct Todo_Change Todo_Change;

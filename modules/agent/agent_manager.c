@@ -6,6 +6,7 @@
 #include "agent_protocol.h"
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
+#include "agent_review.h"
 #include "agent_todo.h"
 #include "agent_workspace.h"
 #include "chat_tool.h"
@@ -67,12 +68,13 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_NOTIFICATION } History_Kind;
+               ROW_NOTIFICATION, ROW_REVIEW } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
     [ROW_ATTACH] = AGENT_TRANSCRIPT_ATTACH,
     [ROW_PREVIEW] = AGENT_TRANSCRIPT_PREVIEW,
+    [ROW_REVIEW] = AGENT_TRANSCRIPT_REVIEW,
 };
 
 typedef struct {
@@ -127,6 +129,7 @@ struct Agent_Manager {
     const char *resources;
     Child *retired;
     Agent_Mcp_Http *mcp;
+    Agent_Reviews *reviews;
     Agent_Workspace workspace;
 };
 
@@ -142,6 +145,11 @@ typedef struct {
     bool todo_dispatch_failed;
     char authorization[AGENT_MCP_AUTH_CAP];
     bool peer_steered;
+    struct {
+        const char *prompt;
+        int64_t steer_id;
+        Review_Delivery result;
+    } review_delivery;
     bool question_reply;
     Agent_Question question;
     int64_t question_interrupt_at;
@@ -607,11 +615,15 @@ static void steer_delivered(void *context) {
         return;
     }
     if (head->kind == ROW_PEER_IN) settle_peer_send(a, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
+    if (a->review_delivery.steer_id && head->request_id == a->review_delivery.steer_id)
+        a->review_delivery.result = REVIEW_SENT;
     remove_steering_row(a, 0);
 }
 
 static void free_steering_row(Agent *a, History_Row *row) {
     if (row->kind == ROW_PEER_IN) settle_peer_send(a, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
+    if (a->review_delivery.steer_id && row->request_id == a->review_delivery.steer_id)
+        a->review_delivery.result = REVIEW_FAILED;
     aids_string_builder_free(&row->text);
 }
 
@@ -1043,6 +1055,51 @@ static void deliver_message(Agent *a) {
     if (a->failed) stop_agent(a);
 }
 
+static Review_Delivery deliver_review_comment(void *context, uint32_t worker, const char *prompt, bool started) {
+    Agent_Manager *manager = context;
+    Agent *agent = find_agent(&manager->agents, worker);
+    if (!agent) return REVIEW_FAILED;
+    bool available = !agent->failed && !agent->history_failed && agent->info.running;
+    bool pending = agent->pending_at != agent->pending.items.count;
+    if (started) {
+        if (agent->review_delivery.prompt != prompt) return REVIEW_FAILED;
+        Review_Delivery result = agent->review_delivery.result;
+        if (result == REVIEW_SENDING) {
+            if (!available) result = REVIEW_FAILED;
+            else if (!agent->review_delivery.steer_id && !pending) result = REVIEW_SENT;
+        }
+        if (result != REVIEW_SENDING) {
+            agent->review_delivery.prompt = NULL;
+            agent->review_delivery.steer_id = 0;
+        }
+        return result;
+    }
+    if (!available) return REVIEW_FAILED;
+    if (agent->question.id || agent->question_reply) return REVIEW_QUESTION;
+    bool steer = agent->info.busy == AGENT_ACTIVE && !agent->peer_steered &&
+                 agent_protocol_can_steer(&agent->protocol);
+    if (agent->review_delivery.prompt || agent->starting || agent->opening_prompt || pending ||
+        (agent->info.busy != AGENT_IDLE && !steer))
+        return REVIEW_WAITING;
+    if (!prompt_fits(prompt)) return REVIEW_FAILED;
+    agent->protocol.io = protocol_io(agent);
+    const char *error = submit_prompt(agent, prompt, steer, ROW_USER);
+    agent->protocol.io = (Agent_Protocol_IO){0};
+    if (error) {
+        if (error != agent->status) status(agent, error);
+        if (agent->failed) stop_agent(agent);
+        return REVIEW_FAILED;
+    }
+    agent->review_delivery.prompt = prompt;
+    agent->review_delivery.result = REVIEW_SENDING;
+    if (steer) {
+        agent->peer_steered = true;
+        const History_Row *rows = (const History_Row *)agent->steering.items;
+        agent->review_delivery.steer_id = rows[agent->steering.count - 1].request_id;
+    }
+    return REVIEW_SENDING;
+}
+
 static void deliver_background_notice(Agent *a) {
     if (!a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
         a->opening_prompt || a->pending_at != a->pending.items.count) return;
@@ -1352,6 +1409,19 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
     }
     json_object_put(files);
     return error;
+}
+
+const char *agent_mcp_open_file(Agent_Manager *manager, uint32_t caller, const char *path, uint32_t *id, bool *opened) {
+    Agent *agent = find_agent(&manager->agents, caller);
+    if (!agent) return UNKNOWN_AGENT;
+    const char *error = agent_review_open(&manager->reviews, manager->cwd, caller, agent->info.name, path, id, opened);
+    if (error) return error;
+    bool live = agent->info.busy && agent->info.busy != AGENT_COMPACTING;
+    bool recorded = live ? add_text_row(&agent->live, ROW_REVIEW, path) :
+                    append_record(&agent->transcript, AGENT_TRANSCRIPT_REVIEW, aids_string_slice_from_cstr(path));
+    if (!recorded) return HISTORY_ERROR;
+    if (live) agent->turn_has_reply = true;
+    return NULL;
 }
 
 const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agent_Request *r,
@@ -1806,6 +1876,7 @@ static void free_manager(Agent_Manager *manager) {
     for (size_t i = 0; i < count; ++i) free_agent(items[i]);
     aids_array_free(&manager->agents);
     todo_clear(&manager->todos);
+    agent_reviews_close(manager->reviews);
     agent_workspace_close(manager->workspace);
     free(manager);
 }
@@ -1852,6 +1923,7 @@ static void agent_manager_tick(Agent_Manager *manager) {
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
     agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
+    agent_reviews_tick(manager->reviews, now, deliver_review_comment, manager);
     items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
         background_tick(&items[i]->background, now);
@@ -1990,6 +2062,23 @@ const char *agent_namespaces_todo_change(Agent_Namespaces *spaces, uint32_t ns, 
 static Agent *namespace_agent(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
     Namespace *folder = namespace_at(spaces, ns);
     return folder && folder->manager ? find_agent(&folder->manager->agents, id) : NULL;
+}
+
+const char *agent_namespaces_open_review(Agent_Namespaces *spaces, uint32_t ns, uint32_t worker, const char *path) {
+    Namespace *folder = namespace_at(spaces, ns);
+    Agent *agent = namespace_agent(spaces, ns, worker);
+    if (!agent) return UNKNOWN_AGENT;
+    uint32_t id;
+    bool opened;
+    const char *error = agent_review_open(&folder->manager->reviews, folder->path, worker, agent->info.name, path, &id, &opened);
+    return error ? error : opened ? NULL : "Could not open the review in the default browser.";
+}
+
+void agent_namespaces_suspend_reviews(Agent_Namespaces *spaces) {
+    for (uint32_t id = 1; spaces && id <= spaces->folders.count; ++id) {
+        Agent_Manager *manager = namespace_at(spaces, id)->manager;
+        if (manager) agent_reviews_suspend(manager->reviews);
+    }
 }
 
 const Background_Pool *agent_namespaces_background(const Agent_Namespaces *spaces, uint32_t ns, uint32_t agent) {

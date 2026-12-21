@@ -195,13 +195,16 @@ size_t platform_path_root_length(const char *path, size_t length) {
     return end > share ? end : 0;
 }
 
-bool platform_desktop_open(const char *absolute_path) {
-    if (!platform_path_is_absolute(absolute_path)) return false;
-    wchar_t *wide = wide_path(absolute_path);
+bool platform_desktop_open_uri(const char *uri) {
+    wchar_t *wide = wide_path(uri);
     if (!wide) return false;
     bool ok = (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
     free(wide);
     return ok;
+}
+
+bool platform_desktop_open(const char *absolute_path) {
+    return platform_path_is_absolute(absolute_path) && platform_desktop_open_uri(absolute_path);
 }
 
 static uint64_t words(DWORD hi, DWORD lo) { return ((uint64_t)hi << 32) | lo; }
@@ -252,6 +255,19 @@ ptrdiff_t platform_file_read(Platform_File *file, void *out, size_t count) {
     if (error == ERROR_HANDLE_EOF) return 0;
     errno = file_error(error);
     return -1;
+}
+
+bool platform_file_inside(Platform_File *file, const char *root) {
+    wchar_t path[32768];
+    DWORD size = GetFinalPathNameByHandleW(file->handle, path, sizeof path / sizeof *path, FILE_NAME_NORMALIZED);
+    wchar_t *directory = disk_path_utf8(root);
+    if (!directory) return false;
+    size_t length = wcslen(directory);
+    bool inside = size < sizeof path / sizeof *path && size > length &&
+                  !wcsncmp(path, directory, length) &&
+                  (directory[length - 1] == L'\\' || path[length] == L'\\');
+    free(directory);
+    return inside;
 }
 
 void platform_file_close(Platform_File *file) {

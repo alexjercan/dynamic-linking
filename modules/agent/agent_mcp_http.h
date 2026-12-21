@@ -1,6 +1,7 @@
 #ifndef AGENT_MCP_HTTP_H
 #define AGENT_MCP_HTTP_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,5 +21,17 @@ typedef int (*Agent_Mcp_Dispatch)(void *context, const char *authorization,
 // Use a monotonic clock that stays continuous across module handoff.
 void agent_mcp_http_tick(Agent_Mcp_Http *, int64_t now_ms,
                          Agent_Mcp_Dispatch, void *context);
+
+typedef struct {
+    char *data;
+    size_t size;
+    const char *type, *policy;
+} Review_Http_Response;
+
+/* A return value of zero holds a GET open until a later tick or the stream deadline. */
+typedef int (*Review_Http_Dispatch)(void *, const char *path, const char *body, size_t body_len, bool deadline,
+                                    Review_Http_Response *);
+Agent_Mcp_Http *review_http_open(void);
+void review_http_tick(Agent_Mcp_Http *, int64_t now_ms, Review_Http_Dispatch, void *);
 
 #endif

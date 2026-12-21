@@ -20,6 +20,7 @@
 // Keep the HTTP field name here; agent_mcp.h also imports the agent manager.
 #define HOST_FORMAT LOOPBACK_HOST ":%u"
 #define URL_FORMAT "http://%s" MCP_PATH
+#define REVIEW_URL_FORMAT "http://%s"
 #define HTTP_RESPONSE "HTTP/1.1 %d \r\nConnection: close\r\nCache-Control: no-store\r\n"
 #define LENGTH_HEADER "Content-Length: %zu\r\n"
 #define TYPE_HEADER "Content-Type: " JSON_TYPE "\r\n"
@@ -35,10 +36,11 @@ enum {
     HEADER_LIMIT = 8 * 1024,
     BODY_LIMIT = 128 * 1024,
     RESPONSE_LIMIT = 256 * 1024,
-    RESPONSE_HEADER_LIMIT = 256,
+    RESPONSE_HEADER_LIMIT = 1024,
     IO_LIMIT = 16 * 1024,
     REQUEST_MS = 5000,
     RESPONSE_MS = 5000,
+    EVENT_WAIT_MS = 3500,
 };
 
 typedef struct {
@@ -46,7 +48,9 @@ typedef struct {
     int64_t started_ms;
     size_t used, header_len, body_len, auth_offset;
     size_t response_len, sent;
-    bool get;
+    size_t path_offset, path_len, asset_size, asset_sent;
+    char *asset;
+    bool get, waiting_event;
     // Reuse request storage once dispatch has finished.
     char buffer[RESPONSE_LIMIT + RESPONSE_HEADER_LIMIT];
 } Client;
@@ -56,12 +60,13 @@ _Static_assert(HEADER_LIMIT + BODY_LIMIT + IO_LIMIT <= RESPONSE_LIMIT + RESPONSE
 
 struct Agent_Mcp_Http {
     Platform_Socket *listener;
+    bool review;
     char host[sizeof(LOOPBACK_HOST ":65535")];
     char url[sizeof("http://" LOOPBACK_HOST ":65535" MCP_PATH)];
     Client clients[CLIENT_LIMIT];
 };
 
-Agent_Mcp_Http *agent_mcp_http_open(void)
+static Agent_Mcp_Http *http_open(bool review)
 {
     Agent_Mcp_Http *http = calloc(1, sizeof(*http));
     if (!http) return NULL;
@@ -69,9 +74,13 @@ Agent_Mcp_Http *agent_mcp_http_open(void)
     http->listener = platform_listen_loopback(CLIENT_LIMIT, &port);
     if (!http->listener) { free(http); return NULL; }
     snprintf(http->host, sizeof(http->host), HOST_FORMAT, port);
-    snprintf(http->url, sizeof(http->url), URL_FORMAT, http->host);
+    http->review = review;
+    snprintf(http->url, sizeof(http->url), review ? REVIEW_URL_FORMAT : URL_FORMAT, http->host);
     return http;
 }
+
+Agent_Mcp_Http *agent_mcp_http_open(void) { return http_open(false); }
+Agent_Mcp_Http *review_http_open(void) { return http_open(true); }
 
 const char *agent_mcp_http_url(const Agent_Mcp_Http *http)
 {
@@ -92,6 +101,8 @@ static void drop_client(Client *client)
     wipe_request_headers(client);
     platform_socket_close(client->socket);
     client->socket = NULL;
+    free(client->asset);
+    client->asset = NULL;
 }
 
 void agent_mcp_http_close(Agent_Mcp_Http *http)
@@ -106,7 +117,7 @@ void agent_mcp_http_close(Agent_Mcp_Http *http)
 
 typedef enum {
     HOST, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, CONNECTION,
-    PROTOCOL_VERSION, SESSION_ID, HEADER_COUNT,
+    PROTOCOL_VERSION, SESSION_ID, ORIGIN, HEADER_COUNT,
 } Header;
 
 typedef struct {
@@ -195,9 +206,10 @@ static int on_value_complete(llhttp_t *parser)
         [CONNECTION] = SLICE_INIT("Connection"),
         [PROTOCOL_VERSION] = SLICE_INIT("MCP-Protocol-Version"),
         [SESSION_ID] = SLICE_INIT("Mcp-Session-Id"),
+        [ORIGIN] = SLICE_INIT("Origin"),
     };
     static const Aids_String_Slice forbidden[] = {
-        SLICE_INIT("Origin"), SLICE_INIT("Transfer-Encoding"), SLICE_INIT("Trailer"),
+        SLICE_INIT("Transfer-Encoding"), SLICE_INIT("Trailer"),
         SLICE_INIT("Expect"), SLICE_INIT("Upgrade"),
     };
     Request *request = parser->data;
@@ -254,7 +266,8 @@ static int parse_headers(const Agent_Mcp_Http *http, Client *client)
     if (llhttp_get_http_major(&parser) != 1 || llhttp_get_http_minor(&parser) != 1) return 400;
     Aids_String_Slice host = {(unsigned char *)http->host, strlen(http->host)};
     if (!equal_exact(request.headers[HOST], host)) return 400;
-    if (!equal_exact(request.url, SLICE_LITERAL(MCP_PATH))) return 404;
+    if (!http->review && request.headers[ORIGIN].len) return 400;
+    if (!http->review && !equal_exact(request.url, SLICE_LITERAL(MCP_PATH))) return 404;
     Aids_String_Slice version = request.headers[PROTOCOL_VERSION];
     if (version.len && !agent_mcp_supports_version((const char *)version.str, version.len)) return 400;
     uint8_t method = llhttp_get_method(&parser);
@@ -263,6 +276,13 @@ static int parse_headers(const Agent_Mcp_Http *http, Client *client)
     if (parser.content_length > BODY_LIMIT) return 413;
     if (method == HTTP_GET && parser.content_length) return 400;
     if (method == HTTP_POST && !is_json_type(request.headers[CONTENT_TYPE])) return 415;
+    if (http->review) {
+        Aids_String_Slice origin = {(unsigned char *)http->url, strlen(http->url)};
+        if (method == HTTP_POST && !equal_exact(request.headers[ORIGIN], origin)) return 403;
+        if (!request.url.len || request.url.str[0] != '/') return 400;
+        client->path_offset = (size_t)(request.url.str - (const unsigned char *)input);
+        client->path_len = request.url.len;
+    }
 
     Aids_String_Slice auth = request.headers[AUTHORIZATION];
     if (auth.len) {
@@ -313,8 +333,40 @@ static bool would_block(void)
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
+static void queue_review_response(Client *client, int64_t now_ms, int status, Review_Http_Response response)
+{
+    wipe_request_headers(client);
+    int head = snprintf(client->buffer, RESPONSE_HEADER_LIMIT,
+        HTTP_RESPONSE LENGTH_HEADER "Content-Type: %s\r\nContent-Security-Policy: %s\r\n"
+        "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n" END_HEADERS,
+        status, response.size, response.type ? response.type : "text/plain; charset=utf-8",
+        response.policy ? response.policy : "default-src 'none'; frame-ancestors 'none'");
+    if (head < 0 || head >= RESPONSE_HEADER_LIMIT) {
+        free(response.data);
+        drop_client(client);
+    } else {
+        client->response_len = (size_t)head;
+        client->asset = response.data;
+        client->asset_size = response.size;
+        client->started_ms = now_ms;
+    }
+}
+
+static void dispatch_review(Client *client, int64_t now_ms, Review_Http_Dispatch dispatch, void *context)
+{
+    char *path = client->buffer + client->path_offset;
+    path[client->path_len] = '\0';
+    client->buffer[client->header_len + client->body_len] = '\0';
+    Review_Http_Response response = {0};
+    bool deadline = now_ms - client->started_ms >= EVENT_WAIT_MS;
+    int status = dispatch(context, path, client->get ? NULL : client->buffer + client->header_len,
+                          client->body_len, deadline, &response);
+    if (!status && client->get && !deadline) client->waiting_event = true;
+    else queue_review_response(client, now_ms, status ? status : 500, response);
+}
+
 static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
-                         Agent_Mcp_Dispatch dispatch, void *context)
+                         Agent_Mcp_Dispatch dispatch, Review_Http_Dispatch review_dispatch, void *context)
 {
     size_t budget = client->header_len ? IO_LIMIT : HEADER_LIMIT - client->used;
     ptrdiff_t n = platform_socket_receive(client->socket, client->buffer + client->used, budget, false);
@@ -346,6 +398,10 @@ static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
         drop_client(client);
         return;
     }
+    if (review_dispatch) {
+        dispatch_review(client, now_ms, review_dispatch, context);
+        return;
+    }
     struct json_object *response = NULL;
     int status = client->get ? 405 : 500;
     if (!client->get && dispatch) {
@@ -364,14 +420,26 @@ static void poll_response(Client *client)
     ptrdiff_t n = platform_socket_send(client->socket, client->buffer + client->sent, budget);
     if (n > 0) {
         client->sent += (size_t)n;
-        if (client->sent == client->response_len) drop_client(client);
+        if (client->sent == client->response_len && !client->asset_size) drop_client(client);
     } else if (!n || (!would_block() && errno != EINTR)) {
         drop_client(client);
     }
 }
 
-void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms,
-                         Agent_Mcp_Dispatch dispatch, void *context)
+static void poll_asset(Client *client, int64_t now_ms)
+{
+    size_t left = client->asset_size - client->asset_sent;
+    ptrdiff_t n = platform_socket_send(client->socket, client->asset + client->asset_sent,
+                                       left < IO_LIMIT ? left : IO_LIMIT);
+    if (n > 0) {
+        client->started_ms = now_ms;
+        client->asset_sent += (size_t)n;
+        if (client->asset_sent == client->asset_size) drop_client(client);
+    } else if (!n || (!would_block() && errno != EINTR)) drop_client(client);
+}
+
+static void http_tick(Agent_Mcp_Http *http, int64_t now_ms,
+                      Agent_Mcp_Dispatch dispatch, Review_Http_Dispatch review_dispatch, void *context)
 {
     if (!http) return;
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
@@ -382,9 +450,12 @@ void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms,
             (uint64_t)now_ms - (uint64_t)client->started_ms >= budget) {
             drop_client(client);
         } else if (client->response_len) {
-            poll_response(client);
+            if (client->sent < client->response_len) poll_response(client);
+            else poll_asset(client, now_ms);
+        } else if (client->waiting_event) {
+            dispatch_review(client, now_ms, review_dispatch, context);
         } else {
-            poll_request(http, client, now_ms, dispatch, context);
+            poll_request(http, client, now_ms, dispatch, review_dispatch, context);
         }
     }
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
@@ -396,4 +467,14 @@ void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms,
         client->socket = socket;
         client->started_ms = now_ms;
     }
+}
+
+void agent_mcp_http_tick(Agent_Mcp_Http *http, int64_t now_ms, Agent_Mcp_Dispatch dispatch, void *context)
+{
+    http_tick(http, now_ms, dispatch, NULL, context);
+}
+
+void review_http_tick(Agent_Mcp_Http *http, int64_t now_ms, Review_Http_Dispatch dispatch, void *context)
+{
+    http_tick(http, now_ms, NULL, dispatch, context);
 }

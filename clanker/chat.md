@@ -22,6 +22,14 @@ can also use [Clanker MCP](agent-mcp.md) to work with each other.
 
 ## File attachments and previews
 
+For static HTML, ask the agent to open the file for browser review. Click
+**Open review** in its chat to reopen the tab. Click an element or select text
+in the tab, then send a comment to the agent named in the composer. To comment
+without selecting anything, use **Comment on file**.
+
+The tab refreshes after an HTML or linked asset save. Finish or dismiss the
+comment to refresh while composing. See [Browser reviews](agent-mcp.md#browser-reviews).
+
 Agents can use `attach_files` to show compact file chips or `preview_file` to
 show one file inline. Hover over a chip to see its full path. Click it to open
 or close the preview. Only one chip in each set can be open at a time.

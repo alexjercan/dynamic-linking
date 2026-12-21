@@ -56,9 +56,7 @@ size_t platform_path_root_length(const char *path, size_t length) {
     return length && platform_path_is_separator(path[0]) ? 1 : 0;
 }
 
-bool platform_desktop_open(const char *path) {
-    GFile *file = g_file_new_for_path(path);
-    char *uri = g_file_get_uri(file);
+bool platform_desktop_open_uri(const char *uri) {
     GAppLaunchContext *launch = g_app_launch_context_new();
     const char *tmp = g_getenv(DESKTOP_TMPDIR_ENV);
     // Leave room for the default app's Unix socket without changing Clanker's environment.
@@ -66,6 +64,13 @@ bool platform_desktop_open(const char *path) {
         g_app_launch_context_setenv(launch, DESKTOP_TMPDIR_ENV, DESKTOP_SHORT_TMPDIR);
     bool ok = g_app_info_launch_default_for_uri(uri, launch, NULL);
     g_object_unref(launch);
+    return ok;
+}
+
+bool platform_desktop_open(const char *path) {
+    GFile *file = g_file_new_for_path(path);
+    char *uri = g_file_get_uri(file);
+    bool ok = platform_desktop_open_uri(uri);
     g_free(uri);
     g_object_unref(file);
     return ok;
@@ -103,6 +108,15 @@ Platform_File *platform_file_open(const char *path, Platform_File_Info *info) {
 }
 
 ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size) { return read(file->fd, data, size); }
+
+bool platform_file_inside(Platform_File *file, const char *root) {
+    char descriptor[sizeof OPEN_FD_PATH + 16], path[PATH_MAX];
+    snprintf(descriptor, sizeof descriptor, OPEN_FD_PATH, file->fd);
+    ssize_t size = readlink(descriptor, path, sizeof path);
+    size_t length = strlen(root);
+    return size > 0 && (size_t)size < sizeof path && (size_t)size > length &&
+           !memcmp(path, root, length) && (root[length - 1] == '/' || path[length] == '/');
+}
 
 void platform_file_close(Platform_File *file) {
     if (!file) return;
