@@ -1,4 +1,4 @@
-"""Exercise the folder menu, safe close, and catalog restoration under Xvfb."""
+"""Exercise the project editor, safe close, and catalog restoration under Xvfb."""
 
 import json
 import os
@@ -11,10 +11,12 @@ from test_mcp import CREATE_AGENT, Mcp, PI, PI_HOLD
 from test_workspace import CONFIGS, start, state_file
 
 
-def test_folder_menu(work, display, state_home):
+def test_project_editor(work, display, state_home):
     build = work / "build"
     extra = work.parent / "empty folder"
     extra.mkdir()
+    project_file = extra / "keep.txt"
+    project_file.write_text("Project contents")
     alias = work.parent / "folder alias"
     alias.symlink_to(extra, target_is_directory=True)
     marker = work.parent / "opened-folder"
@@ -44,7 +46,7 @@ def test_folder_menu(work, display, state_home):
         return request(build, LIST)
 
     with patch.dict(os.environ, XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data), TMPDIR=str(long_tmp)):
-        with start(work, display, "folder-menu", state_home):
+        with start(work, display, "project-editor", state_home):
             env = os.environ | {"DISPLAY": f":{display}"}
             window = subprocess.check_output(
                 ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
@@ -67,14 +69,14 @@ def test_folder_menu(work, display, state_home):
             assert request(build, ADD_FOLDER, prompt=os.fsencode(extra)).ok
             before = entries()
 
-            # Dots match the agent buttons at x=929. Popup starts below the header.
-            click(929, 76)
-            click(777, 105)
+            click(929, 76)  # Dots open Edit Project directly.
+            click(620, 425)  # Save Changes is disabled, so the editor stays open.
+            click(480, 329)
             until(marker.exists, "default file manager invoked")
             assert json.loads(marker.read_text()) == [str(work), "/tmp"]
             assert entries() == before
-            click(929, 76)
-            click(777, 135)
+            click(665, 269)  # Copy icon inside the path field.
+            click(675, 180)  # Dismiss via the header X.
             click(180, 548)  # Focus the prompt before pasting, independent of the desktop launch.
             key("ctrl+v")
             key("Return")
@@ -82,19 +84,22 @@ def test_folder_menu(work, display, state_home):
                   "copied absolute folder path pasted in chat")
             assert entries() == before
 
-            # Escape and an outside click dismiss without activating the row below.
+            # Escape dismisses the editor. An outside click cannot toggle the project.
             click(929, 76)
             key("Escape")
-            click(777, 172)
             click(929, 76)
             click(715, 76)
+            click(313, 425)  # Cancel.
             assert entries() == before
             assert list_agents().selected == root
 
-            # The second folder has no agents and closes in one click.
+            # An idle project also requires confirmation.
             click(929, 193)
-            click(777, 289)
-            until(lambda: entries()[1].get("closed"), "empty namespace closed without confirmation")
+            click(402, 425)
+            assert not entries()[1].get("closed")
+            click(670, 368)
+            until(lambda: entries()[1].get("closed"), "confirmed idle project closure")
+            assert project_file.read_text() == "Project contents"
             assert entries()[1]["expanded"] and list_agents().selected == root
             assert not request(build, GET, namespace_id=2).ok
 
@@ -110,15 +115,14 @@ def test_folder_menu(work, display, state_home):
             assert not request(build, CLOSE_FOLDER, namespace_id=1).ok
 
             click(929, 76)
-            click(777, 172)
-            click(275, 372)
+            click(402, 425)
+            click(266, 368)
             assert list_agents().count == 3 and list_agents().agent(leaf).busy
             assert not entries()[0].get("closed")
             assert leaf_client.agents(leaf)[leaf]["parent_id"] == child
 
-            click(929, 76)
-            click(777, 172)
-            click(630, 372)
+            click(402, 425)  # Cancel returned to Edit Project.
+            click(670, 368)
             until(lambda: entries()[0].get("closed"), "confirmed folder closure")
             empty = list_agents()
             assert empty.ok and not (empty.namespace_id or empty.selected or empty.count or empty.transcript)
@@ -158,8 +162,8 @@ def test_folder_menu(work, display, state_home):
 
 def main():
     with chat_window() as (work, display, state_home):
-        test_folder_menu(work, display, state_home)
-    print("PASS: namespace menu, file manager, clipboard, cancel and close, selected chat, and hierarchy restoration")
+        test_project_editor(work, display, state_home)
+    print("PASS: project editor, file manager, clipboard, cancel and close, selected chat, and hierarchy restoration")
 
 
 if __name__ == "__main__":

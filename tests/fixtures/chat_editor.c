@@ -45,13 +45,35 @@ static void frame(int pressed, bool control, bool extend, bool multiline) {
     key = pressed;
     ctrl = control;
     shift = extend;
-    editor_update(&editing, &editor, (Text_Buffer){text, sizeof text, NULL}, &layout, bottom, 63, true, multiline, NULL);
+    editor_update(&editing, &editor, (Text_Buffer){.fixed = text, .capacity = sizeof text}, &layout, bottom, 63, true, multiline, NULL);
 }
 
 static void set_editor_text(Aids_String_Builder *builder, const char *value) {
     editor_clear_text(&editing, builder);
     Editor insert = {0};
     assert(editor_replace_selection(&editing, &insert, (Text_Buffer){.grow = builder}, aids_string_slice_from_cstr(value)));
+}
+
+static void test_read_only_editor(void) {
+    static const char path[] = "/home/alex/projects/project with a long folder name";
+    Text_Buffer field = {.read_only = path};
+    Text_Layout input = {0};
+    Editor edit = {.focused = true};
+    int actions[] = {KEY_A, KEY_V, KEY_X, KEY_DELETE, KEY_BACKSPACE, KEY_C};
+    strcpy(clipboard, "replacement");
+    for (size_t i = 0; i < COUNT_OF(actions); ++i) {
+        key = actions[i];
+        ctrl = i < 3 || key == KEY_C;
+        typed = 'x';
+        editor_update(&editing, &edit, field, &input, bottom, 90, true, false, NULL);
+        assert(edit.caret == strlen(path) && edit.anchor == 0 && edit.left > 0);
+    }
+    assert(strcmp(clipboard, path) == 0);
+    ctrl = false;
+    key = KEY_HOME;
+    editor_update(&editing, &edit, field, &input, bottom, 90, true, false, NULL);
+    assert(!edit.caret && !edit.left);
+    editor_free_layout(&input);
 }
 
 static void test_dropped_file_paths(void) {
@@ -1163,6 +1185,7 @@ int main(int argc, char **argv) {
     assert(strlen(builder_text(&draft)) == sizeof clipboard + 4);
     editor_free_layout(&layout);
     test_transcript_scroll();
+    test_read_only_editor();
     test_dropped_file_paths();
     test_composer_actions();
     test_question_keys();

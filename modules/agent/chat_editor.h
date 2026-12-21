@@ -22,6 +22,7 @@ typedef struct {
     char *fixed;
     size_t capacity;
     Aids_String_Builder *grow;
+    const char *read_only;
 } Text_Buffer;
 
 typedef struct {

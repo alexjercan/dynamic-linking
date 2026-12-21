@@ -69,10 +69,6 @@
 #define SIDEBAR_DOTS_WIDTH 21
 #define SIDEBAR_DOTS_HEIGHT 26
 #define SIDEBAR_DOTS_INSET 8
-#define FOLDER_MENU_WIDTH 220
-#define FOLDER_MENU_ROW_HEIGHT 30
-#define FOLDER_MENU_SEPARATOR 7
-#define FOLDER_CONFIRM_WIDTH 530
 #define SIDEBAR_FOLDER_INDENT 16
 #define SIDEBAR_TREE_STEP 18
 #define SIDEBAR_TREE_STEP_NARROW 12
@@ -237,10 +233,10 @@ static void close_folder_picker(void) {
 }
 
 static struct {
-    uint32_t menu, confirm;
-    Rectangle anchor;
-    size_t running;
-} folder_context;
+    uint32_t id;
+    bool confirm_close;
+    Editor path;
+} project_editor;
 
 typedef struct {
     uint32_t id;
@@ -274,7 +270,7 @@ static struct { uint32_t ns; Todo_Change change; bool from_dialog; } todo_action
 
 static bool chat_modal_open(void) {
     return agent_editor.open || settings_view.open || folder_picker.path || enlarged_file[0] ||
-           folder_context.menu || folder_context.confirm || job_confirm.job || todo_editor.mode;
+           project_editor.id || job_confirm.job || todo_editor.mode;
 }
 
 static const Agent_Summary *agent_summary(uint32_t id) {
@@ -1242,6 +1238,12 @@ static void draw_file_tip(int left, int width, int top, int bottom) {
 
 typedef enum { FILE_COPY, FILE_OPEN, FILE_EXPAND, FILE_CLOSE } File_Action;
 
+static void draw_copy_icon(int x, int y, Color ink) {
+    DrawRectangleLines(x - 2, y - 2, 8, 9, ink);
+    DrawLine(x - 5, y + 3, x - 5, y - 5, ink);
+    DrawLine(x - 5, y - 5, x + 3, y - 5, ink);
+}
+
 static bool file_action(Rectangle r, File_Action action, int top, int bottom, bool enabled) {
     static const char *const tips[] = {
         [FILE_COPY] = "Copy file path", [FILE_OPEN] = "Open in default app",
@@ -1253,9 +1255,7 @@ static bool file_action(Rectangle r, File_Action action, int top, int bottom, bo
     Color ink = !enabled ? clanker_gruber.disabled : hover ? clanker_gruber.accent : clanker_gruber.muted;
     int x = (int)(r.x + r.width / 2), y = (int)(r.y + r.height / 2);
     if (action == FILE_COPY) {
-        DrawRectangleLines(x - 2, y - 2, 8, 9, ink);
-        DrawLine(x - 5, y + 3, x - 5, y - 5, ink);
-        DrawLine(x - 5, y - 5, x + 3, y - 5, ink);
+        draw_copy_icon(x, y, ink);
     } else if (action == FILE_CLOSE) {
         DrawLine(x - 4, y - 4, x + 4, y + 4, ink);
         DrawLine(x + 4, y - 4, x - 4, y + 4, ink);
@@ -2324,13 +2324,14 @@ static bool click(bool hover) {
     return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-typedef enum { BUTTON_NORMAL, BUTTON_PRIMARY, BUTTON_DANGER } Button_Style;
+typedef enum { BUTTON_NORMAL, BUTTON_PRIMARY, BUTTON_DANGER, BUTTON_INACTIVE_PRIMARY } Button_Style;
 
 static bool action_button(Rectangle box, const char *text, bool enabled, Button_Style style) {
     bool hover = control_hover(box, enabled);
     bool emphasized = enabled && style != BUTTON_NORMAL;
     Color accent = style == BUTTON_DANGER ? error_color : clanker_gruber.accent;
-    Color fill = emphasized ? accent : hover ? clanker_gruber.hover : clanker_gruber.surface;
+    Color fill = style == BUTTON_INACTIVE_PRIMARY ? ColorLerp(clanker_gruber.bg, accent, 0.25f) :
+                 emphasized ? accent : hover ? clanker_gruber.hover : clanker_gruber.surface;
     if (emphasized && hover) fill = ColorLerp(fill, clanker_gruber.text, 0.15f);
     DrawRectangleRec(box, fill);
     label(text, (int)(box.x + (box.width - text_width(text, BUTTON_TEXT_SIZE)) / 2),
@@ -2346,7 +2347,7 @@ static int editor_footer_height(int bottom) {
 }
 
 static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const char *submit_text,
-                                         Button_Style style, bool show_remove, bool accept, bool ready) {
+                                         Button_Style style, const char *remove_text, bool accept, bool ready) {
     int footer = editor_footer_height(bottom);
     int height = bottom < 500 ? 30 : 38;
     int edge = (int)(dialog.y + dialog.height) - footer;
@@ -2359,9 +2360,39 @@ static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const cha
     result.cancel = action_button((Rectangle){left, y, width, height}, "Cancel", accept, BUTTON_NORMAL);
     result.submit = action_button((Rectangle){right - submit_width, y, submit_width, height},
                                   submit_text, accept && ready, style);
-    result.remove = show_remove && action_button((Rectangle){left + width + gap, y, width, height},
-                                                 "Delete", accept && ready, BUTTON_DANGER);
+    result.remove = remove_text && action_button((Rectangle){left + width + gap, y, width, height},
+                                                 remove_text, accept, BUTTON_DANGER);
     return result;
+}
+
+static int editor_width(void) { return clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH); }
+
+typedef struct { int header, label_gap, label_row, field, pad_bottom; } Editor_Metrics;
+
+static Editor_Metrics editor_metrics(int bottom) {
+    bool compact = bottom < 500;
+    int label_gap = compact ? 3 : 8;
+    return (Editor_Metrics){.header = compact ? 36 : 50, .label_gap = label_gap,
+        .label_row = (compact ? 6 : 18) + DIALOG_LABEL_SIZE + label_gap,
+        .field = compact ? 30 : DIALOG_ROW_HEIGHT, .pad_bottom = compact ? 8 : 22};
+}
+
+static bool draw_editor_header(Rectangle dialog, int bottom, int header, const char *title,
+                               const char *scope, bool accept) {
+    int x = (int)dialog.x, y = (int)dialog.y;
+    int left = x + DIALOG_PADDING, right = x + (int)dialog.width - DIALOG_PADDING;
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
+    DrawRectangleRec(dialog, clanker_gruber.bg);
+    DrawRectangle(x, y, (int)dialog.width, header, clanker_gruber.panel);
+    label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
+    Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
+    int scope_x = left + text_width(title, LABEL_SIZE) + DIALOG_PADDING;
+    if (scope) fitted_label(scope, scope_x, y + header / 2, (int)close.x - scope_x,
+                            SMALL_TEXT_SIZE, clanker_gruber.muted);
+    bool hover = control_hover(close, accept);
+    label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
+          hover ? clanker_gruber.accent : clanker_gruber.muted);
+    return click(hover);
 }
 
 static float editor_dialog_scale(int bottom) {
@@ -2387,9 +2418,9 @@ typedef struct {
     uint32_t id;
     const char *heading, *name, *warning, *error, *button;
     bool affects_subtree, ready;
-} Delete_Confirmation;
+} Editor_Confirmation;
 
-static Editor_Actions draw_delete_confirmation(int bottom, bool accept, Delete_Confirmation info) {
+static Editor_Actions draw_editor_confirmation(int bottom, bool accept, Editor_Confirmation info) {
     float scale = editor_dialog_scale(bottom);
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
     int height = dialog_pixels(124, scale) + editor_footer_height(bottom);
@@ -2403,7 +2434,7 @@ static Editor_Actions draw_delete_confirmation(int bottom, bool accept, Delete_C
                  info.affects_subtree ? error_color : clanker_gruber.muted);
     if (info.error && *info.error)
         fitted_label(info.error, left, y + dialog_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, info.button, BUTTON_DANGER, false, accept, info.ready);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, info.button, BUTTON_DANGER, NULL, accept, info.ready);
     buttons.cancel |= accept && IsKeyPressed(KEY_ESCAPE);
     return buttons;
 }
@@ -2715,7 +2746,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
 static void editor_field(Editor *editor, char *text, size_t capacity, const char *placeholder, Rectangle box,
                          bool accept_input, bool controls, bool editable) {
     Text_Layout layout = {.rect = {.x = box.x + 6, .height = box.height}};
-    if (accept_input) editor_update(&editing, editor, (Text_Buffer){text, capacity, NULL}, &layout,
+    if (accept_input) editor_update(&editing, editor, (Text_Buffer){.fixed = text, .capacity = capacity}, &layout,
                                    (int)box.y, (int)box.width - 12, controls, false, NULL);
     else editor_layout(&editing, &layout, text, (int)box.y, (int)box.width - 12, false, NULL);
     DrawRectangleRec(box, clanker_gruber.panel);
@@ -2741,7 +2772,7 @@ static void draw_agent_delete(int bottom, bool accept) {
     size_t descendants = agent ? agent_descendant_count(ns, id, agent_namespaces_view(manager, ns).count) : 0;
     const char *warning = descendants ? TextFormat("This also deletes %zu sub-agent%s.", descendants,
         descendants == 1 ? "" : "s") : "This action cannot be undone.";
-    Editor_Actions buttons = draw_delete_confirmation(bottom, accept, (Delete_Confirmation){
+    Editor_Actions buttons = draw_editor_confirmation(bottom, accept, (Editor_Confirmation){
         .id = id, .heading = descendants ? "Delete Agent and sub-agents?" : "Delete Agent?",
         .name = agent ? agent->name : NULL, .warning = warning,
         .error = agent ? notice : "Agent no longer exists.", .button = "Delete Agent",
@@ -2769,16 +2800,14 @@ static void draw_editor(int bottom, bool accept_input) {
         }
         agent_editor.menu = NO_MENU;
     }
-    bool compact = bottom < 500;
-    int header = compact ? 36 : 50, footer = editor_footer_height(bottom);
-    int label_top = compact ? 6 : 18, label_gap = compact ? 3 : 8;
-    int field = compact ? 30 : DIALOG_ROW_HEIGHT, segment = compact ? 27 : 36;
-    int label_row = label_top + DIALOG_LABEL_SIZE + label_gap;
-    int pad_bottom = compact ? 8 : 22;
+    Editor_Metrics metrics = editor_metrics(bottom);
+    int header = metrics.header, footer = editor_footer_height(bottom);
+    int field = metrics.field, segment = bottom < 500 ? 27 : 36;
+    int label_row = metrics.label_row, label_gap = metrics.label_gap, pad_bottom = metrics.pad_bottom;
     const char *status = notice ? notice : registry_notice;
     int status_space = SMALL_TEXT_SIZE + 4; // Keep footer buttons in place when a message appears.
     int height = header + 4 * label_row + 3 * field + segment + pad_bottom + status_space + footer;
-    int w = clamp(GetScreenWidth() - 32, 1, DIALOG_WIDTH), x = (GetScreenWidth() - w) / 2;
+    int w = editor_width(), x = (GetScreenWidth() - w) / 2;
     int y = clamp((bottom - height) / 2, 0, bottom);
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING, inner = right - left;
     int first_y = y + header + label_row;
@@ -2786,19 +2815,10 @@ static void draw_editor(int bottom, bool accept_input) {
     Rectangle model = {left, harness.y + field + label_row, inner, field};
     int effort_y = (int)model.y + field + label_row;
     int actions_y = y + height - footer;
-    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
-    DrawRectangle(x, y, w, height, clanker_gruber.bg);
-    DrawRectangle(x, y, w, header, clanker_gruber.panel);
+    Rectangle dialog = {x, y, w, height};
     const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
-    label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
-    Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
     const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
-    int scope_x = left + text_width(title, LABEL_SIZE) + DIALOG_PADDING;
-    if (scope) fitted_label(folder_name(scope), scope_x, y + header / 2, (int)close.x - scope_x,
-                            SMALL_TEXT_SIZE, clanker_gruber.muted);
-    bool close_hover = control_hover(close, controls);
-    label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
-          close_hover ? clanker_gruber.accent : clanker_gruber.muted);
+    bool closed = draw_editor_header(dialog, bottom, header, title, scope ? folder_name(scope) : NULL, controls);
 
     const char *threshold_label = "Auto-compact at";
     int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
@@ -2872,12 +2892,12 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     const char *submit_text = agent_editor.id ? "Save Changes" : "Create Agent";
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
-    Editor_Actions buttons = draw_editor_footer((Rectangle){x, y, w, height}, bottom, submit_text,
-        BUTTON_PRIMARY, agent_editor.id != 0, controls, can_submit);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, submit_text,
+        BUTTON_PRIMARY, agent_editor.id ? "Delete" : NULL, controls, can_submit);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
-    } else if (click(close_hover) || buttons.cancel) {
+    } else if (closed || buttons.cancel) {
         close_editor();
     } else if (buttons.remove) {
         agent_editor.confirm_delete = true;
@@ -3443,88 +3463,6 @@ static void draw_folder_outline(int x, int cy, Color ink) {
     DrawLine(x, cy - 5, x, cy - 3, ink);
 }
 
-typedef enum { FOLDER_OPEN, FOLDER_COPY, FOLDER_CLOSE, FOLDER_MENU_COUNT } Folder_Menu_Item;
-
-static Rectangle folder_menu_bounds(Rectangle anchor, int width, int bottom) {
-    int w = clamp(width - 2 * SIDEBAR_PADDING, 1, FOLDER_MENU_WIDTH);
-    int height = FOLDER_MENU_COUNT * FOLDER_MENU_ROW_HEIGHT + FOLDER_MENU_SEPARATOR + 2;
-    int y = (int)(anchor.y + anchor.height);
-    if (y + height > bottom) y = (int)anchor.y - height;
-    return (Rectangle){anchor.x + anchor.width - w, clamp(y, 0, bottom), w, height};
-}
-
-static Rectangle folder_menu_row(Rectangle menu, int index) {
-    return (Rectangle){menu.x + 1, menu.y + 1 + index * FOLDER_MENU_ROW_HEIGHT +
-                        (index == FOLDER_CLOSE ? FOLDER_MENU_SEPARATOR : 0), menu.width - 2, FOLDER_MENU_ROW_HEIGHT};
-}
-
-static void run_folder_menu_item(uint32_t ns, Agent_Namespace_View folder, Folder_Menu_Item item) {
-    folder_context.menu = 0;
-    if (!folder.path || folder.closed) return;
-    switch (item) {
-    case FOLDER_OPEN:
-        if (!chat_folder_open_external(folder.path)) notice = "Could not open the folder in the default file manager.";
-        break;
-    case FOLDER_COPY:
-        if (copy_transcript_text(aids_string_slice_from_cstr(folder.path))) notice = "Folder path copied.";
-        break;
-    case FOLDER_CLOSE:
-        if (folder.running) {
-            folder_context.confirm = ns;
-            folder_context.running = folder.running;
-        } else if (queue_action(AGENT_CLOSE_FOLDER, 0)) queued.namespace_id = ns;
-        break;
-    case FOLDER_MENU_COUNT: break;
-    }
-}
-
-static bool folder_menu_input(Rectangle menu, bool accept, Folder_Menu_Item *item) {
-    if (!accept) return false;
-    if (IsKeyPressed(KEY_ESCAPE)) { *item = FOLDER_MENU_COUNT; return true; }
-    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return false;
-    Vector2 mouse = GetMousePosition();
-    if (!CheckCollisionPointRec(mouse, menu)) { *item = FOLDER_MENU_COUNT; return true; }
-    for (int i = 0; i < FOLDER_MENU_COUNT; ++i) {
-        if (CheckCollisionPointRec(mouse, folder_menu_row(menu, i))) { *item = (Folder_Menu_Item)i; return true; }
-    }
-    return false;
-}
-
-static void draw_folder_menu_icon(Folder_Menu_Item item, int x, int cy, Color ink) {
-    if (item == FOLDER_OPEN) draw_folder_outline(x, cy, ink);
-    else if (item == FOLDER_COPY) {
-        DrawRectangleLines(x + 5, cy - 2, 8, 9, ink);
-        DrawLine(x + 2, cy + 3, x + 2, cy - 5, ink);
-        DrawLine(x + 2, cy - 5, x + 10, cy - 5, ink);
-    } else {
-        DrawLine(x + 3, cy - 4, x + 11, cy + 4, ink);
-        DrawLine(x + 11, cy - 4, x + 3, cy + 4, ink);
-    }
-}
-
-static void draw_folder_menu(int bottom, bool accept) {
-    static const char *const labels[] = {"Open in File Manager", "Copy Folder Path", "Close Project"};
-    uint32_t ns = folder_context.menu;
-    Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
-    if (!folder.path || folder.closed) { folder_context.menu = 0; return; }
-    Rectangle menu = folder_menu_bounds(folder_context.anchor, sidebar_width, bottom);
-    DrawRectangleRec(menu, clanker_gruber.panel);
-    for (int i = 0; i < FOLDER_MENU_COUNT; ++i) {
-        Rectangle row = folder_menu_row(menu, i);
-        bool hover = control_hover(row, true);
-        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
-        int x = (int)row.x + 8, cy = (int)(row.y + row.height / 2);
-        Color ink = hover ? clanker_gruber.accent : clanker_gruber.text;
-        draw_folder_menu_icon((Folder_Menu_Item)i, x, cy, hover ? ink : clanker_gruber.muted);
-        fitted_label(labels[i], x + 22, cy, (int)row.width - 38, SMALL_TEXT_SIZE, ink);
-    }
-    int rule = (int)folder_menu_row(menu, FOLDER_CLOSE).y - (FOLDER_MENU_SEPARATOR + 1) / 2;
-    DrawRectangle((int)menu.x + 7, rule, (int)menu.width - 14, 1, clanker_gruber.border);
-    DrawRectangleLinesEx(menu, 1, clanker_gruber.border);
-    Folder_Menu_Item item;
-    if (folder_menu_input(menu, accept, &item)) run_folder_menu_item(ns, folder, item);
-}
-
 static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink) {
     int columns = clamp(width / editing.cell_width, 1, INT_MAX), line = SMALL_TEXT_SIZE + 5;
     size_t len = strlen(text);
@@ -3544,56 +3482,86 @@ static int dialog_paragraph(const char *text, int x, int y, int width, bool draw
     return height;
 }
 
-static void confirm_folder_close(bool stop) {
-    uint32_t ns = folder_context.confirm;
-    folder_context.confirm = 0;
-    if (stop && ns && queue_action(AGENT_STOP_CLOSE_FOLDER, 0)) queued.namespace_id = ns;
+static void close_project_editor(void) {
+    project_editor.id = 0;
+    notice = NULL;
 }
 
-static void draw_folder_confirmation(int bottom, bool accept) {
-    Agent_Namespace_View folder = agent_namespaces_view(manager, folder_context.confirm);
-    if (!folder.path || folder.closed) { confirm_folder_close(false); return; }
-    static const char explanation[] = "Closing this folder will stop its running agents. Conversations and agent configurations will be preserved.";
-    Aids_String_Builder introduction = {.items.item_size = 1};
-    size_t count = folder_context.running;
-    if (aids_string_builder_append(&introduction, "The namespace %s has %zu running agent%s.",
-                                   folder_name(folder.path), count, count == 1 ? "" : "s") != AIDS_OK ||
-        aids_string_builder_appendc(&introduction, '\0') != AIDS_OK) {
-        aids_string_builder_free(&introduction);
-        notice = "Could not format the project close confirmation.";
-        confirm_folder_close(false);
+static void draw_project_close(int bottom, bool accept, Agent_Namespace_View folder) {
+    const char *warning = folder.running ? TextFormat("Stops %zu running agent%s. Project files stay on disk.",
+        folder.running, folder.running == 1 ? "" : "s") : "Project files stay on disk.";
+    Editor_Actions buttons = draw_editor_confirmation(bottom, accept, (Editor_Confirmation){
+        .heading = "Close Project?", .name = folder_name(folder.path), .warning = warning,
+        .error = notice, .button = "Close Project", .affects_subtree = folder.running > 0, .ready = true});
+    if (buttons.cancel) {
+        project_editor.confirm_close = false;
+        notice = NULL;
+    } else if (buttons.submit && queue_action(AGENT_STOP_CLOSE_FOLDER, 0)) {
+        queued.namespace_id = project_editor.id;
+    }
+}
+
+static void draw_project_path(Rectangle box, const char *path, bool accept) {
+    Rectangle copy = {box.x + box.width - box.height, box.y + 1, box.height - 1, box.height - 2};
+    Text_Layout layout = {.rect = {.x = box.x + 6, .height = box.height}};
+    Editor *editor = &project_editor.path;
+    int width = (int)(copy.x - layout.rect.x);
+    editor_update(&editing, editor, (Text_Buffer){.read_only = path}, &layout, (int)box.y, width, accept, false, NULL);
+    DrawRectangleRec(box, clanker_gruber.panel);
+    DrawRectangleLinesEx(box, 1, accept && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
+    editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, editor, &layout, path, "", true);
+    editor_free_layout(&layout);
+    bool hover = control_hover(copy, accept);
+    if (hover) DrawRectangleRec(copy, clanker_gruber.hover);
+    draw_copy_icon((int)(copy.x + copy.width / 2), (int)(copy.y + copy.height / 2),
+                   hover ? clanker_gruber.accent : clanker_gruber.muted);
+    if (click(hover) && copy_transcript_text(aids_string_slice_from_cstr(path))) notice = "Folder path copied.";
+}
+
+static void draw_project_editor(int bottom, bool accept_input) {
+    Agent_Namespace_View folder = agent_namespaces_view(manager, project_editor.id);
+    if (!folder.path || folder.closed) { close_project_editor(); return; }
+    bool accept = accept_input && !action_pending();
+    if (project_editor.confirm_close) {
+        draw_project_close(bottom, accept, folder);
         return;
     }
-    int width = clamp(GetScreenWidth() - 2 * SIDEBAR_PADDING, 1, FOLDER_CONFIRM_WIDTH);
-    int pad = DIALOG_PADDING, x = (GetScreenWidth() - width) / 2;
-    int inner = width - 2 * pad, heading = 36, button = 34, gap = 10;
-    int first = dialog_paragraph(builder_text(&introduction), 0, 0, inner, false, clanker_gruber.text);
-    int second = dialog_paragraph(explanation, 0, 0, inner, false, clanker_gruber.text);
-    int height = heading + first + second + 3 * gap + button;
+    Editor_Metrics metrics = editor_metrics(bottom);
+    int footer = editor_footer_height(bottom), status_space = SMALL_TEXT_SIZE + 4;
+    int width = editor_width(), x = (GetScreenWidth() - width) / 2;
+    int height = metrics.header + metrics.label_row + 2 * metrics.field + DIALOG_PADDING +
+                 metrics.pad_bottom + status_space + footer;
     int y = clamp((bottom - height) / 2, 0, bottom);
-    Rectangle box = {x, y, width, height};
-    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
-    DrawRectangleRec(box, clanker_gruber.panel);
-    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
-    fitted_label("Close Project", x + pad, y + heading / 2, inner, LABEL_SIZE, clanker_gruber.accent);
-    dialog_paragraph(builder_text(&introduction), x + pad, y + heading, inner, true, clanker_gruber.text);
-    aids_string_builder_free(&introduction);
-    dialog_paragraph(explanation, x + pad, y + heading + first + gap, inner, true, clanker_gruber.text);
-    const char *stop_text = "Stop & Close Project";
-    int stop_width = text_width(stop_text, BUTTON_TEXT_SIZE) + 2 * pad;
-    int button_y = y + height - button - gap;
-    bool cancel = action_button((Rectangle){x + pad, button_y, text_width("Cancel", BUTTON_TEXT_SIZE) + 2 * pad, button},
-                                "Cancel", accept, BUTTON_NORMAL);
-    bool stop = action_button((Rectangle){x + width - pad - stop_width, button_y, stop_width, button},
-                              stop_text, accept, BUTTON_DANGER);
-    if (accept && (cancel || IsKeyPressed(KEY_ESCAPE))) confirm_folder_close(false);
-    else if (stop) confirm_folder_close(true);
+    int left = x + DIALOG_PADDING, inner = width - 2 * DIALOG_PADDING;
+    int path_y = y + metrics.header + metrics.label_row;
+    Rectangle dialog = {x, y, width, height};
+    bool closed = draw_editor_header(dialog, bottom, metrics.header, "Edit Project", folder_name(folder.path), accept);
+    label("Folder path", left, path_y - metrics.label_gap - DIALOG_LABEL_SIZE / 2,
+          DIALOG_LABEL_SIZE, clanker_gruber.muted);
+    draw_project_path((Rectangle){left, path_y, inner, metrics.field}, folder.path, accept);
+    if (action_button((Rectangle){left, path_y + metrics.field + DIALOG_PADDING, inner, metrics.field},
+                      "Open in File Manager", accept, BUTTON_NORMAL)) {
+        notice = chat_folder_open_external(folder.path) ? NULL : "Could not open the folder in the default file manager.";
+    }
+    if (notice)
+        fitted_label(notice, left, y + height - footer - metrics.pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
+                     inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Save Changes", BUTTON_INACTIVE_PRIMARY,
+                                                "Close", accept, false);
+    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
+    if (closed || buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) close_project_editor();
+    else if (buttons.remove) {
+        project_editor.confirm_close = true;
+        notice = NULL;
+    }
 }
 
-static void namespace_header_click(uint32_t ns, Agent_Namespace_View folder, Rectangle dots, bool dot, bool add) {
+static void namespace_header_click(uint32_t ns, Agent_Namespace_View folder, bool dot, bool add) {
     if (dot) {
-        folder_context.menu = ns;
-        folder_context.anchor = dots;
+        project_editor.id = ns;
+        project_editor.confirm_close = false;
+        project_editor.path = (Editor){0};
+        notice = NULL;
     } else if (add) {
         if (folder.available) open_editor(ns, NULL);
     } else if (queue_action(AGENT_TOGGLE_FOLDER, 0)) queued.namespace_id = ns;
@@ -3624,8 +3592,8 @@ static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t 
                  GetScreenWidth() <= NARROW_WIDTH ? SMALL_TEXT_SIZE : LABEL_SIZE, color);
     label("+", (int)plus.x + ((int)plus.width - text_width("+", LABEL_SIZE)) / 2, cy, LABEL_SIZE,
           !folder.available ? clanker_gruber.disabled : add_hover ? clanker_gruber.accent : clanker_gruber.muted);
-    draw_sidebar_dots(dots, dot_hover || folder_context.menu == id);
-    if (enabled && click(hover)) namespace_header_click(id, folder, dots, dot_hover, add_hover);
+    draw_sidebar_dots(dots, dot_hover || project_editor.id == id);
+    if (enabled && click(hover)) namespace_header_click(id, folder, dot_hover, add_hover);
     return hover && !dot_hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} :
                    (Agent_Tooltip){0};
 }
@@ -4784,7 +4752,7 @@ static void draw_todo_delete(int bottom, bool accept, const Todo_Tree *tree, con
          child && child->depth > task->depth; child = todo_next(tree, child, false)) ++descendants;
     const char *warning = descendants ? TextFormat("This also deletes %zu descendant%s.", descendants,
         descendants == 1 ? "" : "s") : "This action cannot be undone.";
-    Editor_Actions buttons = draw_delete_confirmation(bottom, accept, (Delete_Confirmation){
+    Editor_Actions buttons = draw_editor_confirmation(bottom, accept, (Editor_Confirmation){
         .id = todo_editor.id, .heading = descendants ? "Delete to-do and subtasks?" : "Delete to-do?",
         .name = task ? task->title : todo_editor.original.title, .warning = warning,
         .error = todo_editor.delete_error, .button = "Delete to-do", .affects_subtree = descendants > 0, .ready = true});
@@ -4797,7 +4765,7 @@ static void draw_todo_description(Rectangle area, bool controls) {
     Text_Layout layout = {.rect.x = area.x, .fixed_multiline_height = (int)area.height};
     int bottom = (int)(area.y + area.height), width = (int)area.width;
     if (controls) editor_update(&editing, &todo_editor.description_edit,
-        (Text_Buffer){todo_editor.description, sizeof todo_editor.description, NULL},
+        (Text_Buffer){.fixed = todo_editor.description, .capacity = sizeof todo_editor.description},
         &layout, bottom, width, true, true, NULL);
     else editor_layout(&editing, &layout, todo_editor.description, bottom, width, true, NULL);
     DrawRectangleRec(area, clanker_gruber.bg);
@@ -4863,7 +4831,7 @@ static void draw_todo_editor(int bottom, bool accept) {
     }
 
     Editor_Actions buttons = draw_editor_footer(dialog, bottom, edit ? "Save Changes" : "Add",
-                                                BUTTON_PRIMARY, edit, controls, true);
+                                                BUTTON_PRIMARY, edit ? "Delete" : NULL, controls, true);
     if (todo_editor.error[0])
         fitted_label(todo_editor.error, left, y + body - SMALL_TEXT_SIZE / 2, inner, SMALL_TEXT_SIZE, error_color);
 
@@ -4960,7 +4928,7 @@ static void update(float delta_seconds) {
     bool has_drop = IsFileDropped();
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
     bool file_was_enlarged = enlarged_file[0] != 0;
-    bool folder_menu_was_open = folder_context.menu != 0, folder_confirm_was_open = folder_context.confirm != 0;
+    bool project_editor_was_open = project_editor.id != 0;
     bool job_confirm_was_open = job_confirm.job != 0;
     bool todo_editor_was_open = todo_editor.mode != TODO_DIALOG_NONE;
     draw_chat(bottom, has_drop ? &dropped : NULL);
@@ -4972,10 +4940,8 @@ static void update(float delta_seconds) {
         draw_todo_editor(bottom, todo_editor_was_open);
     } else if (job_confirm.job) {
         draw_job_confirmation(bottom, job_confirm_was_open);
-    } else if (folder_context.confirm) {
-        draw_folder_confirmation(bottom, folder_confirm_was_open);
-    } else if (folder_context.menu) {
-        draw_folder_menu(bottom, folder_menu_was_open);
+    } else if (project_editor.id) {
+        draw_project_editor(bottom, project_editor_was_open);
     } else if (settings_view.open) {
         draw_settings(bottom, settings_was_open);
     } else if (folder_picker.path) {

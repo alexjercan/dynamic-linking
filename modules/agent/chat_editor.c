@@ -11,6 +11,7 @@ static const char text_limit_notice[] = "Text field is full.";
 static const char text_memory_notice[] = "Could not allocate text field memory.";
 
 const char *editor_buffer_text(Text_Buffer field) {
+    if (field.read_only) return field.read_only;
     return field.grow ? builder_text(field.grow) : field.fixed;
 }
 
@@ -97,6 +98,7 @@ static size_t editor_selection_start(const Editor *e) { return e->caret < e->anc
 static size_t editor_selection_end(const Editor *e) { return e->caret > e->anchor ? e->caret : e->anchor; }
 
 bool editor_replace_selection(Editor_Context *context, Editor *e, Text_Buffer field, Aids_String_Slice insert) {
+    if (field.read_only) return false;
     size_t start = editor_selection_start(e), end = editor_selection_end(e);
     size_t length = field.grow ? builder_slice(field.grow).len : strlen(field.fixed);
     size_t remaining = length - (end - start);
@@ -274,7 +276,7 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
         e->anchor = 0;
         e->caret = strlen(text);
         e->row_end = false;
-    } else if (ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X))) {
+    } else if (ctrl && (IsKeyPressed(KEY_C) || (!field.read_only && IsKeyPressed(KEY_X)))) {
         if (start != end) {
             Aids_String_Slice slice = aids_string_slice_from_parts((const unsigned char *)text + start, end - start);
             char *selection;
@@ -285,7 +287,7 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
                 else changed = false;
             } else *context->notice = text_memory_notice;
         }
-    } else if (ctrl && IsKeyPressed(KEY_V)) {
+    } else if (!field.read_only && ctrl && IsKeyPressed(KEY_V)) {
         paste(context, e, field, multiline);
     } else if (editor_key_step(KEY_LEFT) || editor_key_step(KEY_RIGHT)) {
         bool left = editor_key_step(KEY_LEFT);
@@ -308,20 +310,20 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
             if (target != row) point_caret(e, text, l->rows[target], col);
         }
         if (!shift) e->anchor = e->caret;
-    } else if (editor_key_step(KEY_BACKSPACE) || editor_key_step(KEY_DELETE)) {
+    } else if (!field.read_only && (editor_key_step(KEY_BACKSPACE) || editor_key_step(KEY_DELETE))) {
         if (start == end) {
             if (editor_key_step(KEY_BACKSPACE)) e->anchor = ctrl ? word_left(text, start) : editor_prev_char(text, start);
             else e->anchor = ctrl ? word_right(text, end) : editor_next_char(text, end);
         }
         editor_replace_selection(context, e, field, (Aids_String_Slice){0});
-    } else if (multiline && shift && (editor_key_step(KEY_ENTER) || editor_key_step(KEY_KP_ENTER))) {
+    } else if (!field.read_only && multiline && shift && (editor_key_step(KEY_ENTER) || editor_key_step(KEY_KP_ENTER))) {
         unsigned char newline = '\n';
         editor_replace_selection(context, e, field, (Aids_String_Slice){&newline, 1});
     } else {
         changed = false;
     }
     for (int cp = GetCharPressed(); cp; cp = GetCharPressed()) {
-        if (ctrl || cp < 32 || cp == 127) continue;
+        if (field.read_only || ctrl || cp < 32 || cp == 127) continue;
         int bytes;
         const char *utf8 = CodepointToUTF8(cp, &bytes);
         changed |= editor_replace_selection(context, e, field, (Aids_String_Slice){
@@ -369,7 +371,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
         reveal |= pressed || before != e->caret;
     }
     bool changed = enabled && e->focused && edit_keys(context, e, field, l, multiline);
-    if (hover && insert_file_paths(context, e, field, dropped)) {
+    if (hover && !field.read_only && insert_file_paths(context, e, field, dropped)) {
         changed = true;
         e->focused = true;
         e->dragging = false;
