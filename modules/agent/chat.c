@@ -190,11 +190,18 @@ static void free_composer_layouts(void);
 
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
+enum { TEMPLATE_NONE, TEMPLATE_CUSTOM, TEMPLATE_FIRST };
+static const Agent_Prompt_Preset builtin_templates[] = {
+    {"Planner", "Investigate and plan. Never implement. Create or update Clanker to-dos only when I ask."},
+    {"Worker", "Implement the assigned task. Keep changes focused, run relevant tests, and report what changed."},
+    {"Reviewer", "Review changes for correctness and regressions. Report actionable findings with evidence. "
+                 "Do not edit files unless asked."},
+};
 static struct {
-    bool open, confirm_delete, auto_claim_todos, save_preset;
+    bool open, confirm_delete, auto_claim_todos;
     uint32_t id, namespace_id;
-    size_t harness, model, thinking, menu_cursor;
-    enum { NO_MENU, HARNESS_MENU, MODEL_MENU, PRESET_MENU } menu;
+    size_t harness, model, thinking, menu_cursor, template_choice;
+    enum { NO_MENU, HARNESS_MENU, MODEL_MENU, TEMPLATE_MENU } menu;
     char name[AGENT_NAME_CAP];
     char compact_threshold[COMPACT_THRESHOLD_TEXT_CAP];
     char existing_model[AGENT_MODEL_CAP];
@@ -2573,7 +2580,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     settings.models_error = model_catalog_load(&settings.models);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
-    agent_editor.save_preset = false;
+    agent_editor.template_choice = TEMPLATE_NONE;
     agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
@@ -2590,6 +2597,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.initial_prompt[0] = '\0';
     agent_editor.prompt_edit = (Editor){0};
     agent_editor.preset_name[0] = '\0';
+    agent_editor.preset_name_edit = (Editor){0};
     uint32_t threshold = agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT;
     if (threshold) {
         uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
@@ -2685,6 +2693,7 @@ static void focus_agent_field(Editor *field) {
     agent_editor.name_edit.focused = field == &agent_editor.name_edit;
     agent_editor.threshold_edit.focused = field == &agent_editor.threshold_edit;
     agent_editor.prompt_edit.focused = field == &agent_editor.prompt_edit;
+    agent_editor.preset_name_edit.focused = field == &agent_editor.preset_name_edit;
     field->blink_start = GetTime();
 }
 
@@ -2743,12 +2752,42 @@ static const char *thinking_label(const char *level) {
     return level;
 }
 
+static const Agent_Prompt_Preset *prompt_template(const Agent_Prompt_Preset *saved, size_t index) {
+    return index < COUNT_OF(builtin_templates) ? &builtin_templates[index] : &saved[index - COUNT_OF(builtin_templates)];
+}
+
+static const char *template_label(const Agent_Prompt_Preset *saved, size_t index) {
+    const Agent_Prompt_Preset *entry = prompt_template(saved, index);
+    return index < COUNT_OF(builtin_templates) ? entry->name : TextFormat("%s (saved)", entry->name);
+}
+
+static void select_template(const Agent_Prompt_Preset *saved, size_t index, size_t count) {
+    if (index == count) {
+        agent_editor.template_choice = TEMPLATE_CUSTOM;
+        size_t length = strlen(agent_editor.preset_name);
+        agent_editor.preset_name_edit = (Editor){.caret = length, .anchor = length};
+        focus_agent_field(&agent_editor.preset_name_edit);
+    } else {
+        const Agent_Prompt_Preset *entry = prompt_template(saved, index);
+        agent_editor.template_choice = TEMPLATE_FIRST + index;
+        size_t length = strlen(entry->text);
+        memcpy(agent_editor.initial_prompt, entry->text, length + 1);
+        agent_editor.preset_name[0] = '\0';
+        if (index >= COUNT_OF(builtin_templates))
+            memcpy(agent_editor.preset_name, entry->name, strlen(entry->name) + 1);
+        agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
+        focus_agent_field(&agent_editor.prompt_edit);
+    }
+    notice = NULL;
+}
+
 static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool harness = agent_editor.menu == HARNESS_MENU;
-    bool preset = agent_editor.menu == PRESET_MENU;
+    bool templates = agent_editor.menu == TEMPLATE_MENU;
     size_t preset_count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &preset_count);
-    size_t count = harness ? available_harness_count : preset ? preset_count + 1 : model_count();
+    size_t template_count = COUNT_OF(builtin_templates) + preset_count;
+    size_t count = harness ? available_harness_count : templates ? template_count + 1 : model_count();
     if (!count) return;
     const int row_height = 30;
     int below_y = (int)(select.y + select.height);
@@ -2756,7 +2795,15 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool upward = (int)count * row_height > below && above > below;
     int rows = clamp((upward ? above : below) / row_height, 1, (int)count);
     int height = rows * row_height, y = upward ? above - height : below_y;
-    Rectangle popup = {select.x, y, select.width, height};
+    int menu_width = (int)select.width;
+    if (templates) {
+        for (size_t i = 0; i < template_count; ++i) {
+            int width = text_width(template_label(presets, i), LABEL_SIZE) + 20;
+            if (width > menu_width) menu_width = width;
+        }
+        menu_width = clamp(menu_width, (int)select.width, editor_width() - 2 * DIALOG_PADDING);
+    }
+    Rectangle popup = {select.x, y, menu_width, height};
     int cursor = (int)agent_editor.menu_cursor;
     if (handle_input) {
         cursor += editor_key_step(KEY_DOWN) - editor_key_step(KEY_UP);
@@ -2769,16 +2816,14 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     DrawRectangleRec(popup, clanker_gruber.panel);
     bool picked = handle_input && IsKeyPressed(KEY_ENTER);
     for (int i = first; i < first + rows; ++i) {
-        Rectangle row = {select.x + 1, y + (i - first) * row_height + 1, select.width - 2, row_height - 1};
-        bool save = preset && (size_t)i == preset_count;
-        bool enabled = !save || agent_editor.initial_prompt[0];
-        bool hover = control_hover(row, enabled);
+        Rectangle row = {popup.x + 1, y + (i - first) * row_height + 1, popup.width - 2, row_height - 1};
+        bool hover = control_hover(row, handle_input);
         if (hover || i == cursor) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
         const char *name = harness ? harnesses[available_harnesses[i]].label :
-            preset ? save ? "Save preset..." : presets[i].name : model_option(i).label;
+            templates ? ((size_t)i == template_count ? "Custom" : template_label(presets, (size_t)i)) : model_option(i).label;
         fitted_label(name, (int)row.x + 10,
                      (int)(row.y + row.height / 2), (int)row.width - 20, LABEL_SIZE,
-                     !enabled ? clanker_gruber.disabled : i == cursor ? clanker_gruber.accent : clanker_gruber.text);
+                     i == cursor ? clanker_gruber.accent : clanker_gruber.text);
         if (handle_input && click(hover)) {
             cursor = i;
             picked = true;
@@ -2787,22 +2832,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     DrawRectangleLinesEx(popup, 1, clanker_gruber.border);
     if (picked) {
         if (harness) select_harness(available_harnesses[cursor]);
-        else if (preset && (size_t)cursor == preset_count) {
-            if (agent_editor.initial_prompt[0]) {
-                size_t length = strlen(agent_editor.preset_name);
-                agent_editor.preset_name_edit = (Editor){.focused = true, .caret = length,
-                                                         .anchor = length, .blink_start = GetTime()};
-                agent_editor.save_preset = true;
-                notice = NULL;
-            }
-        } else if (preset) {
-            const Agent_Prompt_Preset *choice = &presets[cursor];
-            size_t length = strlen(choice->text);
-            memcpy(agent_editor.initial_prompt, choice->text, length + 1);
-            memcpy(agent_editor.preset_name, choice->name, strlen(choice->name) + 1);
-            agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
-            focus_agent_field(&agent_editor.prompt_edit);
-        }
+        else if (templates) select_template(presets, (size_t)cursor, template_count);
         else agent_editor.model = cursor;
     }
     if (handle_input && (picked || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
@@ -2833,30 +2863,57 @@ static void multiline_editor_field(Editor *editor, Text_Buffer field, const char
     editor_free_layout(&layout);
 }
 
-static void draw_save_prompt_preset(int bottom, bool accept) {
-    Editor_Metrics metrics = editor_metrics(bottom);
-    int height = metrics.header + metrics.label_row + metrics.field + 24 + editor_footer_height(bottom);
-    int width = editor_width(), y = (bottom - height) / 2, x = (GetScreenWidth() - width) / 2;
-    Rectangle dialog = {x, y, width, height};
-    int left = x + DIALOG_PADDING, inner = width - 2 * DIALOG_PADDING;
-    int input_y = y + metrics.header + metrics.label_row;
-    bool closed = draw_editor_header(dialog, bottom, metrics.header, "Save preset", NULL, accept);
-    label("Preset name", left, input_y - metrics.label_gap - DIALOG_LABEL_SIZE / 2,
-          DIALOG_LABEL_SIZE, clanker_gruber.muted);
-    editor_field(&agent_editor.preset_name_edit, agent_editor.preset_name, sizeof agent_editor.preset_name,
-                 "Preset name", (Rectangle){left, input_y, inner, metrics.field}, accept, accept, true);
-    if (notice) fitted_label(notice, left, input_y + metrics.field + 10, inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Save preset", BUTTON_PRIMARY, NULL,
-                                                accept, agent_editor.preset_name[0] != '\0');
-    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
-    if (closed || buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) {
-        agent_editor.save_preset = false;
-        notice = NULL;
-    } else if (buttons.submit || (accept && IsKeyPressed(KEY_ENTER))) {
-        notice = agent_namespaces_save_preset(manager, agent_editor.namespace_id,
-                                              agent_editor.preset_name, agent_editor.initial_prompt);
-        if (!notice) agent_editor.save_preset = false;
+static void save_prompt_template(void) {
+    notice = agent_namespaces_save_preset(manager, agent_editor.namespace_id,
+                                          agent_editor.preset_name, agent_editor.initial_prompt);
+    if (notice) return;
+    Aids_String_Slice name = aids_string_slice_from_cstr(agent_editor.preset_name);
+    aids_string_slice_trim(&name);
+    size_t count;
+    const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &count);
+    for (size_t i = 0; i < count; ++i) {
+        if (strlen(presets[i].name) != name.len || memcmp(presets[i].name, name.str, name.len)) continue;
+        memcpy(agent_editor.preset_name, presets[i].name, name.len + 1);
+        agent_editor.template_choice = TEMPLATE_FIRST + COUNT_OF(builtin_templates) + i;
+        focus_agent_field(&agent_editor.prompt_edit);
+        break;
     }
+}
+
+static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editable, bool save_on_enter) {
+    size_t count;
+    const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &count);
+    size_t choice = agent_editor.template_choice;
+    size_t template_count = COUNT_OF(builtin_templates) + count;
+    if (choice >= TEMPLATE_FIRST && strcmp(prompt_template(presets, choice - TEMPLATE_FIRST)->text,
+                                           agent_editor.initial_prompt) != 0 && agent_editor.menu != TEMPLATE_MENU)
+        choice = agent_editor.template_choice = TEMPLATE_CUSTOM;
+    bool custom = choice == TEMPLATE_CUSTOM;
+    const char *selected = custom ? "Custom" : choice >= TEMPLATE_FIRST ?
+                           template_label(presets, choice - TEMPLATE_FIRST) : "Template";
+    const int gap = 6, pad = 4;
+    int width = custom ? text_width("Custom", LABEL_SIZE) + 35 : (int)(bar.width * 0.60f);
+    Rectangle select = {bar.x + pad, bar.y + 2, width, bar.height - 4};
+    DrawRectangleRec(bar, clanker_gruber.panel);
+    DrawRectangleLinesEx(bar, 1, clanker_gruber.border);
+    if (select_box(select, selected, controls, agent_editor.menu == TEMPLATE_MENU)) {
+        agent_editor.menu = TEMPLATE_MENU;
+        agent_editor.menu_cursor = custom ? template_count : choice >= TEMPLATE_FIRST ? choice - TEMPLATE_FIRST : 0;
+    }
+    if (custom) {
+        int save_width = text_width("Save", BUTTON_TEXT_SIZE) + 18;
+        Rectangle save = {bar.x + bar.width - pad - save_width, select.y, save_width, select.height};
+        int name_x = (int)(select.x + select.width) + gap;
+        Rectangle name = {name_x, select.y, (int)save.x - gap - name_x, select.height};
+        editor_field(&agent_editor.preset_name_edit, agent_editor.preset_name, sizeof agent_editor.preset_name,
+                     "Template name", name, controls, controls, editable);
+        Aids_String_Slice label = aids_string_slice_from_cstr(agent_editor.preset_name);
+        aids_string_slice_trim(&label);
+        bool ready = label.len && agent_editor.initial_prompt[0];
+        if (action_button(save, "Save", controls && ready, BUTTON_PRIMARY) || (save_on_enter && ready))
+            save_prompt_template();
+    }
+    return select;
 }
 
 static const Agent_Summary *project_agent(uint32_t ns, uint32_t id);
@@ -2891,10 +2948,6 @@ static void draw_agent_delete(int bottom, bool accept) {
 
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
-    if (agent_editor.save_preset) {
-        draw_save_prompt_preset(bottom, accept_input && editable);
-        return;
-    }
     if (agent_editor.confirm_delete) {
         draw_agent_delete(bottom, accept_input && editable);
         return;
@@ -2916,8 +2969,10 @@ static void draw_editor(int bottom, bool accept_input) {
     int status_space = SMALL_TEXT_SIZE + 4; // Keep footer buttons in place when a message appears.
     bool compact_fields = bottom < 435;
     if (compact_fields) label_row -= 3;
-    int preset_height = bottom < 500 ? 24 : 30;
-    int chrome = header + 4 * label_row + 3 * field + segment + preset_height + pad_bottom + status_space + footer;
+    int toolbar_height = bottom < 500 ? 26 : 32;
+    int instructions_label_height = compact_fields ? 16 : 22;
+    int chrome = header + 4 * label_row + 3 * field + segment + toolbar_height + instructions_label_height +
+                 pad_bottom + status_space + footer;
     if (compact_fields) chrome -= label_row + field;
     int prompt_height = clamp(bottom - chrome - 8, 24, 88);
     int height = chrome + prompt_height;
@@ -2944,7 +2999,9 @@ static void draw_editor(int bottom, bool accept_input) {
     int threshold_x = right - threshold_width;
     if (controls && IsKeyPressed(KEY_TAB)) {
         Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
-                       agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit : &agent_editor.name_edit;
+                       agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit :
+                       agent_editor.prompt_edit.focused && agent_editor.template_choice == TEMPLATE_CUSTOM ?
+                           &agent_editor.preset_name_edit : &agent_editor.name_edit;
         focus_agent_field(next);
     }
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
@@ -3004,14 +3061,14 @@ static void draw_editor(int bottom, bool accept_input) {
                   SMALL_TEXT_SIZE, active ? clanker_gruber.accent : clanker_gruber.text);
         }
     }
-    int prompt_y = effort_y + segment + preset_height;
-    int preset_width = text_width("Save preset...", LABEL_SIZE) + 34;
-    Rectangle preset = {right - preset_width, prompt_y - preset_height + 2, preset_width, preset_height - 4};
-    label("Initial instructions", left, (int)(preset.y + preset.height / 2), DIALOG_LABEL_SIZE, clanker_gruber.muted);
-    if (select_box(preset, "Presets", controls, agent_editor.menu == PRESET_MENU)) {
-        agent_editor.menu = PRESET_MENU;
-        agent_editor.menu_cursor = 0;
-    }
+    int instructions_y = effort_y + segment;
+    int toolbar_y = instructions_y + instructions_label_height;
+    int prompt_y = toolbar_y + toolbar_height;
+    label("Initial instructions", left, instructions_y + instructions_label_height / 2,
+          DIALOG_LABEL_SIZE, clanker_gruber.muted);
+    bool template_enter = controls && agent_editor.preset_name_edit.focused && IsKeyPressed(KEY_ENTER);
+    Rectangle templates = draw_template_toolbar((Rectangle){left, toolbar_y, inner, toolbar_height},
+                                                controls, editable, template_enter);
     multiline_editor_field(&agent_editor.prompt_edit,
                            (Text_Buffer){.fixed = agent_editor.initial_prompt, .capacity = sizeof agent_editor.initial_prompt,
                                          .enter_inserts_newline = true},
@@ -3030,13 +3087,14 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness :
-                      agent_editor.menu == PRESET_MENU ? preset : model, menu_open, bottom);
+                      agent_editor.menu == TEMPLATE_MENU ? templates : model, menu_open, bottom);
     } else if (closed || buttons.cancel) {
         close_editor();
     } else if (buttons.remove) {
         agent_editor.confirm_delete = true;
         notice = NULL;
-    } else if (buttons.submit || (controls && can_submit && !agent_editor.prompt_edit.focused && IsKeyPressed(KEY_ENTER))) {
+    } else if (buttons.submit || (controls && can_submit && !template_enter &&
+                                  !agent_editor.prompt_edit.focused && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
 }

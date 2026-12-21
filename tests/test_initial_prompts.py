@@ -15,6 +15,10 @@ from test_workspace import CONFIGS, start, state_file
 PLANNER = "Investigate and plan only. Never implement.\nCreate Clanker MCP to-dos only on request."
 WORKER = "Implement the assigned work.\nVerify each change."
 PLANNER_UPDATED = "Investigate and summarize only."
+BUILTIN_PLANNER = "Investigate and plan. Never implement. Create or update Clanker to-dos only when I ask."
+BUILTIN_WORKER = "Implement the assigned task. Keep changes focused, run relevant tests, and report what changed."
+BUILTIN_REVIEWER = ("Review changes for correctness and regressions. Report actionable findings with evidence. "
+                    "Do not edit files unless asked.")
 MARKER = b" Initial instructions applied [Done]\n"
 
 
@@ -69,13 +73,10 @@ def test_prompts(work, display, state_home):
                     key("Return")
                 xdo("type", "--delay", "45", line)
 
-        def save_preset(name=None):
-            click(635, 348)
-            if name is None:
+        def choose_template(index):
+            click(320, 359)
+            for _ in range(index):
                 key("Down")
-            key("Return")
-            if name is not None:
-                type_text(name)
             key("Return")
 
         xdo("windowfocus", window)
@@ -83,29 +84,29 @@ def test_prompts(work, display, state_home):
         type_text("Planner")
         click(320, 385)
         type_text(PLANNER)
-        save_preset("Planner")
+        choose_template(3)  # Custom follows the three built-in templates.
+        type_text("Planner")
+        click(651, 359)  # Save the prompt already in the editor.
         saved = json.loads(store.read_text())
         assert saved["promptPresets"] == [{"name": "Planner", "text": PLANNER}], saved["promptPresets"]
-        click(655, 512)
+        click(655, 524)
         planner = until(lambda: (reply if (reply := agents()).count else None), "create Planner with instructions").id
         planner_mcp = Mcp(build, 0, "codex")
         assert inputs(build, planner_mcp, "turn/start") == []
 
         click(895, 76)
         type_text("Planner copy")
-        click(635, 348)
-        key("Return")
-        click(655, 512)
+        choose_template(3)  # Saved Planner, distinct from the built-in Planner.
+        click(655, 524)
         until(lambda: agents().count == 2, "create a second agent from the saved preset")
         planner_copy = Mcp(build, 1, "codex").tool("list_agents", {})["self_id"]
 
         click(929, 115)
-        click(635, 348)
-        key("Return")
+        choose_template(3)
         key("ctrl+a")
         type_text(PLANNER_UPDATED)
-        save_preset()
-        click(655, 512)
+        click(651, 359)  # Editing a loaded template shows Custom with its name filled.
+        click(655, 524)
         assert json.loads(store.read_text())["promptPresets"] == [{"name": "Planner", "text": PLANNER_UPDATED}]
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
         click(929, 115)
@@ -160,6 +161,10 @@ def test_prompts(work, display, state_home):
     assert pending["text"] == "Latest edit" and pending["appliedRevision"] < pending["revision"]
 
     with start(work, display, "initial-prompts-resume", state_home):
+        window = subprocess.check_output(
+            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+        ).strip()
+        xdo("windowfocus", window)
         request(build, GET, worker)
         worker_mcp = Mcp(build, resumed_at, "pi")
         until(lambda: request(build, GET, worker).status == b"Ready", "worker resumes")
@@ -177,6 +182,22 @@ def test_prompts(work, display, state_home):
         [todo_prompt] = inputs(build, auto_mcp)
         assert todo_prompt.startswith(combined(WORKER, f"Clanker automatically claimed project to-do #{task}"))
         until(lambda: completed(build, auto, MARKER), "auto claim instructions applied")
+
+        click(895, 76)
+        type_text("Restored template")
+        choose_template(3)
+        click(655, 524)
+        restored = until(lambda: (reply if (reply := agents()).count == 5 else None), "create from reopened templates").id
+        restored_client = Mcp(build, resumed_at + 2, "codex")
+        turn(restored_client, restored, "Reopened workspace request",
+             combined(PLANNER_UPDATED, "Reopened workspace request"), kind="turn/start")
+
+        for index, template in enumerate((BUILTIN_PLANNER, BUILTIN_WORKER, BUILTIN_REVIEWER)):
+            click(929, 271)  # Edit the last agent in the project.
+            choose_template(index)
+            click(655, 524)
+            request_text = f"Default template {index}"
+            turn(restored_client, restored, request_text, combined(template, request_text), kind="turn/start")
 
     assert "initialPrompt" not in next(a for a in json.loads(store.read_text())["agents"] if a["id"] == worker)
 

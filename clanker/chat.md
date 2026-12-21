@@ -23,10 +23,11 @@ can also use [Clanker MCP](agent-mcp.md) to work with each other.
 ## Initial instructions
 
 Enter optional multiline **Initial instructions** when creating or editing
-an agent. To reuse them, choose **Presets**, then **Save preset...**. Select
-a saved preset to copy its text into the editor. Save under the same name to
-update the preset for future use. Agents keep their own copies. Clanker
-stores both in private workspace state.
+an agent. Choose **Planner**, **Worker**, **Reviewer**, or a saved template
+from the toolbar to copy its text into the editor. Choose **Custom** to keep
+your draft and show the template name field and **Save** button. Save under
+the same name to update a saved template for future use. Agents keep their
+own copies. Clanker stores both in private workspace state.
 
 Clanker sends the instructions with the first real request in a provider
 conversation. A changed save or confirmed context compaction schedules a
