@@ -32,19 +32,36 @@ def test_skills(work, display, state_home):
     def locate():
         return xdo("search", "--onlyvisible", "--name", "^Clanker$").strip()
 
+    def frame():
+        # The app answers requests from its frame loop. The second reply follows a full frame,
+        # so a slow renderer cannot merge or miss input.
+        for _ in range(2):
+            request(build, LIST)
+
     def click(x, y):
-        xdo("mousemove", "--window", window, str(x), str(y), "mousedown", "1",
-            "sleep", "0.09", "mouseup", "1", "sleep", "0.10")
+        xdo("mousemove", "--window", window, str(x), str(y))
+        frame()
+        xdo("mousedown", "1", "sleep", "0.05")
+        frame()
+        xdo("mouseup", "1", "sleep", "0.05")
+        frame()
 
     def key(name):
-        xdo("keydown", name, "sleep", "0.08", "keyup", name)
+        xdo("keydown", name, "sleep", "0.05")
+        frame()
+        xdo("keyup", name, "sleep", "0.05")
+        frame()
 
     def type_text(text):
         xdo("type", "--delay", "45", text)
+        frame()
 
     def scroll(x, y, clicks):
-        xdo("mousemove", "--window", window, str(x), str(y), "click", "--repeat", str(abs(clicks)),
-            "--delay", "65", "5" if clicks > 0 else "4", "sleep", "0.12")
+        xdo("mousemove", "--window", window, str(x), str(y))
+        frame()
+        for _ in range(abs(clicks)):  # Raylib keeps only the last wheel event in a frame.
+            xdo("click", "5" if clicks > 0 else "4", "sleep", "0.03")
+            frame()
 
     def capture(name):
         if folder := os.environ.get("CLANKER_EDITOR_SCREENSHOTS"):
@@ -114,7 +131,7 @@ def test_skills(work, display, state_home):
 
         click(929, 154)  # Edit the separate agent with an empty skill list.
         click(732, 467)
-        xdo("mousemove", "--window", window, "480", "420", "click", "5", "sleep", "0.12")
+        scroll(480, 420, 1)
         click(480, 437)  # The last skill is accessible after scrolling the results.
         click(645, 481)
         click(755, 558)
@@ -122,6 +139,7 @@ def test_skills(work, display, state_home):
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
 
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
+        frame()
         click(895, 76)
         type_text("Short window")
         key("Tab")
