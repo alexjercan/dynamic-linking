@@ -17,6 +17,7 @@
 #include "voice_capture.h"
 
 #include <inttypes.h>
+#include <glib.h>
 #include <json-c/json.h>
 #include <limits.h>
 #include <math.h>
@@ -105,6 +106,9 @@ enum {
 #define DIALOG_PADDING 18
 #define DIALOG_LABEL_SIZE SMALL_TEXT_SIZE
 #define DIALOG_ROW_HEIGHT 42
+#define SKILL_ROW_HEIGHT 26
+#define SKILLS_HEADER_HEIGHT 34
+#define SKILL_RESULT_HEIGHT 42
 #define COMPACT_THRESHOLD_TEXT_CAP 16
 #define TOKENS_PER_K 1000u
 #define TOKENS_PER_M 1000000u
@@ -191,15 +195,13 @@ static void free_composer_layouts(void);
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
 enum { TEMPLATE_NONE, TEMPLATE_CUSTOM, TEMPLATE_FIRST };
-static const Agent_Prompt_Preset builtin_templates[] = {
-    {"Planner", "Investigate and plan. Never implement. Create or update Clanker to-dos only when I ask."},
-    {"Worker", "Implement the assigned task. Keep changes focused, run relevant tests, and report what changed."},
-    {"Reviewer", "Review changes for correctness and regressions. Report actionable findings with evidence. "
-                 "Do not edit files unless asked."},
-};
+static Agent_Content builtin_prompts[AGENT_PROMPT_TEMPLATE_COUNT];
+static Agent_Content skill_content[AGENT_SKILL_COUNT];
+static char editor_content_error[AGENT_STATUS_CAP];
 static struct {
-    bool open, confirm_delete, auto_claim_todos;
-    uint32_t id, namespace_id;
+    bool open, confirm_delete, auto_claim_todos, skill_picker;
+    uint32_t id, namespace_id, skills;
+    int body_scroll, skill_scroll;
     size_t harness, model, thinking, menu_cursor, template_choice;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU, TEMPLATE_MENU } menu;
     char name[AGENT_NAME_CAP];
@@ -207,8 +209,9 @@ static struct {
     char existing_model[AGENT_MODEL_CAP];
     char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
     char preset_name[AGENT_NAME_CAP];
+    char skill_search[AGENT_NAME_CAP];
     size_t existing_harness;
-    Editor name_edit, threshold_edit, prompt_edit, preset_name_edit;
+    Editor name_edit, threshold_edit, prompt_edit, preset_name_edit, skill_search_edit;
 } agent_editor;
 static Chat_Settings settings;
 static struct {
@@ -449,6 +452,8 @@ void clanker_chat_shutdown(void) {
     aids_array_free(&file_scroll_areas);
     voice_cancel(&voice);
     close_folder_picker();
+    for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
+    for (size_t i = 0; i < COUNT_OF(skill_content); ++i) agent_content_clear(&skill_content[i]);
     agent_namespaces_destroy(manager);
     aids_string_builder_free(&history_delta);
     aids_string_builder_free(&transcript);
@@ -2310,10 +2315,9 @@ static void label(const char *text, int x, int cy, int size, Color color) {
     DrawTextEx(chat_fonts[size], text, (Vector2){x, cy - size / 2}, size, 0, color);
 }
 
-static const char *fit_label(const char *text, Font font, int width, int size) {
+static const char *fit_label_suffix(const char *text, Font font, int width, int size, const char *ellipsis) {
     if (width <= 0) return NULL;
     if (!font.texture.id || !*text) return text;
-    static const char ellipsis[] = "\xe2\x80\xa6";
     // MeasureTextEx sums glyph advances at zero spacing and uses the widest line.
     float limit = (width + 0.5f) * font.baseSize / size;
     float tail = MeasureTextEx(font, ellipsis, font.baseSize, 0).x;
@@ -2340,11 +2344,15 @@ static const char *fit_label(const char *text, Font font, int width, int size) {
     Aids_String_Slice prefix = aids_string_slice_from_parts((const unsigned char *)text, (size_t)(end - text));
     if (aids_string_builder_append_slice(&fitted_text, prefix) != AIDS_OK ||
         aids_string_builder_append_slice(&fitted_text, aids_string_slice_from_parts(
-            (const unsigned char *)ellipsis, sizeof ellipsis)) != AIDS_OK) {
+            (const unsigned char *)ellipsis, strlen(ellipsis) + 1)) != AIDS_OK) {
         notice = "Could not fit a label.";
         return NULL;
     }
     return (const char *)fitted_text.items.items;
+}
+
+static const char *fit_label(const char *text, Font font, int width, int size) {
+    return fit_label_suffix(text, font, width, size, "\xe2\x80\xa6");
 }
 
 static void fitted_label(const char *text, int x, int cy, int width, int size, Color color) {
@@ -2352,8 +2360,12 @@ static void fitted_label(const char *text, int x, int cy, int width, int size, C
     if (fitted) label(fitted, x, cy, size, color);
 }
 
+static const Rectangle *control_clip;
+
 static bool control_hover(Rectangle box, bool enabled) {
-    bool hover = enabled && CheckCollisionPointRec(GetMousePosition(), box);
+    Vector2 mouse = GetMousePosition();
+    bool hover = enabled && CheckCollisionPointRec(mouse, box) &&
+                 (!control_clip || CheckCollisionPointRec(mouse, *control_clip));
     over_control |= hover;
     return hover;
 }
@@ -2575,11 +2587,31 @@ static const char *folder_name(const char *path) {
     return *name ? name : path;
 }
 
+static void load_editor_content(void) {
+    editor_content_error[0] = '\0';
+    for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) {
+        agent_content_clear(&builtin_prompts[i]);
+        if (!agent_content_read(chat_resources, agent_prompt_templates[i].id, false, &builtin_prompts[i]) &&
+            !editor_content_error[0])
+            snprintf(editor_content_error, sizeof editor_content_error, "Could not load prompt %s.md.",
+                     agent_prompt_templates[i].id);
+    }
+    for (size_t i = 0; i < COUNT_OF(skill_content); ++i) {
+        agent_content_clear(&skill_content[i]);
+        if (!agent_content_read(chat_resources, agent_skills[i].id, true, &skill_content[i]) && !editor_content_error[0])
+            snprintf(editor_content_error, sizeof editor_content_error, "Could not load %s/SKILL.md.", agent_skills[i].id);
+    }
+}
+
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
+    load_editor_content();
     check_harnesses();
     settings.models_error = model_catalog_load(&settings.models);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
+    agent_editor.skill_picker = false;
+    agent_editor.body_scroll = 0;
+    agent_editor.skills = agent ? agent_namespaces_skills(manager, namespace_id, agent->id) : 0;
     agent_editor.template_choice = TEMPLATE_NONE;
     agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
     agent_editor.id = agent ? agent->id : 0;
@@ -2716,6 +2748,8 @@ static void submit_editor(void) {
         queued.compact_threshold = threshold;
         queued.auto_claim_todos = agent_editor.auto_claim_todos;
         queued.initial_prompt = agent_editor.initial_prompt;
+        queued.skills = agent_editor.skills;
+        queued.set_skills = true;
         memcpy(queued.name, name.str, name.len);
 
         snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
@@ -2752,13 +2786,14 @@ static const char *thinking_label(const char *level) {
     return level;
 }
 
-static const Agent_Prompt_Preset *prompt_template(const Agent_Prompt_Preset *saved, size_t index) {
-    return index < COUNT_OF(builtin_templates) ? &builtin_templates[index] : &saved[index - COUNT_OF(builtin_templates)];
+static const char *template_text(const Agent_Prompt_Preset *saved, size_t index) {
+    return index < AGENT_PROMPT_TEMPLATE_COUNT ? builtin_prompts[index].text :
+           saved[index - AGENT_PROMPT_TEMPLATE_COUNT].text;
 }
 
 static const char *template_label(const Agent_Prompt_Preset *saved, size_t index) {
-    const Agent_Prompt_Preset *entry = prompt_template(saved, index);
-    return index < COUNT_OF(builtin_templates) ? entry->name : TextFormat("%s (saved)", entry->name);
+    return index < AGENT_PROMPT_TEMPLATE_COUNT ? agent_prompt_templates[index].name :
+           TextFormat("%s (saved)", saved[index - AGENT_PROMPT_TEMPLATE_COUNT].name);
 }
 
 static void select_template(const Agent_Prompt_Preset *saved, size_t index, size_t count) {
@@ -2768,13 +2803,19 @@ static void select_template(const Agent_Prompt_Preset *saved, size_t index, size
         agent_editor.preset_name_edit = (Editor){.caret = length, .anchor = length};
         focus_agent_field(&agent_editor.preset_name_edit);
     } else {
-        const Agent_Prompt_Preset *entry = prompt_template(saved, index);
+        const char *text = template_text(saved, index);
+        if (!text) {
+            notice = "Could not load that prompt file.";
+            return;
+        }
         agent_editor.template_choice = TEMPLATE_FIRST + index;
-        size_t length = strlen(entry->text);
-        memcpy(agent_editor.initial_prompt, entry->text, length + 1);
+        size_t length = strlen(text);
+        memcpy(agent_editor.initial_prompt, text, length + 1);
         agent_editor.preset_name[0] = '\0';
-        if (index >= COUNT_OF(builtin_templates))
-            memcpy(agent_editor.preset_name, entry->name, strlen(entry->name) + 1);
+        if (index >= AGENT_PROMPT_TEMPLATE_COUNT) {
+            const char *name = saved[index - AGENT_PROMPT_TEMPLATE_COUNT].name;
+            memcpy(agent_editor.preset_name, name, strlen(name) + 1);
+        }
         agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
         focus_agent_field(&agent_editor.prompt_edit);
     }
@@ -2786,7 +2827,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool templates = agent_editor.menu == TEMPLATE_MENU;
     size_t preset_count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &preset_count);
-    size_t template_count = COUNT_OF(builtin_templates) + preset_count;
+    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + preset_count;
     size_t count = harness ? available_harness_count : templates ? template_count + 1 : model_count();
     if (!count) return;
     const int row_height = 30;
@@ -2874,7 +2915,7 @@ static void save_prompt_template(void) {
     for (size_t i = 0; i < count; ++i) {
         if (strlen(presets[i].name) != name.len || memcmp(presets[i].name, name.str, name.len)) continue;
         memcpy(agent_editor.preset_name, presets[i].name, name.len + 1);
-        agent_editor.template_choice = TEMPLATE_FIRST + COUNT_OF(builtin_templates) + i;
+        agent_editor.template_choice = TEMPLATE_FIRST + AGENT_PROMPT_TEMPLATE_COUNT + i;
         focus_agent_field(&agent_editor.prompt_edit);
         break;
     }
@@ -2884,8 +2925,8 @@ static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editab
     size_t count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &count);
     size_t choice = agent_editor.template_choice;
-    size_t template_count = COUNT_OF(builtin_templates) + count;
-    if (choice >= TEMPLATE_FIRST && strcmp(prompt_template(presets, choice - TEMPLATE_FIRST)->text,
+    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + count;
+    if (choice >= TEMPLATE_FIRST && strcmp(template_text(presets, choice - TEMPLATE_FIRST),
                                            agent_editor.initial_prompt) != 0 && agent_editor.menu != TEMPLATE_MENU)
         choice = agent_editor.template_choice = TEMPLATE_CUSTOM;
     bool custom = choice == TEMPLATE_CUSTOM;
@@ -2946,15 +2987,127 @@ static void draw_agent_delete(int bottom, bool accept) {
     }
 }
 
+static int attached_skill_rows(void) {
+    int rows = 0;
+    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i)
+        if (agent_editor.skills & (1u << i)) ++rows;
+    return rows;
+}
+
+static void skill_description(const char *text, int x, int center, int width) {
+    const char *fitted = fit_label_suffix(text, chat_fonts[SMALL_TEXT_SIZE], width, SMALL_TEXT_SIZE, "...");
+    if (fitted) label(fitted, x, center, SMALL_TEXT_SIZE, clanker_gruber.muted);
+}
+
+static void draw_attached_skills(int x, int y, int width, bool controls) {
+    int right = x + width;
+    DrawLine(x, y, right, y, clanker_gruber.border);
+    label("Skills", x, y + SKILLS_HEADER_HEIGHT / 2, DIALOG_LABEL_SIZE, clanker_gruber.muted);
+    const char *add = "+ Add skill";
+    int add_width = text_width(add, BUTTON_TEXT_SIZE) + 18;
+    if (action_button((Rectangle){right - add_width, y + 4, add_width, SKILLS_HEADER_HEIGHT - 8}, add,
+                      controls, BUTTON_NORMAL)) {
+        agent_editor.skill_picker = true;
+        agent_editor.skill_search[0] = '\0';
+        agent_editor.skill_search_edit = (Editor){.focused = true, .blink_start = GetTime()};
+        agent_editor.skill_scroll = 0;
+    }
+    y += SKILLS_HEADER_HEIGHT;
+    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
+        if (!(agent_editor.skills & (1u << i))) continue;
+        Rectangle row = {x, y, width, SKILL_ROW_HEIGHT};
+        bool hover = control_hover(row, controls);
+        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+        int cy = y + SKILL_ROW_HEIGHT / 2, name_width = width * 42 / 100;
+        fitted_label(agent_skills[i].name, x + 3, cy, name_width - 8, SMALL_TEXT_SIZE, clanker_gruber.accent);
+        skill_description(skill_content[i].description ? skill_content[i].description : "Skill file could not be read.", x + name_width, cy, width - name_width - 24);
+        label("\xc3\x97", right - 16, cy, SMALL_TEXT_SIZE, hover ? error_color : clanker_gruber.muted);
+        DrawLine(x, y + SKILL_ROW_HEIGHT - 1, right, y + SKILL_ROW_HEIGHT - 1, clanker_gruber.border);
+        if (click(hover)) agent_editor.skills &= ~(1u << i);
+        y += SKILL_ROW_HEIGHT;
+    }
+}
+
+static bool skill_matches(const char *text, Aids_String_Slice query) {
+    if (!query.len) return true;
+    for (const char *at = text; *at; ++at)
+        if (g_ascii_strncasecmp(at, (const char *)query.str, query.len) == 0) return true;
+    return false;
+}
+
+static void draw_agent_scrollbar(Rectangle area, int offset, int content_height) {
+    if (content_height <= (int)area.height) return;
+    Rectangle track = {area.x + area.width - 4, area.y, 3, area.height};
+    DrawRectangleRec(track, clanker_gruber.panel);
+    Rectangle thumb = track;
+    thumb.height = fmaxf(10, track.height * track.height / content_height);
+    thumb.y += (track.height - thumb.height) * offset / (content_height - area.height);
+    DrawRectangleRec(thumb, clanker_gruber.border);
+}
+
+static void draw_skill_picker(int bottom, bool controls) {
+    const int header = 42, search_height = 30, search_gap = 8, footer = 46, pad = 12;
+    int height = clamp(bottom - 24, 1, 396), width = editor_width();
+    int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
+    Rectangle dialog = {x, y, width, height};
+    bool close = draw_editor_header(dialog, bottom, header, "Add skills", NULL, controls);
+    Rectangle search = {x + pad, y + header + search_gap, width - 2 * pad, search_height};
+    editor_field(&agent_editor.skill_search_edit, agent_editor.skill_search, sizeof agent_editor.skill_search,
+                 "Find a skill", search, controls, controls, true);
+    Aids_String_Slice query = aids_string_slice_from_cstr(agent_editor.skill_search);
+    aids_string_slice_trim(&query);
+    size_t matches[AGENT_SKILL_COUNT], count = 0;
+    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
+        if (!(agent_editor.skills & (1u << i)) && skill_content[i].text &&
+            (skill_matches(agent_skills[i].name, query) || skill_matches(skill_content[i].description, query))) matches[count++] = i;
+    }
+    int footer_y = y + height - footer;
+    int results_y = (int)(search.y + search.height) + search_gap;
+    Rectangle results = {search.x, results_y, search.width, footer_y - results_y};
+    bool inside = controls && CheckCollisionPointRec(GetMousePosition(), results);
+    if (inside) agent_editor.skill_scroll -= (int)(GetMouseWheelMove() * SKILL_RESULT_HEIGHT);
+    int full_height = (int)count * SKILL_RESULT_HEIGHT;
+    agent_editor.skill_scroll = clamp(agent_editor.skill_scroll, 0,
+                                     full_height > results.height ? full_height - (int)results.height : 0);
+    BeginScissorMode((int)results.x, (int)results.y, (int)results.width, (int)results.height);
+    if (!count) label(agent_editor.skills == AGENT_SKILL_MASK ? "All skills attached." : "No matching skills.",
+                      (int)results.x + 4, (int)results.y + 16, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    for (size_t i = 0; i < count; ++i) {
+        const Agent_Content_Entry *skill = &agent_skills[matches[i]];
+        Rectangle row = {results.x, results.y + (int)i * SKILL_RESULT_HEIGHT - agent_editor.skill_scroll,
+                         results.width - 6, SKILL_RESULT_HEIGHT};
+        bool hover = control_hover(row, inside);
+        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+        fitted_label(skill->name, (int)row.x + 4, (int)row.y + 11, (int)row.width - 26,
+                     LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.text);
+        skill_description(skill_content[matches[i]].description, (int)row.x + 4, (int)row.y + 30, (int)row.width - 26);
+        label("+", (int)(row.x + row.width - 18), (int)row.y + SKILL_RESULT_HEIGHT / 2,
+              LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.muted);
+        DrawLine((int)row.x, (int)(row.y + row.height - 1), (int)(row.x + row.width),
+                 (int)(row.y + row.height - 1), clanker_gruber.border);
+        if (click(hover)) {
+            agent_editor.skills |= 1u << matches[i];
+            agent_editor.skill_search_edit.focused = true;
+        }
+    }
+    EndScissorMode();
+    draw_agent_scrollbar(results, agent_editor.skill_scroll, full_height);
+    DrawLine(x, footer_y, x + width, footer_y, clanker_gruber.border);
+    bool done = action_button((Rectangle){x + width - pad - 76, footer_y + 8, 76, footer - 16},
+                              "Done", controls, BUTTON_PRIMARY);
+    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
+    if (close || done || (controls && IsKeyPressed(KEY_ESCAPE))) agent_editor.skill_picker = false;
+}
+
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
     if (agent_editor.confirm_delete) {
         draw_agent_delete(bottom, accept_input && editable);
         return;
     }
-    bool menu_open = agent_editor.menu != NO_MENU;
-    bool controls = accept_input && editable && !menu_open;
-    if (accept_input && editable && IsKeyPressed(KEY_ESCAPE)) {
+    bool menu_open = agent_editor.menu != NO_MENU, picker_open = agent_editor.skill_picker;
+    bool controls = accept_input && editable && !menu_open && !picker_open;
+    if (accept_input && editable && !picker_open && IsKeyPressed(KEY_ESCAPE)) {
         if (!menu_open) {
             close_editor();
             return;
@@ -2975,11 +3128,22 @@ static void draw_editor(int bottom, bool accept_input) {
                  pad_bottom + status_space + footer;
     if (compact_fields) chrome -= label_row + field;
     int prompt_height = clamp(bottom - chrome - 8, 24, 88);
-    int height = chrome + prompt_height;
+    int skills_height = SKILLS_HEADER_HEIGHT + attached_skill_rows() * SKILL_ROW_HEIGHT + 8;
+    int content_height = chrome + prompt_height + skills_height;
+    int height = clamp(content_height, 1, bottom - 8);
     int w = editor_width(), x = (GetScreenWidth() - w) / 2;
     int y = clamp((bottom - height) / 2, 0, bottom);
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING, inner = right - left;
-    int first_y = y + header + label_row;
+    int actions_y = y + height - footer;
+    Rectangle body = {x + 1, y + header, w - 2, actions_y - pad_bottom - status_space - y - header};
+    Vector2 mouse = GetMousePosition();
+    int prompt_top = y + content_height - footer - pad_bottom - status_space - skills_height - prompt_height;
+    Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
+    bool prompt_owns_wheel = agent_editor.prompt_edit.focused && CheckCollisionPointRec(mouse, active_prompt);
+    if (controls && CheckCollisionPointRec(mouse, body) && !prompt_owns_wheel)
+        agent_editor.body_scroll -= (int)(GetMouseWheelMove() * 36);
+    agent_editor.body_scroll = clamp(agent_editor.body_scroll, 0, content_height - height);
+    int first_y = y + header + label_row - agent_editor.body_scroll;
     Rectangle harness = {left, first_y + field + label_row, inner, field};
     Rectangle model = {left, harness.y + field + label_row, inner, field};
     if (compact_fields) {
@@ -2988,11 +3152,12 @@ static void draw_editor(int bottom, bool accept_input) {
         model = (Rectangle){harness.x + harness.width + gap, harness.y, inner - harness.width - gap, field};
     }
     int effort_y = (int)model.y + field + label_row;
-    int actions_y = y + height - footer;
     Rectangle dialog = {x, y, w, height};
     const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
     const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
     bool closed = draw_editor_header(dialog, bottom, header, title, scope ? folder_name(scope) : NULL, controls);
+    BeginScissorMode((int)body.x, (int)body.y, (int)body.width, (int)body.height);
+    control_clip = editing.clip = &body;
 
     const char *threshold_label = "Auto-compact at";
     int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
@@ -3005,9 +3170,9 @@ static void draw_editor(int bottom, bool accept_input) {
         focus_agent_field(next);
     }
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
-                 (Rectangle){left, first_y, threshold_x - left - 12, field}, accept_input, controls, editable);
+                 (Rectangle){left, first_y, threshold_x - left - 12, field}, controls, controls, editable);
     editor_field(&agent_editor.threshold_edit, agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, "Off",
-                 (Rectangle){threshold_x, first_y, threshold_width, field}, accept_input, controls, editable);
+                 (Rectangle){threshold_x, first_y, threshold_width, field}, controls, controls, editable);
     label(threshold_label, threshold_x, first_y - label_gap - DIALOG_LABEL_SIZE / 2,
           DIALOG_LABEL_SIZE, clanker_gruber.muted);
     const struct { const char *name; int x, y; } fields[] = {
@@ -3073,6 +3238,11 @@ static void draw_editor(int bottom, bool accept_input) {
                            (Text_Buffer){.fixed = agent_editor.initial_prompt, .capacity = sizeof agent_editor.initial_prompt,
                                          .enter_inserts_newline = true},
                            "Optional", (Rectangle){left, prompt_y, inner, prompt_height}, controls, editable);
+    draw_attached_skills(left, prompt_y + prompt_height + 8, inner, controls);
+    control_clip = editing.clip = NULL;
+    EndScissorMode();
+    draw_agent_scrollbar(body, agent_editor.body_scroll, (int)body.height + content_height - height);
+    if (!status && editor_content_error[0]) status = editor_content_error;
     if (!status) status = unavailable;
     if (!status && agent_editor.id && h != agent_editor.existing_harness)
         status = "New harness starts a fresh session. Chat stays visible.";
@@ -3097,6 +3267,7 @@ static void draw_editor(int bottom, bool accept_input) {
                                   !agent_editor.prompt_edit.focused && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
+    if (agent_editor.skill_picker) draw_skill_picker(bottom, accept_input && editable && picker_open);
 }
 
 // State colors from the reference that are not in the shared palette.

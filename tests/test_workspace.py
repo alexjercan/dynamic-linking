@@ -29,12 +29,14 @@ CHAT_ACTIVATION_TIMEOUT = 30  # Includes compiling the chat fixture and loading 
 
 
 @contextmanager
-def start(work, display, label, state_home, *, home=None):
+def start(work, display, label, state_home, *, home=None, config_home=None):
     env = os.environ | {
         "DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
         "PATH": f"{work / 'fake-bin'}:{os.environ['PATH']}",
     }
     env.pop("WAYLAND_DISPLAY", None)
+    if config_home is not None:
+        env["XDG_CONFIG_HOME"] = str(config_home)
     assert (state_home is not None and Path(state_home).is_absolute()) or (home and home.is_absolute())
     if state_home is None:
         env.pop("XDG_STATE_HOME", None)

@@ -21,6 +21,7 @@ from test_reload import FIXTURES, send, wait_for
 
 
 LIST_AGENTS = "list_agents"
+LIST_SKILLS = "list_skills"
 SEND = "send_message"
 CREATE_AGENT = "create_agent"
 OPEN_FILE = "open_file"
@@ -158,6 +159,7 @@ def check_transport(client):
 def check_schema(client, pi_id, target):
     fields = {
         LIST_AGENTS: ({}, set()),
+        LIST_SKILLS: ({}, set()),
         SEND: ({"agent_id": "integer", "message": "string", "reply_to": "integer"}, {"agent_id", "message"}),
         CREATE_AGENT: ({"name": "string", "harness": None, "model_id": "string", "thinking": "string",
                         "provider": "string", "initial_prompt": "string"}, {"name", "harness", "model_id", "thinking"}),
@@ -184,7 +186,7 @@ def check_schema(client, pi_id, target):
     tools = client.post("tools/list", {})["result"]["tools"]
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
     by_name = {tool["name"]: tool for tool in tools}
-    readonly = {LIST_AGENTS, BACKGROUND_LIST, BACKGROUND_OUTPUT, TODO_LIST, TODO_GET}
+    readonly = {LIST_AGENTS, LIST_SKILLS, BACKGROUND_LIST, BACKGROUND_OUTPUT, TODO_LIST, TODO_GET}
     destructive = {DELETE_AGENT, BACKGROUND_STOP, TODO_DELETE}
     for name in by_name:
         expected = {"readOnlyHint": True} if name in readonly else {}
@@ -230,6 +232,7 @@ def check_schema(client, pi_id, target):
                 assert spec["type"] == kind
     for name, args in (
         (LIST_AGENTS, {"extra": True}), (LIST_AGENTS, []),
+        (LIST_SKILLS, {"agent_id": target}),
         (SEND, {"agent_id": target}), (SEND, {"agent_id": str(target), "message": "wrong ID type"}),
         (SEND, {"agent_id": target, "message": ""}),
         (SEND, {"agent_id": target, "message": "bad reply", "reply_to": 0}),

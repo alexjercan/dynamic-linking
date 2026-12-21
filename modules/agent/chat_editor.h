@@ -16,6 +16,7 @@ typedef struct {
     int line_height, cell_width;
     float animation_step;
     bool over_field;
+    const Rectangle *clip;
 } Editor_Context;
 
 typedef struct {

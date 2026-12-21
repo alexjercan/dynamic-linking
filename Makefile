@@ -25,8 +25,9 @@ VIDEO_CFLAGS = $(shell pkg-config --cflags mpv)
 VIDEO_LIBS = $(shell pkg-config --libs mpv)
 AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
 AGENT_PROTOCOL_SRC = $(addprefix modules/agent/,agent_protocol.c agent_protocol_launch.c agent_protocol_claude.c agent_protocol_pi.c agent_protocol_codex.c agent_protocol_acp.c)
-AGENT_SRC = modules/agent/agent_manager.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_review.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_review.h modules/agent/agent_review_page.h modules/agent/agent_todo.h modules/agent/platform.h
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_content.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_review.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_content.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_review.h modules/agent/agent_review_page.h modules/agent/agent_todo.h modules/agent/platform.h
+AGENT_CONTENT = $(wildcard skills/*/SKILL.md prompts/*.md)
 PI_EXTENSION = modules/agent/agent-mcp.ts
 AGY_POLICY_LINUX = modules/agent/agy-policy/linux/.agents/hooks.json
 AGY_POLICY_WINDOWS_DIR = modules/agent/agy-policy/windows/.agents
@@ -55,7 +56,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills
 
 .PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker
@@ -104,12 +105,14 @@ install-clanker: clanker-app
 	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
 	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'
 	install -Dm644 $(AGY_POLICY_LINUX) '$(DESTDIR)$(PREFIX)/share/clanker/$(AGY_POLICY_LINUX)'
+	@set -e; for file in $(AGENT_CONTENT); do install -Dm644 "$$file" '$(DESTDIR)$(PREFIX)/share/clanker/'"$$file"; done
 
 clanker-windows: $(WINDOWS_BIN)/clanker.exe
 	install -Dm644 assets/Iosevka-Term.ttf $(WINDOWS_SHARE)/assets/Iosevka-Term.ttf
 	install -Dm644 assets/Iosevka-LICENSE.md $(WINDOWS_SHARE)/assets/Iosevka-LICENSE.md
 	install -Dm644 $(PI_EXTENSION) $(WINDOWS_SHARE)/$(PI_EXTENSION)
 	install -Dm644 -t $(WINDOWS_SHARE)/$(AGY_POLICY_WINDOWS_DIR) $(AGY_POLICY_WINDOWS)
+	@set -e; for file in $(AGENT_CONTENT); do install -Dm644 "$$file" '$(WINDOWS_SHARE)/'"$$file"; done
 
 $(WINDOWS_LLHTTP_OBJ): build/windows/llhttp-%.o: $(WINDOWS_LLHTTP_DIR)/src/%.c $(WINDOWS_LLHTTP_DIR)/include/llhttp.h
 	mkdir -p build/windows

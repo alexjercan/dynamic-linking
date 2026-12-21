@@ -341,7 +341,8 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
         return;
     }
     Vector2 mouse = GetMousePosition();
-    bool hover = enabled && CheckCollisionPointRec(mouse, l->rect);
+    bool hover = enabled && CheckCollisionPointRec(mouse, l->rect) &&
+                 (!context->clip || CheckCollisionPointRec(mouse, *context->clip));
     bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     if (pressed) e->focused = e->dragging = hover;
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
@@ -394,7 +395,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     e->top = editor_clamp(e->top, 0, l->count - l->visible);
     e->left = multiline ? 0 : editor_clamp(e->left, editor_clamp(col - l->columns, 0, col), col);
     e->highlight = approach(e->highlight, enabled && e->focused ? 1.0f : hover ? 0.45f : 0.0f, context->animation_step);
-    context->over_field = enabled && CheckCollisionPointRec(mouse, l->rect);
+    context->over_field = hover;
 }
 
 static int editor_pixels(float scale, int pixels) {
@@ -407,7 +408,10 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
     Rectangle r = l->rect;
     int first_height = editor_first_height(context, l);
     int x = (int)r.x + FIELD_PADDING, y = (int)r.y + (first_height - font.baseSize) / 2;
-    BeginScissorMode(x, (int)r.y, (int)r.width - 2 * FIELD_PADDING, (int)r.height);
+    Rectangle clip = {x, r.y, r.width - 2 * FIELD_PADDING, r.height};
+    if (context->clip) clip = GetCollisionRec(clip, *context->clip);
+    if (clip.width <= 0 || clip.height <= 0) return;
+    BeginScissorMode((int)clip.x, (int)clip.y, (int)clip.width, (int)clip.height);
     if (!*text) DrawTextEx(font, placeholder, (Vector2){x, y}, font.baseSize, 0,
                            enabled ? clanker_gruber.muted : clanker_gruber.disabled);
     size_t start = editor_selection_start(e), end = editor_selection_end(e);
@@ -436,6 +440,8 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
         }
     }
     EndScissorMode();
+    if (context->clip) BeginScissorMode((int)context->clip->x, (int)context->clip->y,
+                                        (int)context->clip->width, (int)context->clip->height);
     if (l->count > l->visible) {
         float track = r.height - 4;
         float thumb = track * l->visible / l->count;

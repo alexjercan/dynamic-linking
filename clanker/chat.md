@@ -35,6 +35,32 @@ resend with the next request. The transcript marks **Initial instructions
 applied** and keeps the original request. A failed submission leaves the
 instructions pending. Clear the field and save to stop sending them.
 
+## Agent skills
+
+Use **Add skill** in Create Agent or Edit Agent. Search by name or
+description and click a result to attach it. The picker stays open so you
+can add more skills. Close it with **Done** or **X**. Click an attached row
+to remove that skill. **Create Agent** or **Save Changes** saves the
+selection for that agent.
+
+Skills and instruction templates are independent. Agents can read their
+attached playbooks with the Clanker MCP tool `list_skills`.
+
+### Edit the shipped files
+
+The app ships skills in `share/clanker/skills/<id>/SKILL.md` and the
+Planner, Worker, and Reviewer templates in `share/clanker/prompts/*.md`.
+To customize a file per user, copy it into the same relative path under
+`$XDG_CONFIG_HOME/clanker` (normally `~/.config/clanker` on Linux or
+`%LOCALAPPDATA%\clanker` on Windows). Keep the skill folder name and the
+frontmatter `name` unchanged. Use a single-line `description` and write
+the playbook below the frontmatter. Prompt files contain the instructions
+as plain Markdown. [GLib configuration directory](https://docs.gtk.org/glib/func.get_user_config_dir.html)
+
+Reopen Create Agent or Edit Agent to see file changes. The MCP tool reads
+the current skill files each time it runs. Agents keep their own copies of
+any prompt they have already saved.
+
 ## File attachments and previews
 
 For static HTML, ask the agent to open the file for browser review. Click

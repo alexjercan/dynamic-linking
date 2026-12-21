@@ -70,6 +70,9 @@
 #define ARG_INITIAL_PROMPT "initial_prompt"
 #define ARG_REPLY_TO AGENT_MCP_REPLY_ARG
 #define OUT_AGENTS "agents"
+#define OUT_SKILLS "skills"
+#define OUT_PLAYBOOK "playbook"
+#define OUT_DESCRIPTION "description"
 #define OUT_SELF "self_id"
 #define OUT_PARENT "parent_id"
 #define OUT_QUESTION "question_id"
@@ -116,6 +119,7 @@ typedef struct json_object Json;
 
 static const char server_instructions[] =
     "Clanker provides shared project to-dos, parallel delegation, and per-agent background jobs.\n\n"
+    "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n"
     "For multi-step work, call " TODO_LIST_TOOL " first and reuse a matching task or create one. "
     "Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n"
     "Parallelize independent work when it will save time. Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed. "
@@ -159,6 +163,7 @@ static const Tool_Field question_fields[] = {
 
 static const Tool_Spec tools[] = {
     { MCP_LIST, "List Clanker agents, including your own ID.", NULL, SCHEMA_READ_ONLY },
+    { AGENT_MCP_LIST_SKILLS_TOOL, "List your agent's attached skills and read their playbooks.", NULL, SCHEMA_READ_ONLY },
     { MCP_SEND, "Queue a message to another Clanker agent. "
       "When delegating, send the shared to-do ID and scope. Read assigned work with " TODO_GET_TOOL ". "
       "Use the received message ID as reply_to to link a reply. Does not wait for a reply.",
@@ -654,6 +659,33 @@ static bool read_todo_filter(Json *args, size_t count, Todo_Filter *filter) {
     return known == count;
 }
 
+static const char *list_skills(Json *result, uint32_t attached, const char *resources) {
+    Json *skills = json_object_new_array();
+    if (!skills) return "Could not allocate the attached skill list.";
+    if (json_object_object_add(result, OUT_SKILLS, skills) != 0) {
+        json_object_put(skills);
+        return "Could not allocate the attached skill list.";
+    }
+    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
+        if (!(attached & (1u << i))) continue;
+        const Agent_Content_Entry *skill = &agent_skills[i];
+        Agent_Content content = {0};
+        if (!agent_content_read(resources, skill->id, true, &content)) return "Could not load an attached SKILL.md.";
+        Json *item = json_object_new_object();
+        if (!item || json_object_array_add(skills, item) != 0) {
+            json_object_put(item);
+            agent_content_clear(&content);
+            return "Could not allocate the attached skill list.";
+        }
+        put_string(item, RPC_ID, skill->id);
+        put_string(item, MCP_NAME, skill->name);
+        put_string(item, OUT_DESCRIPTION, content.description);
+        put_string(item, OUT_PLAYBOOK, content.text);
+        agent_content_clear(&content);
+    }
+    return NULL;
+}
+
 /* Bad tool arguments return Invalid params, not a result from a partial action. */
 static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *params) {
     const char *name = string(get(params, MCP_NAME), 32);
@@ -665,7 +697,8 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     Json *data;
     Agent_Summary self;
     bool read_only = !strcmp(name, MCP_LIST) || !strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL) ||
-                     !strcmp(name, TODO_GET_TOOL) || !strcmp(name, TODO_LIST_TOOL);
+                     !strcmp(name, TODO_GET_TOOL) || !strcmp(name, TODO_LIST_TOOL) ||
+                     !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL);
     if (!read_only && agent_mcp_get(manager, caller, &self) && self.waiting) {
         return envelope(id, RPC_RESULT, tool_result(NULL, AGENT_STATUS_QUESTION));
     }
@@ -673,6 +706,12 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         if (count) goto invalid;
         data = json_object_new_object();
         error = list_agents(manager, caller, data);
+    } else if (strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) == 0) {
+        if (count) goto invalid;
+        const char *resources;
+        uint32_t attached = agent_mcp_skills(manager, caller, &resources);
+        data = json_object_new_object();
+        error = data ? list_skills(data, attached, resources) : "Could not allocate the attached skill list.";
     } else if (strcmp(name, MCP_SEND) == 0) {
         const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
         uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;

@@ -74,7 +74,7 @@ def test_prompts(work, display, state_home):
                 xdo("type", "--delay", "45", line)
 
         def choose_template(index):
-            click(320, 359)
+            click(320, 338)
             for _ in range(index):
                 key("Down")
             key("Return")
@@ -86,10 +86,10 @@ def test_prompts(work, display, state_home):
         type_text(PLANNER)
         choose_template(3)  # Custom follows the three built-in templates.
         type_text("Planner")
-        click(651, 359)  # Save the prompt already in the editor.
+        click(651, 338)  # Save the prompt already in the editor.
         saved = json.loads(store.read_text())
         assert saved["promptPresets"] == [{"name": "Planner", "text": PLANNER}], saved["promptPresets"]
-        click(655, 524)
+        click(655, 545)
         planner = until(lambda: (reply if (reply := agents()).count else None), "create Planner with instructions").id
         planner_mcp = Mcp(build, 0, "codex")
         assert inputs(build, planner_mcp, "turn/start") == []
@@ -97,7 +97,7 @@ def test_prompts(work, display, state_home):
         click(895, 76)
         type_text("Planner copy")
         choose_template(3)  # Saved Planner, distinct from the built-in Planner.
-        click(655, 524)
+        click(655, 545)
         until(lambda: agents().count == 2, "create a second agent from the saved preset")
         planner_copy = Mcp(build, 1, "codex").tool("list_agents", {})["self_id"]
 
@@ -105,8 +105,8 @@ def test_prompts(work, display, state_home):
         choose_template(3)
         key("ctrl+a")
         type_text(PLANNER_UPDATED)
-        click(651, 359)  # Editing a loaded template shows Custom with its name filled.
-        click(655, 524)
+        click(651, 338)  # Editing a loaded template shows Custom with its name filled.
+        click(655, 545)
         assert json.loads(store.read_text())["promptPresets"] == [{"name": "Planner", "text": PLANNER_UPDATED}]
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
         click(929, 115)
@@ -186,7 +186,7 @@ def test_prompts(work, display, state_home):
         click(895, 76)
         type_text("Restored template")
         choose_template(3)
-        click(655, 524)
+        click(655, 545)
         restored = until(lambda: (reply if (reply := agents()).count == 5 else None), "create from reopened templates").id
         restored_client = Mcp(build, resumed_at + 2, "codex")
         turn(restored_client, restored, "Reopened workspace request",
@@ -195,7 +195,7 @@ def test_prompts(work, display, state_home):
         for index, template in enumerate((BUILTIN_PLANNER, BUILTIN_WORKER, BUILTIN_REVIEWER)):
             click(929, 271)  # Edit the last agent in the project.
             choose_template(index)
-            click(655, 524)
+            click(655, 545)
             request_text = f"Default template {index}"
             turn(restored_client, restored, request_text, combined(template, request_text), kind="turn/start")
 

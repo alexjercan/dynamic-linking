@@ -9,6 +9,7 @@
 
 #define AGENT_MCP_NAME "clanker"
 #define AGENT_MCP_LIST_TOOL "list_agents"
+#define AGENT_MCP_LIST_SKILLS_TOOL "list_skills"
 #define AGENT_MCP_SEND_TOOL "send_message"
 #define AGENT_MCP_CREATE_TOOL "create_agent"
 #define AGENT_MCP_EDIT_TOOL "edit_agent"
@@ -49,6 +50,7 @@ const char *agent_mcp_open_file(Agent_Manager *, uint32_t caller, const char *pa
 const char *agent_mcp_create(Agent_Manager *, uint32_t sender, const Agent_Request *,
                              uint32_t *id);
 bool agent_mcp_get(Agent_Manager *, uint32_t id, Agent_Summary *);
+uint32_t agent_mcp_skills(Agent_Manager *, uint32_t caller, const char **resources);
 const char *agent_mcp_edit(Agent_Manager *, const Agent_Request *);
 const char *agent_mcp_ask(Agent_Manager *, uint32_t id, Agent_Question *);
 const char *agent_mcp_delete(Agent_Manager *, uint32_t id);

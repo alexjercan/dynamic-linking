@@ -46,7 +46,8 @@ class Request(Structure):
                 ("history_id", c_uint32), ("history_at", c_uint64),
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
-                ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p)]
+                ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p),
+                ("skills", c_uint32), ("set_skills", c_uint32)]
 
 
 class Summary(Structure):
@@ -145,7 +146,7 @@ def package_flags(work, *packages):
 
 def register_chat(app, work, source, compiler_prefix=()):
     runtime = [AGENT_MODULE / name for name in (
-        "agent_manager.c", "agent_protocol.c", "agent_protocol_launch.c", "agent_protocol_claude.c",
+        "agent_manager.c", "agent_content.c", "agent_protocol.c", "agent_protocol_launch.c", "agent_protocol_claude.c",
         "agent_protocol_pi.c", "agent_protocol_codex.c", "agent_protocol_acp.c",
         "agent_mcp.c", "agent_mcp_http.c", "agent_background.c", "agent_review.c", "agent_todo.c",
         "agent_workspace.c", "platform_process_linux.c", "platform_file_linux.c", "platform_socket_linux.c",
@@ -154,7 +155,7 @@ def register_chat(app, work, source, compiler_prefix=()):
     )]
     watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
         "agent_protocol.h", "agent_protocol_internal.h", "agent_mcp.h", "agent_mcp_http.h", "agent_background.h", "agent_review.h", "agent_review_page.h", "agent_todo.h", "agent-mcp.ts", "voice_capture.h",
-        "agent_workspace.h", "platform.h", "voice_recorder.h", "voice_transcribe.h", "connections.h", "model_catalog.h", "chat.h",
+        "agent_workspace.h", "agent_content.h", "platform.h", "voice_recorder.h", "voice_transcribe.h", "connections.h", "model_catalog.h", "chat.h",
         "chat_editor.h", "chat_settings.h", "chat_markdown.h", "chat_tool.h", "chat_file.h", "chat_video.h",
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
     if source == CHAT_FIXTURE:
@@ -496,6 +497,8 @@ def test_chat(work, display, state_home):
 def prepare_chat_workspace(work):
     copy_loader(work)
     shutil.copytree(ROOT / AGENT_MODULE, work / AGENT_MODULE)
+    for folder in ("skills", "prompts"):
+        shutil.copytree(ROOT / folder, work / folder)
     (work / CHAT_FIXTURE).parent.mkdir(parents=True)
     shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)
     shutil.copyfile(FIXTURES / "resize_window.c", work / "resize_window.c")

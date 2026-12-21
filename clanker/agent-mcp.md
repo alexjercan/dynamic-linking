@@ -10,6 +10,7 @@ registration. The loader does not register Agents or start its listener.
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `list_agents` | None | Your `self_id` and the registry of Clanker agents, with their `agent_id`, name, harness, model provider, model ID, thinking level, and state. |
+| `list_skills` | None | Your attached `skills`, with each skill's ID, name, description, and playbook. |
 | `send_message` | `agent_id`, `message`, optional `reply_to` | A `message_id` and `queued`. This is not a delivery or reply receipt. |
 | `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider`, `initial_prompt` | A new `agent_id` and `created`. |
 | `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider`, `initial_prompt` | The same `agent_id` and `edited`. |
