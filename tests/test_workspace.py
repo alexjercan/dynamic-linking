@@ -25,7 +25,6 @@ CONFIGS = {
 }
 FIRST = b"First turn before shutdown"
 NEXT = b"First turn after reopening"
-CHAT_ACTIVATION_TIMEOUT = 30  # Includes compiling the chat fixture and loading its fonts.
 
 
 @contextmanager
@@ -51,7 +50,7 @@ def start(work, display, label, state_home, *, home=None, config_home=None):
         try:
             wait_for(app, log, "Ready:")
             register_chat(app, work, CHAT_FIXTURE)
-            wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 1", timeout=CHAT_ACTIVATION_TIMEOUT)
+            wait_for(app, log, f"{CHAT_FIXTURE}: Activated generation 1")
             yield app, log
             send(app, f"unregister {CHAT_FIXTURE}\n")
             wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")

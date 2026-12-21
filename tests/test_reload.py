@@ -21,7 +21,10 @@ def copy_loader(work):
         shutil.copyfile(ROOT / name, target)
 
 
-def wait_for(pid, log, message, start=0, *, timeout=10):
+BUILD_TIMEOUT = 30  # Most waits include compiling the chat module and loading its fonts.
+
+
+def wait_for(pid, log, message, start=0, *, timeout=BUILD_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and pid.poll() is None:
         text = log.read_text(errors="replace") if log.exists() else ""
