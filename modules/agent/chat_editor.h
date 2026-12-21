@@ -23,6 +23,7 @@ typedef struct {
     size_t capacity;
     Aids_String_Builder *grow;
     const char *read_only;
+    bool enter_inserts_newline;
 } Text_Buffer;
 
 typedef struct {

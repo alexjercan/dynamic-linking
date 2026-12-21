@@ -60,7 +60,7 @@ const char *protocol_safe_error(const Agent_Protocol *p, const char *message);
 bool protocol_fail(Agent_Protocol *p, const char *message);
 bool protocol_send_frame(Agent_Protocol *p, Json *frame);
 void protocol_ready(Agent_Protocol *p);
-void protocol_done(Agent_Protocol *p, bool cancelled);
+void protocol_done(Agent_Protocol *p, bool cancelled, bool completed);
 void protocol_compact_done(Agent_Protocol *p, bool confirmed, const char *detail);
 void protocol_control_error(Agent_Protocol *p, bool cancel_rejected, const char *message);
 void protocol_text(Agent_Protocol *p, const char *value, bool append);

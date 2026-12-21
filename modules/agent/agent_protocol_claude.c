@@ -212,7 +212,7 @@ void protocol_claude_line(Agent_Protocol *p, Json *frame)
         const char *result = protocol_field(frame, CLAUDE_KEY_RESULT);
         const char *reason = protocol_field(frame, CLAUDE_KEY_TERMINAL_REASON);
         if (p->cancel_requested && (protocol_eq(reason, CLAUDE_ABORTED_STREAMING) || protocol_eq(reason, CLAUDE_ABORTED_TOOLS))) {
-            protocol_done(p, true);
+            protocol_done(p, true, false);
         } else if (json_object_get_boolean(protocol_get(frame, CLAUDE_KEY_IS_ERROR)) ||
             !protocol_eq(protocol_field(frame, CLAUDE_KEY_SUBTYPE), CLAUDE_SUBTYPE_SUCCESS)) {
             protocol_fail(p, claude_result_error(frame));
@@ -224,7 +224,7 @@ void protocol_claude_line(Agent_Protocol *p, Json *frame)
             }
             p->io.usage(p->io.context, p->state.claude.used, capacity);
             if (!p->turn_has_text) protocol_text(p, result, false);
-            protocol_done(p, false);
+            protocol_done(p, false, true);
         }
     }
 }

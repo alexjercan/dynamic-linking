@@ -283,7 +283,7 @@ def test_todo_claim(work, display, state_home):
         until(lambda: b"Partial answer" in request(build, GET, first).transcript, "busy worker")
         xdo("windowfocus", window)
         click(929, 115)  # Edit the first agent.
-        click(630, 392)  # Enable Auto-claim to-dos.
+        click(630, 286)  # Enable Auto-claim to-dos.
         xdo("keydown", "Return", "sleep", "0.10", "keyup", "Return")
         until(lambda: request(build, GET, first).agent(first).auto_claim_todos, "save the worker setting")
         assert task(held)["status"] == "pending"

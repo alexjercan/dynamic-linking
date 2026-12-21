@@ -13,6 +13,7 @@
 #include "platform.h"
 
 #include <errno.h>
+#include <glib.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <openssl/crypto.h>
@@ -32,6 +33,10 @@
 #define CLI_TEXT_FRAME_RESERVE 4096
 #define PROMPT_TOO_LARGE "Text is too large to send to the provider CLI."
 #define PROMPT_ALLOCATION_FAILED "Could not allocate the prompt."
+#define INITIAL_PROMPT_INVALID "Initial instructions must be valid UTF-8 text of at most 4096 bytes."
+#define INITIAL_PROMPT_HEADER "Initial instructions for this agent:\n"
+#define INITIAL_PROMPT_REQUEST "\n\nRequest:\n"
+#define INITIAL_PROMPT_APPLIED "Initial instructions applied"
 #define ANSWER_INCOMPLETE "Answer each question before submitting."
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
@@ -68,7 +73,7 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_NOTIFICATION, ROW_REVIEW } History_Kind;
+               ROW_NOTIFICATION, ROW_REVIEW, ROW_TODO_IN } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
@@ -80,7 +85,7 @@ static const char *const history_prefix[] = {
 typedef struct {
     History_Kind kind;
     size_t tool;
-    uint64_t serial, sender_serial;
+    uint64_t serial, sender_serial, initial_prompt_revision;
     uint32_t sender, target, reply_to;
     char *peer_key;
     Agent_Tool_State peer_state;
@@ -120,6 +125,11 @@ typedef struct {
 #define STATE_TRANSCRIPT "transcript"
 #define STATE_PARENT "parentId"
 #define STATE_COLLAPSED "collapsed"
+#define STATE_INITIAL_PROMPT "initialPrompt"
+#define STATE_PROMPT_TEXT "text"
+#define STATE_PROMPT_REVISION "revision"
+#define STATE_PROMPT_APPLIED "appliedRevision"
+#define STATE_PROMPT_PRESETS "promptPresets"
 
 struct Agent_Manager {
     Aids_Array agents;
@@ -131,6 +141,8 @@ struct Agent_Manager {
     Agent_Mcp_Http *mcp;
     Agent_Reviews *reviews;
     Agent_Workspace workspace;
+    Agent_Prompt_Preset presets[AGENT_PRESET_LIMIT];
+    size_t preset_count;
 };
 
 typedef struct {
@@ -164,6 +176,8 @@ typedef struct {
     bool resume, resuming;
     bool start_on_select;
     char session_id[AGENT_SESSION_CAP];
+    char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
+    uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
     int64_t last_output;
     Aids_String_Builder line;    // Partial CLI output line.
@@ -311,6 +325,15 @@ static bool append_peer_record(Aids_String_Builder *dst, const History_Row *row)
         append_slice(dst, aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return true;
     dst->items.count = start;
     return false;
+}
+
+static void initial_prompt_delivered(Agent *a, uint64_t revision) {
+    if (!revision) return;
+    if (revision == a->prompt_revision) a->applied_revision = revision;
+    Tool_Call call = {.serial = ++a->tool_serial, .state = AGENT_TOOL_COMPLETE,
+                      .elapsed_ms = -1, .duration_ms = -1};
+    snprintf(call.name, sizeof call.name, "%s", INITIAL_PROMPT_APPLIED);
+    if (!append_tool(&a->transcript, &call, false, a->info.provider)) history_error(a);
 }
 
 static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
@@ -617,10 +640,13 @@ static void steer_delivered(void *context) {
     if (head->kind == ROW_PEER_IN) settle_peer_send(a, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
     if (a->review_delivery.steer_id && head->request_id == a->review_delivery.steer_id)
         a->review_delivery.result = REVIEW_SENT;
+    if (head->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
+    initial_prompt_delivered(a, head->initial_prompt_revision);
     remove_steering_row(a, 0);
 }
 
 static void free_steering_row(Agent *a, History_Row *row) {
+    if (row->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
     if (row->kind == ROW_PEER_IN) settle_peer_send(a, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
     if (a->review_delivery.steer_id && row->request_id == a->review_delivery.steer_id)
         a->review_delivery.result = REVIEW_FAILED;
@@ -674,21 +700,41 @@ static int64_t now_ms(void) {
 }
 
 static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer, History_Kind origin, History_Row *peer) {
+    Aids_String_Builder combined = {.items.item_size = 1};
+    const char *outgoing = prompt;
+    uint64_t revision = a->prompt_revision;
+    bool apply = origin != ROW_NOTIFICATION && a->initial_prompt[0] &&
+                 revision != a->applied_revision && revision != a->turn_revision &&
+                 revision != a->steering_revision;
+    if (apply) {
+        bool built = append_text(&combined, INITIAL_PROMPT_HEADER) && append_text(&combined, a->initial_prompt) &&
+                     append_text(&combined, INITIAL_PROMPT_REQUEST) && append_text(&combined, prompt) &&
+                     aids_string_builder_appendc(&combined, '\0') == AIDS_OK;
+        const char *error = !built ? PROMPT_ALLOCATION_FAILED :
+            !prompt_fits((const char *)combined.items.items) ? PROMPT_TOO_LARGE : NULL;
+        if (error) {
+            aids_string_builder_free(&combined);
+            return error;
+        }
+        outgoing = (const char *)combined.items.items;
+    }
     size_t start = a->transcript.items.count;
     bool recorded;
     if (peer && steer) {
         recorded = aids_array_append(&a->steering, peer) == AIDS_OK;
         if (recorded) peer->text = (Aids_String_Builder){0};
     } else if (peer) recorded = append_peer_record(&a->transcript, peer);
-    else recorded = origin == ROW_NOTIFICATION || (steer ? add_text_row(&a->steering, origin, prompt) :
+    else recorded = origin == ROW_NOTIFICATION || origin == ROW_TODO_IN || (steer ? add_text_row(&a->steering, origin, prompt) :
                     append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt)));
     if (!recorded) {
+        aids_string_builder_free(&combined);
         history_error(a);
         return HISTORY_ERROR;
     }
     History_Row *pending = steer ? (History_Row *)a->steering.items + a->steering.count - 1 : NULL;
-    bool sent = pending ? agent_protocol_steer(&a->protocol, prompt, &pending->request_id) :
-                agent_protocol_prompt(&a->protocol, prompt);
+    bool sent = pending ? agent_protocol_steer(&a->protocol, outgoing, &pending->request_id) :
+                agent_protocol_prompt(&a->protocol, outgoing);
+    aids_string_builder_free(&combined);
     if (!sent) {
         if (pending) {
             aids_string_builder_free(&pending->text);
@@ -696,6 +742,10 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
         } else a->transcript.items.count = start;
         return a->failed ? a->status : PROMPT_NOT_SENT;
     }
+    if (apply && pending) {
+        pending->initial_prompt_revision = revision;
+        a->steering_revision = revision;
+    } else if (apply) a->turn_revision = revision;
     if (pending) redact_history(a, &pending->text, 0);
     else redact_history(a, &a->transcript, start);
     a->resume = true;
@@ -709,8 +759,10 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, Histo
     return submit_prompt_record(a, prompt, steer, origin, NULL);
 }
 
-static void done(void *context, bool cancelled) {
+static void done(void *context, bool cancelled, bool completed) {
     Agent *a = context;
+    if (completed) initial_prompt_delivered(a, a->turn_revision);
+    a->turn_revision = 0;
     a->resuming = false;
     if (cancelled && !a->question.id) {
         if (last_row(a) && last_row(a)->kind == ROW_ASSISTANT) answer(a, "\n", true);
@@ -740,6 +792,7 @@ static void finish_compaction(Agent *a, Agent_Tool_State state, const char *deta
 
 static void compacted(void *context, bool confirmed, const char *detail) {
     Agent *a = context;
+    if (confirmed && a->initial_prompt[0]) ++a->prompt_revision;
     finish_compaction(a, confirmed ? AGENT_TOOL_COMPLETE : AGENT_TOOL_FAILED, detail);
     if (!a->failed) status(a, AGENT_STATUS_READY);
 }
@@ -802,6 +855,7 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 }
 
 static void stop_agent(Agent *a) {
+    a->turn_revision = 0;
     if (!a->question.id) drop_peer_queue(a);
     finish_handoff(a, AGENT_TOOL_FAILED);
     if (a->info.busy == AGENT_COMPACTING) {
@@ -1148,7 +1202,7 @@ static void dispatch_todo(Agent *a, int64_t now) {
             redact_history(a, &a->transcript, start);
             snprintf(prompt, sizeof prompt, TODO_AUTO_PROMPT, id);
             a->protocol.io = protocol_io(a);
-            error = submit_prompt(a, prompt, false, ROW_NOTIFICATION);
+            error = submit_prompt(a, prompt, false, ROW_TODO_IN);
             a->protocol.io = (Agent_Protocol_IO){0};
         } else {
             history_error(a);
@@ -1202,6 +1256,22 @@ static bool config_changed(const Agent *a, const Agent_Request *r) {
            strcmp(a->info.thinking, r->thinking) != 0;
 }
 
+static bool valid_initial_prompt(const char *text) {
+    if (!text) return true;
+    size_t length = strnlen(text, AGENT_INITIAL_PROMPT_CAP);
+    if (length == AGENT_INITIAL_PROMPT_CAP || !g_utf8_validate(text, (gssize)length, NULL)) return false;
+    for (const unsigned char *c = (const unsigned char *)text; *c; ++c) {
+        if ((*c < ' ' && *c != '\t' && *c != '\r' && *c != '\n') || *c == 127) return false;
+    }
+    return true;
+}
+
+static void set_initial_prompt(Agent *a, const char *text) {
+    if (!text || !strcmp(a->initial_prompt, text)) return;
+    memcpy(a->initial_prompt, text, strlen(text) + 1);
+    ++a->prompt_revision;
+}
+
 static Agent *find_agent(const Aids_Array *agents, uint32_t id) {
     Agent **items = (Agent **)agents->items;
     for (size_t i = 0; i < agents->count; ++i) {
@@ -1217,6 +1287,7 @@ static const char *validate_create(const Agent_Manager *manager, const Agent_Req
     if (!submitted_name(r->name).len) return INVALID_AGENT_NAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
+    if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     return NULL;
 }
 
@@ -1238,6 +1309,7 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     set_name(a, submitted_name(r->name));
     set_config(a, r);
     set_threshold(a, r->compact_threshold);
+    set_initial_prompt(a, r->initial_prompt);
     a->info.auto_claim_todos = r->auto_claim_todos != 0;
     status(a, AGENT_STATUS_STOPPED);
     return a;
@@ -1249,6 +1321,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!name.len) return INVALID_AGENT_NAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
+    if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     bool restart = config_changed(a, r);
     if (restart && (a->info.busy || a->question.id || a->opening_prompt))
         return "Cannot change configuration while the agent is working or waiting for an answer.";
@@ -1258,6 +1331,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     }
     set_name(a, name);
     set_threshold(a, r->compact_threshold);
+    set_initial_prompt(a, r->initial_prompt);
     a->info.auto_claim_todos = r->auto_claim_todos != 0;
     a->todo_dispatch_failed = false;
     if (restart) {
@@ -1269,6 +1343,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
         if (!same_harness) {
             a->resume = false;
             a->session_id[0] = '\0';
+            if (a->initial_prompt[0]) ++a->prompt_revision;
         }
         status(a, AGENT_STATUS_STOPPED);
         if (running) start_agent(a);
@@ -1750,6 +1825,34 @@ static bool read_text(Json *entry, const char *key, char *out, size_t capacity) 
     return true;
 }
 
+static bool load_prompt_presets(Agent_Manager *manager, Json *state) {
+    Json *presets;
+    if (!json_object_object_get_ex(state, STATE_PROMPT_PRESETS, &presets)) return true;
+    if (!json_object_is_type(presets, json_type_array) ||
+        json_object_array_length(presets) > AGENT_PRESET_LIMIT) return false;
+    for (size_t i = 0; i < json_object_array_length(presets); ++i) {
+        Json *entry = json_object_array_get_idx(presets, i);
+        Agent_Prompt_Preset *preset = &manager->presets[i];
+        if (!read_text(entry, STATE_NAME, preset->name, sizeof preset->name) ||
+            !read_text(entry, STATE_PROMPT_TEXT, preset->text, sizeof preset->text) ||
+            submitted_name(preset->name).len != strlen(preset->name) || !preset->name[0] ||
+            !g_utf8_validate(preset->name, -1, NULL) || !preset->text[0] || !valid_initial_prompt(preset->text)) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(preset->name, manager->presets[j].name)) return false;
+        ++manager->preset_count;
+    }
+    return true;
+}
+
+static bool load_initial_prompt(Agent *a, Json *entry) {
+    Json *prompt;
+    if (!json_object_object_get_ex(entry, STATE_INITIAL_PROMPT, &prompt)) return true;
+    return read_text(prompt, STATE_PROMPT_TEXT, a->initial_prompt, sizeof a->initial_prompt) &&
+           a->initial_prompt[0] && valid_initial_prompt(a->initial_prompt) &&
+           read_uint(prompt, STATE_PROMPT_REVISION, INT64_MAX - 1, &a->prompt_revision) && a->prompt_revision &&
+           read_uint(prompt, STATE_PROMPT_APPLIED, a->prompt_revision, &a->applied_revision);
+}
+
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return true;
     uint64_t version, selected, last_id, last_message;
@@ -1758,7 +1861,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         !read_uint(state, STATE_SELECTED, UINT32_MAX, &selected) ||
         !read_uint(state, STATE_LAST_ID, UINT32_MAX, &last_id) ||
         !read_uint(state, STATE_LAST_MESSAGE, UINT32_MAX, &last_message) ||
-        !json_object_is_type(agents, json_type_array) || json_object_array_length(agents) > AGENT_LIMIT) return false;
+        !json_object_is_type(agents, json_type_array) || json_object_array_length(agents) > AGENT_LIMIT ||
+        !load_prompt_presets(manager, state)) return false;
     for (size_t i = 0; i < json_object_array_length(agents); ++i) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
         Agent_Request r = {0};
@@ -1783,7 +1887,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         r.auto_claim_todos = json_object_get_boolean(auto_claim);
         if (validate_create(manager, &r)) return false;
         Agent *a = create_agent(manager, &r, (uint32_t)id);
-        if (!a || !append_slice(&a->transcript,
+        if (!a || !load_initial_prompt(a, entry) || !append_slice(&a->transcript,
                                 aids_string_slice_from_parts((const unsigned char *)transcript, length))) return false;
         a->tool_serial = serial;
         a->info.parent_id = (uint32_t)parent;
@@ -1818,6 +1922,35 @@ static bool put(Json *entry, const char *key, Json *value) {
     return false;
 }
 
+static bool save_initial_prompt(Json *entry, const Agent *a) {
+    if (!a->initial_prompt[0]) return true;
+    Json *prompt = json_object_new_object();
+    if (prompt && put(prompt, STATE_PROMPT_TEXT, json_object_new_string(a->initial_prompt)) &&
+        put(prompt, STATE_PROMPT_REVISION, json_object_new_uint64(a->prompt_revision)) &&
+        put(prompt, STATE_PROMPT_APPLIED, json_object_new_uint64(a->applied_revision)))
+        return put(entry, STATE_INITIAL_PROMPT, prompt);
+    json_object_put(prompt);
+    return false;
+}
+
+static bool save_prompt_presets(Json *state, const Agent_Manager *manager) {
+    if (!manager->preset_count) return true;
+    Json *presets = json_object_new_array();
+    if (!presets) return false;
+    for (size_t i = 0; i < manager->preset_count; ++i) {
+        const Agent_Prompt_Preset *preset = &manager->presets[i];
+        Json *entry = json_object_new_object();
+        if (!entry || !put(entry, STATE_NAME, json_object_new_string(preset->name)) ||
+            !put(entry, STATE_PROMPT_TEXT, json_object_new_string(preset->text)) ||
+            json_object_array_add(presets, entry) != 0) {
+            json_object_put(entry);
+            json_object_put(presets);
+            return false;
+        }
+    }
+    return put(state, STATE_PROMPT_PRESETS, presets);
+}
+
 static bool save_agent(Json *agents, const Agent *a) {
     Json *entry = json_object_new_object();
     const char *transcript = a->transcript.items.count ? (const char *)a->transcript.items.items : "";
@@ -1833,6 +1966,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_AUTO_CLAIM_TODOS, json_object_new_boolean(a->info.auto_claim_todos)) &&
         put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
+        save_initial_prompt(entry, a) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
                      put(entry, STATE_SESSION, json_object_new_boolean(false))) &&
         json_object_array_add(agents, entry) == 0) return true;
@@ -1847,7 +1981,8 @@ static bool save_project(Agent_Manager *manager, const Todo_Tree *todos, uint32_
         !put(state, STATE_SELECTED, json_object_new_uint64(selected)) ||
         !put(state, STATE_TODOS, todo_save(todos)) ||
         !put(state, STATE_LAST_ID, json_object_new_uint64(manager->last_id)) ||
-        !put(state, STATE_LAST_MESSAGE, json_object_new_uint64(manager->last_message))) goto failed;
+        !put(state, STATE_LAST_MESSAGE, json_object_new_uint64(manager->last_message)) ||
+        !save_prompt_presets(state, manager)) goto failed;
     Json *agents = json_field(state, STATE_AGENTS);
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
@@ -2062,6 +2197,45 @@ const char *agent_namespaces_todo_change(Agent_Namespaces *spaces, uint32_t ns, 
 static Agent *namespace_agent(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
     Namespace *folder = namespace_at(spaces, ns);
     return folder && folder->manager ? find_agent(&folder->manager->agents, id) : NULL;
+}
+
+const char *agent_namespaces_initial_prompt(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
+    const Agent *agent = namespace_agent(spaces, ns, id);
+    return agent ? agent->initial_prompt : "";
+}
+
+const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *spaces, uint32_t ns, size_t *count) {
+    Namespace *folder = namespace_at(spaces, ns);
+    Agent_Manager *manager = folder ? folder->manager : NULL;
+    *count = manager ? manager->preset_count : 0;
+    return manager ? manager->presets : NULL;
+}
+
+const char *agent_namespaces_save_preset(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *text) {
+    Namespace *folder = namespace_at(spaces, ns);
+    Agent_Manager *manager = folder ? folder->manager : NULL;
+    if (!manager) return "Project is not open.";
+    Aids_String_Slice label = submitted_name(name);
+    if (!label.len || label.len >= AGENT_NAME_CAP || !g_utf8_validate(name, -1, NULL))
+        return "Enter a non-blank preset name on one line.";
+    if (!text || !*text) return "Enter initial instructions before saving a preset.";
+    if (!valid_initial_prompt(text)) return INITIAL_PROMPT_INVALID;
+    size_t i = 0;
+    for (; i < manager->preset_count; ++i) {
+        const char *existing = manager->presets[i].name;
+        if (strlen(existing) == label.len && !memcmp(existing, label.str, label.len)) break;
+    }
+    if (i == AGENT_PRESET_LIMIT) return "This project has reached the maximum of 16 presets.";
+    Agent_Prompt_Preset *preset = &manager->presets[i], previous = *preset;
+    bool added = i == manager->preset_count;
+    memcpy(preset->name, label.str, label.len);
+    preset->name[label.len] = '\0';
+    memcpy(preset->text, text, strlen(text) + 1);
+    manager->preset_count += added;
+    if (save_state(manager)) return NULL;
+    *preset = previous;
+    manager->preset_count -= added;
+    return "Could not save the initial instructions preset.";
 }
 
 const char *agent_namespaces_open_review(Agent_Namespaces *spaces, uint32_t ns, uint32_t worker, const char *path) {

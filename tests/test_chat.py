@@ -46,7 +46,7 @@ class Request(Structure):
                 ("history_id", c_uint32), ("history_at", c_uint64),
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
-                ("auto_claim_todos", c_uint32)]
+                ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p)]
 
 
 class Summary(Structure):
@@ -78,10 +78,11 @@ def request(path, command, id=0, **kwargs):
     response = path / REPLY_FILE
     assert not response.exists(), "Unconsumed chat reply"
     answers = kwargs.pop("answers", (QuestionAnswer * 3)())
-    texts = [kwargs.pop("prompt", b""), *(answer.text or b"" for answer in answers)]
+    initial_prompt = kwargs.pop("initial_prompt", None)
+    texts = [kwargs.pop("prompt", b""), *(answer.text or b"" for answer in answers), initial_prompt or b""]
     assert all(b"\0" not in text for text in texts)
     wire_answers = (QuestionAnswer * 3)(*(QuestionAnswer(answer.choices) for answer in answers))
-    header = Request(command, id, answers=wire_answers, **kwargs)
+    header = Request(command, id, answers=wire_answers, initial_prompt=b"" if initial_prompt is not None else None, **kwargs)
     publish(path / REQUEST_FILE, bytes(header) + b"\0".join(texts) + b"\0")
     until(response.exists, f"chat reply to command {command}, agent {id}")
     data = response.read_bytes()

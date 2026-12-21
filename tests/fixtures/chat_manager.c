@@ -87,7 +87,7 @@ static void pump_test_request(void) {
         return;
     }
     Agent_Request request;
-    char *text[AGENT_QUESTION_LIMIT + 1] = {0};
+    char *text[AGENT_QUESTION_LIMIT + 2] = {0};
     bool ok = fread(&request, sizeof request, 1, input) == 1;
     for (size_t i = 0; ok && i < sizeof text / sizeof *text; ++i) {
         size_t cap = 0;
@@ -102,6 +102,7 @@ static void pump_test_request(void) {
         return;
     }
     request.prompt = text[0];
+    request.initial_prompt = request.initial_prompt ? text[AGENT_QUESTION_LIMIT + 1] : NULL;
     for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i) request.answers[i].text = text[i + 1];
     Agent_Reply reply;
     Aids_String_Builder history;

@@ -191,15 +191,17 @@ static void free_composer_layouts(void);
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
 static struct {
-    bool open, confirm_delete, auto_claim_todos;
+    bool open, confirm_delete, auto_claim_todos, save_preset;
     uint32_t id, namespace_id;
     size_t harness, model, thinking, menu_cursor;
-    enum { NO_MENU, HARNESS_MENU, MODEL_MENU } menu;
+    enum { NO_MENU, HARNESS_MENU, MODEL_MENU, PRESET_MENU } menu;
     char name[AGENT_NAME_CAP];
     char compact_threshold[COMPACT_THRESHOLD_TEXT_CAP];
     char existing_model[AGENT_MODEL_CAP];
+    char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
+    char preset_name[AGENT_NAME_CAP];
     size_t existing_harness;
-    Editor name_edit, threshold_edit;
+    Editor name_edit, threshold_edit, prompt_edit, preset_name_edit;
 } agent_editor;
 static Chat_Settings settings;
 static struct {
@@ -2571,6 +2573,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     settings.models_error = model_catalog_load(&settings.models);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
+    agent_editor.save_preset = false;
     agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
@@ -2584,6 +2587,9 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.name[0] = '\0';
     agent_editor.compact_threshold[0] = '\0';
     agent_editor.threshold_edit = (Editor){0};
+    agent_editor.initial_prompt[0] = '\0';
+    agent_editor.prompt_edit = (Editor){0};
+    agent_editor.preset_name[0] = '\0';
     uint32_t threshold = agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT;
     if (threshold) {
         uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
@@ -2600,6 +2606,8 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
+        const char *instructions = agent_namespaces_initial_prompt(manager, namespace_id, agent->id);
+        memcpy(agent_editor.initial_prompt, instructions, strlen(instructions) + 1);
         if (h < COUNT_OF(harnesses)) {
             const Model_List *list = &settings.models.lists[h];
             size_t i = 0;
@@ -2673,6 +2681,13 @@ static bool read_compact_threshold(const char *text, uint32_t *threshold) {
     return true;
 }
 
+static void focus_agent_field(Editor *field) {
+    agent_editor.name_edit.focused = field == &agent_editor.name_edit;
+    agent_editor.threshold_edit.focused = field == &agent_editor.threshold_edit;
+    agent_editor.prompt_edit.focused = field == &agent_editor.prompt_edit;
+    field->blink_start = GetTime();
+}
+
 static void submit_editor(void) {
     size_t h = agent_editor.harness, t = agent_editor.thinking;
     const char *model = model_option(agent_editor.model).id;
@@ -2681,19 +2696,17 @@ static void submit_editor(void) {
     uint32_t threshold;
     if (!name.len) {
         notice = "Enter a name.";
-        agent_editor.name_edit.focused = true;
-        agent_editor.name_edit.blink_start = GetTime();
+        focus_agent_field(&agent_editor.name_edit);
     } else if (h >= COUNT_OF(harnesses) || !model || t >= harnesses[h].level_count) {
         notice = "Select a harness, model, and thinking level.";
     } else if (!read_compact_threshold(agent_editor.compact_threshold, &threshold)) {
         notice = "Enter a token count such as 250K, or leave it blank.";
-        agent_editor.name_edit.focused = false;
-        agent_editor.threshold_edit.focused = true;
-        agent_editor.threshold_edit.blink_start = GetTime();
+        focus_agent_field(&agent_editor.threshold_edit);
     } else if (queue_action(agent_editor.id ? AGENT_EDIT : AGENT_CREATE, agent_editor.id)) {
         queued.namespace_id = agent_editor.namespace_id;
         queued.compact_threshold = threshold;
         queued.auto_claim_todos = agent_editor.auto_claim_todos;
+        queued.initial_prompt = agent_editor.initial_prompt;
         memcpy(queued.name, name.str, name.len);
 
         snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
@@ -2732,7 +2745,10 @@ static const char *thinking_label(const char *level) {
 
 static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool harness = agent_editor.menu == HARNESS_MENU;
-    size_t count = harness ? available_harness_count : model_count();
+    bool preset = agent_editor.menu == PRESET_MENU;
+    size_t preset_count;
+    const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &preset_count);
+    size_t count = harness ? available_harness_count : preset ? preset_count + 1 : model_count();
     if (!count) return;
     const int row_height = 30;
     int below_y = (int)(select.y + select.height);
@@ -2754,11 +2770,15 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool picked = handle_input && IsKeyPressed(KEY_ENTER);
     for (int i = first; i < first + rows; ++i) {
         Rectangle row = {select.x + 1, y + (i - first) * row_height + 1, select.width - 2, row_height - 1};
-        bool hover = control_hover(row, true);
+        bool save = preset && (size_t)i == preset_count;
+        bool enabled = !save || agent_editor.initial_prompt[0];
+        bool hover = control_hover(row, enabled);
         if (hover || i == cursor) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
-        fitted_label(harness ? harnesses[available_harnesses[i]].label : model_option(i).label, (int)row.x + 10,
+        const char *name = harness ? harnesses[available_harnesses[i]].label :
+            preset ? save ? "Save preset..." : presets[i].name : model_option(i).label;
+        fitted_label(name, (int)row.x + 10,
                      (int)(row.y + row.height / 2), (int)row.width - 20, LABEL_SIZE,
-                     i == cursor ? clanker_gruber.accent : clanker_gruber.text);
+                     !enabled ? clanker_gruber.disabled : i == cursor ? clanker_gruber.accent : clanker_gruber.text);
         if (handle_input && click(hover)) {
             cursor = i;
             picked = true;
@@ -2767,6 +2787,22 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     DrawRectangleLinesEx(popup, 1, clanker_gruber.border);
     if (picked) {
         if (harness) select_harness(available_harnesses[cursor]);
+        else if (preset && (size_t)cursor == preset_count) {
+            if (agent_editor.initial_prompt[0]) {
+                size_t length = strlen(agent_editor.preset_name);
+                agent_editor.preset_name_edit = (Editor){.focused = true, .caret = length,
+                                                         .anchor = length, .blink_start = GetTime()};
+                agent_editor.save_preset = true;
+                notice = NULL;
+            }
+        } else if (preset) {
+            const Agent_Prompt_Preset *choice = &presets[cursor];
+            size_t length = strlen(choice->text);
+            memcpy(agent_editor.initial_prompt, choice->text, length + 1);
+            memcpy(agent_editor.preset_name, choice->name, strlen(choice->name) + 1);
+            agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
+            focus_agent_field(&agent_editor.prompt_edit);
+        }
         else agent_editor.model = cursor;
     }
     if (handle_input && (picked || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
@@ -2782,6 +2818,45 @@ static void editor_field(Editor *editor, char *text, size_t capacity, const char
     DrawRectangleLinesEx(box, 1, controls && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
     editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, editor, &layout, text, placeholder, editable);
     editor_free_layout(&layout);
+}
+
+static void multiline_editor_field(Editor *editor, Text_Buffer field, const char *placeholder,
+                                   Rectangle area, bool controls, bool editable) {
+    Text_Layout layout = {.rect.x = area.x, .fixed_multiline_height = (int)area.height};
+    int bottom = (int)(area.y + area.height), width = (int)area.width;
+    if (controls) editor_update(&editing, editor, field, &layout, bottom, width, true, true, NULL);
+    else editor_layout(&editing, &layout, editor_buffer_text(field), bottom, width, true, NULL);
+    DrawRectangleRec(area, clanker_gruber.bg);
+    DrawRectangleLinesEx(area, 1, controls && editor->focused ? clanker_gruber.accent : clanker_gruber.border);
+    editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, editor, &layout, editor_buffer_text(field),
+                placeholder, editable);
+    editor_free_layout(&layout);
+}
+
+static void draw_save_prompt_preset(int bottom, bool accept) {
+    Editor_Metrics metrics = editor_metrics(bottom);
+    int height = metrics.header + metrics.label_row + metrics.field + 24 + editor_footer_height(bottom);
+    int width = editor_width(), y = (bottom - height) / 2, x = (GetScreenWidth() - width) / 2;
+    Rectangle dialog = {x, y, width, height};
+    int left = x + DIALOG_PADDING, inner = width - 2 * DIALOG_PADDING;
+    int input_y = y + metrics.header + metrics.label_row;
+    bool closed = draw_editor_header(dialog, bottom, metrics.header, "Save preset", NULL, accept);
+    label("Preset name", left, input_y - metrics.label_gap - DIALOG_LABEL_SIZE / 2,
+          DIALOG_LABEL_SIZE, clanker_gruber.muted);
+    editor_field(&agent_editor.preset_name_edit, agent_editor.preset_name, sizeof agent_editor.preset_name,
+                 "Preset name", (Rectangle){left, input_y, inner, metrics.field}, accept, accept, true);
+    if (notice) fitted_label(notice, left, input_y + metrics.field + 10, inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Save preset", BUTTON_PRIMARY, NULL,
+                                                accept, agent_editor.preset_name[0] != '\0');
+    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
+    if (closed || buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) {
+        agent_editor.save_preset = false;
+        notice = NULL;
+    } else if (buttons.submit || (accept && IsKeyPressed(KEY_ENTER))) {
+        notice = agent_namespaces_save_preset(manager, agent_editor.namespace_id,
+                                              agent_editor.preset_name, agent_editor.initial_prompt);
+        if (!notice) agent_editor.save_preset = false;
+    }
 }
 
 static const Agent_Summary *project_agent(uint32_t ns, uint32_t id);
@@ -2816,6 +2891,10 @@ static void draw_agent_delete(int bottom, bool accept) {
 
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
+    if (agent_editor.save_preset) {
+        draw_save_prompt_preset(bottom, accept_input && editable);
+        return;
+    }
     if (agent_editor.confirm_delete) {
         draw_agent_delete(bottom, accept_input && editable);
         return;
@@ -2829,19 +2908,30 @@ static void draw_editor(int bottom, bool accept_input) {
         }
         agent_editor.menu = NO_MENU;
     }
-    Editor_Metrics metrics = editor_metrics(bottom);
+    Editor_Metrics metrics = editor_metrics(bottom < 620 ? 499 : bottom);
     int header = metrics.header, footer = editor_footer_height(bottom);
     int field = metrics.field, segment = bottom < 500 ? 27 : 36;
     int label_row = metrics.label_row, label_gap = metrics.label_gap, pad_bottom = metrics.pad_bottom;
     const char *status = notice ? notice : registry_notice;
     int status_space = SMALL_TEXT_SIZE + 4; // Keep footer buttons in place when a message appears.
-    int height = header + 4 * label_row + 3 * field + segment + pad_bottom + status_space + footer;
+    bool compact_fields = bottom < 435;
+    if (compact_fields) label_row -= 3;
+    int preset_height = bottom < 500 ? 24 : 30;
+    int chrome = header + 4 * label_row + 3 * field + segment + preset_height + pad_bottom + status_space + footer;
+    if (compact_fields) chrome -= label_row + field;
+    int prompt_height = clamp(bottom - chrome - 8, 24, 88);
+    int height = chrome + prompt_height;
     int w = editor_width(), x = (GetScreenWidth() - w) / 2;
     int y = clamp((bottom - height) / 2, 0, bottom);
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING, inner = right - left;
     int first_y = y + header + label_row;
     Rectangle harness = {left, first_y + field + label_row, inner, field};
     Rectangle model = {left, harness.y + field + label_row, inner, field};
+    if (compact_fields) {
+        int gap = 12;
+        harness.width = (inner - gap) / 2;
+        model = (Rectangle){harness.x + harness.width + gap, harness.y, inner - harness.width - gap, field};
+    }
     int effort_y = (int)model.y + field + label_row;
     int actions_y = y + height - footer;
     Rectangle dialog = {x, y, w, height};
@@ -2853,10 +2943,9 @@ static void draw_editor(int bottom, bool accept_input) {
     int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
     int threshold_x = right - threshold_width;
     if (controls && IsKeyPressed(KEY_TAB)) {
-        bool threshold_focus = !agent_editor.threshold_edit.focused;
-        agent_editor.name_edit.focused = !threshold_focus;
-        agent_editor.threshold_edit.focused = threshold_focus;
-        (threshold_focus ? &agent_editor.threshold_edit : &agent_editor.name_edit)->blink_start = GetTime();
+        Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
+                       agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit : &agent_editor.name_edit;
+        focus_agent_field(next);
     }
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
                  (Rectangle){left, first_y, threshold_x - left - 12, field}, accept_input, controls, editable);
@@ -2864,9 +2953,12 @@ static void draw_editor(int bottom, bool accept_input) {
                  (Rectangle){threshold_x, first_y, threshold_width, field}, accept_input, controls, editable);
     label(threshold_label, threshold_x, first_y - label_gap - DIALOG_LABEL_SIZE / 2,
           DIALOG_LABEL_SIZE, clanker_gruber.muted);
-    const char *keys[] = {"Name", "Harness", "Model", "Thinking"};
-    for (size_t i = 0; i < COUNT_OF(keys); ++i) {
-        label(keys[i], left, first_y - label_gap - DIALOG_LABEL_SIZE / 2 + (int)i * (field + label_row),
+    const struct { const char *name; int x, y; } fields[] = {
+        {"Name", left, first_y}, {"Harness", (int)harness.x, (int)harness.y},
+        {"Model", (int)model.x, (int)model.y}, {"Thinking", left, effort_y},
+    };
+    for (size_t i = 0; i < COUNT_OF(fields); ++i) {
+        label(fields[i].name, fields[i].x, fields[i].y - label_gap - DIALOG_LABEL_SIZE / 2,
               DIALOG_LABEL_SIZE, clanker_gruber.muted);
     }
     const char *auto_claim = agent_editor.auto_claim_todos ? "[x] Auto-claim to-dos" : "[ ] Auto-claim to-dos";
@@ -2912,6 +3004,18 @@ static void draw_editor(int bottom, bool accept_input) {
                   SMALL_TEXT_SIZE, active ? clanker_gruber.accent : clanker_gruber.text);
         }
     }
+    int prompt_y = effort_y + segment + preset_height;
+    int preset_width = text_width("Save preset...", LABEL_SIZE) + 34;
+    Rectangle preset = {right - preset_width, prompt_y - preset_height + 2, preset_width, preset_height - 4};
+    label("Initial instructions", left, (int)(preset.y + preset.height / 2), DIALOG_LABEL_SIZE, clanker_gruber.muted);
+    if (select_box(preset, "Presets", controls, agent_editor.menu == PRESET_MENU)) {
+        agent_editor.menu = PRESET_MENU;
+        agent_editor.menu_cursor = 0;
+    }
+    multiline_editor_field(&agent_editor.prompt_edit,
+                           (Text_Buffer){.fixed = agent_editor.initial_prompt, .capacity = sizeof agent_editor.initial_prompt,
+                                         .enter_inserts_newline = true},
+                           "Optional", (Rectangle){left, prompt_y, inner, prompt_height}, controls, editable);
     if (!status) status = unavailable;
     if (!status && agent_editor.id && h != agent_editor.existing_harness)
         status = "New harness starts a fresh session. Chat stays visible.";
@@ -2925,13 +3029,14 @@ static void draw_editor(int bottom, bool accept_input) {
         BUTTON_PRIMARY, agent_editor.id ? "Delete" : NULL, controls, can_submit);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
-        draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
+        draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness :
+                      agent_editor.menu == PRESET_MENU ? preset : model, menu_open, bottom);
     } else if (closed || buttons.cancel) {
         close_editor();
     } else if (buttons.remove) {
         agent_editor.confirm_delete = true;
         notice = NULL;
-    } else if (buttons.submit || (controls && can_submit && IsKeyPressed(KEY_ENTER))) {
+    } else if (buttons.submit || (controls && can_submit && !agent_editor.prompt_edit.focused && IsKeyPressed(KEY_ENTER))) {
         submit_editor();
     }
 }
@@ -4791,17 +4896,9 @@ static void draw_todo_delete(int bottom, bool accept, const Todo_Tree *tree, con
 }
 
 static void draw_todo_description(Rectangle area, bool controls) {
-    Text_Layout layout = {.rect.x = area.x, .fixed_multiline_height = (int)area.height};
-    int bottom = (int)(area.y + area.height), width = (int)area.width;
-    if (controls) editor_update(&editing, &todo_editor.description_edit,
+    multiline_editor_field(&todo_editor.description_edit,
         (Text_Buffer){.fixed = todo_editor.description, .capacity = sizeof todo_editor.description},
-        &layout, bottom, width, true, true, NULL);
-    else editor_layout(&editing, &layout, todo_editor.description, bottom, width, true, NULL);
-    DrawRectangleRec(area, clanker_gruber.bg);
-    DrawRectangleLinesEx(area, 1, controls && todo_editor.description_edit.focused ? clanker_gruber.accent : clanker_gruber.border);
-    editor_draw(&editing, chat_fonts[CHAT_TEXT_SIZE], ui_scale, &todo_editor.description_edit, &layout,
-                todo_editor.description, "Task details", true);
-    editor_free_layout(&layout);
+        "Task details", area, controls, true);
 }
 
 static void draw_todo_editor(int bottom, bool accept) {

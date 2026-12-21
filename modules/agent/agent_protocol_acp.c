@@ -279,7 +279,7 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             protocol_text(p, protocol_safe_error(p, reason), true);
             protocol_text(p, "]", true);
         }
-        protocol_done(p, cancelled);
+        protocol_done(p, cancelled, !cancelled);
         break;
     }
     default:

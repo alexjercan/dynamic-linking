@@ -249,11 +249,11 @@ void protocol_ready(Agent_Protocol *p)
     p->io.ready(p->io.context);
 }
 
-void protocol_done(Agent_Protocol *p, bool cancelled)
+void protocol_done(Agent_Protocol *p, bool cancelled, bool completed)
 {
     p->phase = PROTOCOL_IDLE;
     p->cancel_requested = false;
-    p->io.done(p->io.context, cancelled);
+    p->io.done(p->io.context, cancelled, completed);
 }
 
 void protocol_compact_done(Agent_Protocol *p, bool confirmed, const char *detail)

@@ -20,6 +20,20 @@ CLI as a child process. The development shell provides the CLIs from
 [agent settings and tools notes](agent-settings.md) for details. Clanker agents
 can also use [Clanker MCP](agent-mcp.md) to work with each other.
 
+## Initial instructions
+
+Enter optional multiline **Initial instructions** when creating or editing
+an agent. To reuse them, choose **Presets**, then **Save preset...**. Select
+a saved preset to copy its text into the editor. Save under the same name to
+update the preset for future use. Agents keep their own copies. Clanker
+stores both in private workspace state.
+
+Clanker sends the instructions with the first real request in a provider
+conversation. A changed save or confirmed context compaction schedules a
+resend with the next request. The transcript marks **Initial instructions
+applied** and keeps the original request. A failed submission leaves the
+instructions pending. Clear the field and save to stop sending them.
+
 ## File attachments and previews
 
 For static HTML, ask the agent to open the file for browser review. Click

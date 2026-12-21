@@ -11,8 +11,8 @@ registration. The loader does not register Agents or start its listener.
 | --- | --- | --- |
 | `list_agents` | None | Your `self_id` and the registry of Clanker agents, with their `agent_id`, name, harness, model provider, model ID, thinking level, and state. |
 | `send_message` | `agent_id`, `message`, optional `reply_to` | A `message_id` and `queued`. This is not a delivery or reply receipt. |
-| `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider` | A new `agent_id` and `created`. |
-| `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider` | The same `agent_id` and `edited`. |
+| `create_agent` | `name`, `harness`, `model_id`, `thinking`, optional `provider`, `initial_prompt` | A new `agent_id` and `created`. |
+| `edit_agent` | `agent_id` and optional `name`, `harness`, `model_id`, `thinking`, `provider`, `initial_prompt` | The same `agent_id` and `edited`. |
 | `delete_agent` | `agent_id` | `deleted`. This stops the agent and all descendants, removes them from the registry, and drops their queues. |
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 | `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
@@ -70,6 +70,13 @@ hook blocks native subagents, swarms, and workflows that can launch agents.
 keeps the current Pi provider unless you supply another. A qualified model ID
 can change both. To change only the Pi provider, supply `provider` alone.
 If you change the harness, supply any other settings the new harness needs.
+
+`initial_prompt` accepts up to 4096 UTF-8 bytes of multiline instructions.
+On edit, omit it to keep the current instructions or pass an empty string
+to clear them. The next chat request, peer handoff, or auto-claimed to-do
+carries the latest instructions if the conversation is new, the instructions
+have changed, or the provider confirmed context compaction. Routine background
+notices leave any pending instructions in place. See [Initial instructions](chat.md#initial-instructions).
 
 As in the editor, a rename keeps the current process. Model or thinking
 changes restart the CLI and reopen its saved conversation. A harness change

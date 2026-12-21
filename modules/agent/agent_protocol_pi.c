@@ -127,7 +127,7 @@ void protocol_pi_line(Agent_Protocol *p, Json *frame)
             } else {
                 protocol_context_usage(p, usage, PI_KEY_TOKENS, KEY_CONTEXT_WINDOW);
                 if (p->phase == PROTOCOL_START_CONTEXT) protocol_ready(p);
-                else if (p->phase == PROTOCOL_TURN_CONTEXT) protocol_done(p, p->state.pi.stats_cancelled);
+                else if (p->phase == PROTOCOL_TURN_CONTEXT) protocol_done(p, p->state.pi.stats_cancelled, !p->state.pi.stats_cancelled);
             }
         }
         return;

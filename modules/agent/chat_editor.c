@@ -316,7 +316,8 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
             else e->anchor = ctrl ? word_right(text, end) : editor_next_char(text, end);
         }
         editor_replace_selection(context, e, field, (Aids_String_Slice){0});
-    } else if (!field.read_only && multiline && shift && (editor_key_step(KEY_ENTER) || editor_key_step(KEY_KP_ENTER))) {
+    } else if (!field.read_only && multiline && (shift || field.enter_inserts_newline) &&
+               (editor_key_step(KEY_ENTER) || editor_key_step(KEY_KP_ENTER))) {
         unsigned char newline = '\n';
         editor_replace_selection(context, e, field, (Aids_String_Slice){&newline, 1});
     } else {

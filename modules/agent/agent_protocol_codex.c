@@ -211,7 +211,7 @@ static void codex_notification(Agent_Protocol *p, const char *method, Json *para
             protocol_compact_done(p, confirmed, confirmed ? (p->state.codex.compact_usage ? NULL : "Codex did not report the compacted context size.") :
                          protocol_error_text(error, NULL, "Codex did not confirm compaction."));
         } else {
-            protocol_done(p, protocol_eq(status, CODEX_INTERRUPTED));
+            protocol_done(p, protocol_eq(status, CODEX_INTERRUPTED), protocol_eq(status, CODEX_COMPLETED));
             if (!protocol_eq(status, CODEX_COMPLETED) && !protocol_eq(status, CODEX_INTERRUPTED))
                 protocol_control_error(p, false, protocol_error_text(error, NULL, "Codex turn failed."));
         }

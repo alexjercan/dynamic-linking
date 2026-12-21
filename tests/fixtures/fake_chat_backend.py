@@ -257,7 +257,7 @@ for line in sys.stdin:
             if instructions == "Hold compaction":
                 Path("build/pi-compact-held").write_text("ready")
                 wait_for_file("build/pi-compact-release")
-            if turn:
+            if turn and instructions != "Reject test compaction":
                 session.with_suffix(".compacted").touch()
                 estimate = 999 if (BUILD / "pi-compact-high-estimate").exists() else 100
                 send(type="response", id=request["id"], command="compact", success=True,
@@ -299,6 +299,9 @@ for line in sys.stdin:
         record_input("prompt", request["message"])
         if request["message"] == MCP_EXIT:
             sys.exit(0)
+        if request["message"].endswith("\nRequest:\nReject initial request"):
+            send(type="response", command="prompt", success=False, error="Test prompt rejected")
+            continue
         send(type="message_start", message={"role": "user", "content": request["message"]})
         if request["message"] in (*HOLD_PROMPTS, MCP_HOLD):
             held = request["message"]
@@ -326,7 +329,7 @@ for line in sys.stdin:
             assert not result_frame.get("isError", False)
             send(type="tool_execution_end", toolCallId="pi-todo", toolName="mcp__clanker__todo_create",
                  result=result_frame, isError=False)
-        auto_todo = re.match(r"Clanker automatically claimed project to-do #(\d+) for you\.", request["message"])
+        auto_todo = re.search(r"^Clanker automatically claimed project to-do #(\d+) for you\.", request["message"], re.M)
         if auto_todo:
             id = int(auto_todo[1])
             task = clanker_call("todo_get", {"id": id})["structuredContent"]

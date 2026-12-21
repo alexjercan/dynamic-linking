@@ -57,7 +57,7 @@ typedef struct {
     void (*steer_delivered)(void *);
     void (*steer_removed)(void *, int64_t request_id); // Zero removes all queued steering.
     bool (*session)(void *, const char *id);
-    void (*done)(void *, bool cancelled);
+    void (*done)(void *, bool cancelled, bool completed);
     void (*compacted)(void *, bool confirmed, const char *detail);
     void (*control_error)(void *, bool cancel_rejected, const char *message);
     void (*error)(void *, const char *message);

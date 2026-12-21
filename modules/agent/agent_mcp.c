@@ -67,6 +67,7 @@
 #define ARG_PROVIDER "provider"
 #define ARG_MODEL_ID "model_id"
 #define ARG_THINKING "thinking"
+#define ARG_INITIAL_PROMPT "initial_prompt"
 #define ARG_REPLY_TO AGENT_MCP_REPLY_ARG
 #define OUT_AGENTS "agents"
 #define OUT_SELF "self_id"
@@ -146,7 +147,8 @@ typedef struct {
 #define REQUIRED(name, type) {name, type, true}
 #define OPTIONAL(name, type) {name, type, false}
 #define AGENT_FIELDS(field) field(MCP_NAME, FIELD_TEXT), field(ARG_HARNESS, FIELD_HARNESS), \
-    OPTIONAL(ARG_PROVIDER, FIELD_TEXT), field(ARG_MODEL_ID, FIELD_TEXT), field(ARG_THINKING, FIELD_TEXT)
+    OPTIONAL(ARG_PROVIDER, FIELD_TEXT), field(ARG_MODEL_ID, FIELD_TEXT), field(ARG_THINKING, FIELD_TEXT), \
+    OPTIONAL(ARG_INITIAL_PROMPT, FIELD_STRING)
 #define TODO_FIELDS(title) title(TODO_TITLE, FIELD_TEXT), OPTIONAL(TODO_DESCRIPTION, FIELD_STRING), \
     OPTIONAL(TODO_ASSIGNED, FIELD_NULLABLE_ID), OPTIONAL(TODO_STATUS, FIELD_TODO_STATUS)
 
@@ -163,9 +165,11 @@ static const Tool_Spec tools[] = {
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), REQUIRED(RPC_MESSAGE, FIELD_TEXT), OPTIONAL(ARG_REPLY_TO, FIELD_ID)), NULL },
     { MCP_CREATE, "Launch a subagent for an independent part of the task. "
       "Split work into non-overlapping scopes, send each agent its to-do ID with " MCP_SEND ", and keep working without polling. "
+      "Optional initial_prompt instructions are sent with the first request. "
       "For Pi, supply provider and its model_id, or use provider/model as the model_id.",
       FIELDS(AGENT_FIELDS(REQUIRED)), NULL },
     { MCP_EDIT, "Edit a Clanker agent. Omitted settings stay unchanged. "
+      "An empty initial_prompt clears the saved instructions. "
       "Model and thinking changes reopen the existing conversation. Changing harness starts a fresh session. "
       "A restart requires an idle agent and discards queued messages.",
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), AGENT_FIELDS(OPTIONAL)), NULL },
@@ -410,10 +414,23 @@ static bool set_model_provider(Agent_Request *r, const char *provider) {
     return qualify_model(r, provider, n);
 }
 
+static bool read_initial_prompt(Json *args, Agent_Request *r, size_t *known) {
+    Json *value;
+    if (!json_object_object_get_ex(args, ARG_INITIAL_PROMPT, &value)) return true;
+    if (!json_object_is_type(value, json_type_string)) return false;
+    size_t size = (size_t)json_object_get_string_len(value);
+    const char *text = json_object_get_string(value);
+    if (size >= AGENT_INITIAL_PROMPT_CAP || memchr(text, '\0', size)) return false;
+    r->initial_prompt = text;
+    ++*known;
+    return true;
+}
+
 static bool read_creation(Json *args, size_t count, Agent_Request *r) {
     Json *value;
     bool has_provider = json_object_object_get_ex(args, ARG_PROVIDER, &value);
-    if (count != (size_t)(4 + has_provider) || !copy_arg(args, MCP_NAME, r->name, sizeof r->name) ||
+    size_t known = 4 + has_provider;
+    if (!read_initial_prompt(args, r, &known) || count != known || !copy_arg(args, MCP_NAME, r->name, sizeof r->name) ||
         !copy_arg(args, ARG_HARNESS, r->provider, sizeof r->provider) ||
         !copy_arg(args, ARG_MODEL_ID, r->model, sizeof r->model) ||
         !copy_arg(args, ARG_THINKING, r->thinking, sizeof r->thinking)) return false;
@@ -439,7 +456,7 @@ static bool read_edit(Json *args, size_t count, Agent_Request *r, const char **p
         if (!*provider || strchr(*provider, AGENT_PI_MODEL_SEPARATOR)) return false;
         ++known;
     }
-    return known == count;
+    return read_initial_prompt(args, r, &known) && known == count;
 }
 
 static bool merge_edit(Agent_Request *r, const Agent_Summary *current, const char *provider) {
