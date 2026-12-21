@@ -15,7 +15,7 @@ typedef struct {
     uint64_t revision;
     int line_height, cell_width;
     float animation_step;
-    bool over_field;
+    bool over_field, suppress_wheel;
     const Rectangle *clip;
 } Editor_Context;
 

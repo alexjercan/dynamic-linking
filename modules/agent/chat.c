@@ -196,6 +196,9 @@ static Editor draft_edit = {.focused = true};
 static Editor question_edit;
 enum { TEMPLATE_NONE, TEMPLATE_CUSTOM, TEMPLATE_FIRST };
 static Agent_Content builtin_prompts[AGENT_PROMPT_TEMPLATE_COUNT];
+static Aids_Array user_prompts = {.item_size = sizeof(Agent_Prompt_Preset)};
+static const char *user_prompts_error;
+static char builtin_prompt_error[AGENT_STATUS_CAP];
 static Agent_Content skill_content[AGENT_SKILL_COUNT];
 static char editor_content_error[AGENT_STATUS_CAP];
 static struct {
@@ -452,6 +455,7 @@ void clanker_chat_shutdown(void) {
     aids_array_free(&file_scroll_areas);
     voice_cancel(&voice);
     close_folder_picker();
+    aids_array_free(&user_prompts);
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
     for (size_t i = 0; i < COUNT_OF(skill_content); ++i) agent_content_clear(&skill_content[i]);
     agent_namespaces_destroy(manager);
@@ -2587,15 +2591,20 @@ static const char *folder_name(const char *path) {
     return *name ? name : path;
 }
 
-static void load_editor_content(void) {
-    editor_content_error[0] = '\0';
+static void load_prompt_templates(void) {
+    user_prompts_error = agent_user_prompts_load(&user_prompts);
+    builtin_prompt_error[0] = '\0';
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) {
         agent_content_clear(&builtin_prompts[i]);
         if (!agent_content_read(chat_resources, agent_prompt_templates[i].id, false, &builtin_prompts[i]) &&
-            !editor_content_error[0])
-            snprintf(editor_content_error, sizeof editor_content_error, "Could not load prompt %s.md.",
+            !builtin_prompt_error[0])
+            snprintf(builtin_prompt_error, sizeof builtin_prompt_error, "Could not load prompt %s.md.",
                      agent_prompt_templates[i].id);
     }
+}
+
+static void load_skill_content(void) {
+    editor_content_error[0] = '\0';
     for (size_t i = 0; i < COUNT_OF(skill_content); ++i) {
         agent_content_clear(&skill_content[i]);
         if (!agent_content_read(chat_resources, agent_skills[i].id, true, &skill_content[i]) && !editor_content_error[0])
@@ -2604,7 +2613,8 @@ static void load_editor_content(void) {
 }
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
-    load_editor_content();
+    load_prompt_templates();
+    load_skill_content();
     check_harnesses();
     settings.models_error = model_catalog_load(&settings.models);
     agent_editor.open = true;
@@ -2786,14 +2796,52 @@ static const char *thinking_label(const char *level) {
     return level;
 }
 
-static const char *template_text(const Agent_Prompt_Preset *saved, size_t index) {
-    return index < AGENT_PROMPT_TEMPLATE_COUNT ? builtin_prompts[index].text :
-           saved[index - AGENT_PROMPT_TEMPLATE_COUNT].text;
+typedef struct {
+    const char *name, *text;
+    bool project;
+} Prompt_Choice;
+
+static Prompt_Choice template_at(const Agent_Prompt_Preset *saved, size_t index) {
+    if (index < AGENT_PROMPT_TEMPLATE_COUNT)
+        return (Prompt_Choice){agent_prompt_templates[index].name, builtin_prompts[index].text, false};
+    index -= AGENT_PROMPT_TEMPLATE_COUNT;
+    if (index < user_prompts.count) {
+        const Agent_Prompt_Preset *prompt = (const Agent_Prompt_Preset *)user_prompts.items + index;
+        return (Prompt_Choice){prompt->name, prompt->text, false};
+    }
+    const Agent_Prompt_Preset *prompt = saved + (index - user_prompts.count);
+    return (Prompt_Choice){prompt->name, prompt->text, true};
 }
 
 static const char *template_label(const Agent_Prompt_Preset *saved, size_t index) {
-    return index < AGENT_PROMPT_TEMPLATE_COUNT ? agent_prompt_templates[index].name :
-           TextFormat("%s (saved)", saved[index - AGENT_PROMPT_TEMPLATE_COUNT].name);
+    Prompt_Choice prompt = template_at(saved, index);
+    if (index < AGENT_PROMPT_TEMPLATE_COUNT) return prompt.name;
+    return TextFormat("%s (%s)", prompt.name, prompt.project ? "project" : "saved");
+}
+
+static size_t refresh_prompt_choices(const Agent_Prompt_Preset *saved, size_t count) {
+    size_t choice = agent_editor.template_choice;
+    char name[AGENT_NAME_CAP] = {0};
+    bool project = false;
+    bool builtin = choice >= TEMPLATE_FIRST && choice - TEMPLATE_FIRST < AGENT_PROMPT_TEMPLATE_COUNT;
+    if (choice >= TEMPLATE_FIRST) {
+        Prompt_Choice before = template_at(saved, choice - TEMPLATE_FIRST);
+        g_strlcpy(name, before.name, sizeof name);
+        project = before.project;
+    }
+    load_prompt_templates();
+    size_t total = AGENT_PROMPT_TEMPLATE_COUNT + user_prompts.count + count;
+    if (choice == TEMPLATE_NONE) return 0;
+    for (size_t i = 0; choice >= TEMPLATE_FIRST && i < total; ++i) {
+        Prompt_Choice after = template_at(saved, i);
+        if (project == after.project && builtin == (i < AGENT_PROMPT_TEMPLATE_COUNT) &&
+            !strcmp(name, after.name) && after.text && !strcmp(after.text, agent_editor.initial_prompt)) {
+            agent_editor.template_choice = TEMPLATE_FIRST + i;
+            return i;
+        }
+    }
+    agent_editor.template_choice = TEMPLATE_CUSTOM;
+    return total;
 }
 
 static void select_template(const Agent_Prompt_Preset *saved, size_t index, size_t count) {
@@ -2803,7 +2851,8 @@ static void select_template(const Agent_Prompt_Preset *saved, size_t index, size
         agent_editor.preset_name_edit = (Editor){.caret = length, .anchor = length};
         focus_agent_field(&agent_editor.preset_name_edit);
     } else {
-        const char *text = template_text(saved, index);
+        Prompt_Choice prompt = template_at(saved, index);
+        const char *text = prompt.text;
         if (!text) {
             notice = "Could not load that prompt file.";
             return;
@@ -2813,8 +2862,7 @@ static void select_template(const Agent_Prompt_Preset *saved, size_t index, size
         memcpy(agent_editor.initial_prompt, text, length + 1);
         agent_editor.preset_name[0] = '\0';
         if (index >= AGENT_PROMPT_TEMPLATE_COUNT) {
-            const char *name = saved[index - AGENT_PROMPT_TEMPLATE_COUNT].name;
-            memcpy(agent_editor.preset_name, name, strlen(name) + 1);
+            g_strlcpy(agent_editor.preset_name, prompt.name, sizeof agent_editor.preset_name);
         }
         agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
         focus_agent_field(&agent_editor.prompt_edit);
@@ -2827,7 +2875,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool templates = agent_editor.menu == TEMPLATE_MENU;
     size_t preset_count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &preset_count);
-    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + preset_count;
+    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + user_prompts.count + preset_count;
     size_t count = harness ? available_harness_count : templates ? template_count + 1 : model_count();
     if (!count) return;
     const int row_height = 30;
@@ -2905,16 +2953,12 @@ static void multiline_editor_field(Editor *editor, Text_Buffer field, const char
 }
 
 static void save_prompt_template(void) {
-    notice = agent_namespaces_save_preset(manager, agent_editor.namespace_id,
-                                          agent_editor.preset_name, agent_editor.initial_prompt);
+    notice = agent_user_prompt_save(agent_editor.preset_name, agent_editor.initial_prompt, agent_editor.preset_name);
     if (notice) return;
-    Aids_String_Slice name = aids_string_slice_from_cstr(agent_editor.preset_name);
-    aids_string_slice_trim(&name);
-    size_t count;
-    const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &count);
-    for (size_t i = 0; i < count; ++i) {
-        if (strlen(presets[i].name) != name.len || memcmp(presets[i].name, name.str, name.len)) continue;
-        memcpy(agent_editor.preset_name, presets[i].name, name.len + 1);
+    user_prompts_error = agent_user_prompts_load(&user_prompts);
+    const Agent_Prompt_Preset *prompts = (const Agent_Prompt_Preset *)user_prompts.items;
+    for (size_t i = 0; i < user_prompts.count; ++i) {
+        if (strcmp(prompts[i].name, agent_editor.preset_name)) continue;
         agent_editor.template_choice = TEMPLATE_FIRST + AGENT_PROMPT_TEMPLATE_COUNT + i;
         focus_agent_field(&agent_editor.prompt_edit);
         break;
@@ -2925,10 +2969,11 @@ static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editab
     size_t count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &count);
     size_t choice = agent_editor.template_choice;
-    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + count;
-    if (choice >= TEMPLATE_FIRST && strcmp(template_text(presets, choice - TEMPLATE_FIRST),
-                                           agent_editor.initial_prompt) != 0 && agent_editor.menu != TEMPLATE_MENU)
-        choice = agent_editor.template_choice = TEMPLATE_CUSTOM;
+    if (choice >= TEMPLATE_FIRST && agent_editor.menu != TEMPLATE_MENU) {
+        const char *text = template_at(presets, choice - TEMPLATE_FIRST).text;
+        if (!text || strcmp(text, agent_editor.initial_prompt))
+            choice = agent_editor.template_choice = TEMPLATE_CUSTOM;
+    }
     bool custom = choice == TEMPLATE_CUSTOM;
     const char *selected = custom ? "Custom" : choice >= TEMPLATE_FIRST ?
                            template_label(presets, choice - TEMPLATE_FIRST) : "Template";
@@ -2939,7 +2984,7 @@ static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editab
     DrawRectangleLinesEx(bar, 1, clanker_gruber.border);
     if (select_box(select, selected, controls, agent_editor.menu == TEMPLATE_MENU)) {
         agent_editor.menu = TEMPLATE_MENU;
-        agent_editor.menu_cursor = custom ? template_count : choice >= TEMPLATE_FIRST ? choice - TEMPLATE_FIRST : 0;
+        agent_editor.menu_cursor = refresh_prompt_choices(presets, count);
     }
     if (custom) {
         int save_width = text_width("Save", BUTTON_TEXT_SIZE) + 18;
@@ -3007,6 +3052,7 @@ static void draw_attached_skills(int x, int y, int width, bool controls) {
     int add_width = text_width(add, BUTTON_TEXT_SIZE) + 18;
     if (action_button((Rectangle){right - add_width, y + 4, add_width, SKILLS_HEADER_HEIGHT - 8}, add,
                       controls, BUTTON_NORMAL)) {
+        load_skill_content();
         agent_editor.skill_picker = true;
         agent_editor.skill_search[0] = '\0';
         agent_editor.skill_search_edit = (Editor){.focused = true, .blink_start = GetTime()};
@@ -3127,7 +3173,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int chrome = header + 4 * label_row + 3 * field + segment + toolbar_height + instructions_label_height +
                  pad_bottom + status_space + footer;
     if (compact_fields) chrome -= label_row + field;
-    int prompt_height = clamp(bottom - chrome - 8, 24, 88);
+    int prompt_height = clamp(bottom - chrome - 8, 66, 88);
     int skills_height = SKILLS_HEADER_HEIGHT + attached_skill_rows() * SKILL_ROW_HEIGHT + 8;
     int content_height = chrome + prompt_height + skills_height;
     int height = clamp(content_height, 1, bottom - 8);
@@ -3136,12 +3182,40 @@ static void draw_editor(int bottom, bool accept_input) {
     int left = x + DIALOG_PADDING, right = x + w - DIALOG_PADDING, inner = right - left;
     int actions_y = y + height - footer;
     Rectangle body = {x + 1, y + header, w - 2, actions_y - pad_bottom - status_space - y - header};
-    Vector2 mouse = GetMousePosition();
     int prompt_top = y + content_height - footer - pad_bottom - status_space - skills_height - prompt_height;
-    Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
-    bool prompt_owns_wheel = agent_editor.prompt_edit.focused && CheckCollisionPointRec(mouse, active_prompt);
-    if (controls && CheckCollisionPointRec(mouse, body) && !prompt_owns_wheel)
-        agent_editor.body_scroll -= (int)(GetMouseWheelMove() * 36);
+    bool prompt_owns_wheel = false;
+    Vector2 mouse = GetMousePosition();
+    float wheel = controls && CheckCollisionPointRec(mouse, body) ? GetMouseWheelMove() : 0;
+    if (wheel) {
+        Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
+        if (CheckCollisionPointRec(mouse, active_prompt)) {
+            Text_Layout layout = {.fixed_multiline_height = prompt_height};
+            if (editor_layout(&editing, &layout, agent_editor.initial_prompt, 0, inner, true, NULL))
+                prompt_owns_wheel = wheel > 0 ? agent_editor.prompt_edit.top > 0 :
+                                    agent_editor.prompt_edit.top < layout.count - layout.visible;
+            editor_free_layout(&layout);
+        }
+        if (!prompt_owns_wheel) agent_editor.body_scroll -= (int)(wheel * 36);
+    }
+    if (controls && IsKeyPressed(KEY_TAB)) {
+        Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
+                       agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit :
+                       agent_editor.prompt_edit.focused && agent_editor.template_choice == TEMPLATE_CUSTOM ?
+                           &agent_editor.preset_name_edit : &agent_editor.name_edit;
+        focus_agent_field(next);
+        int top = y + header + label_row, span = field;
+        if (next == &agent_editor.prompt_edit) {
+            top = prompt_top;
+            span = prompt_height;
+        } else if (next == &agent_editor.preset_name_edit) {
+            top = prompt_top - toolbar_height;
+            span = toolbar_height;
+        }
+        int first = top - agent_editor.body_scroll;
+        int last = first + span;
+        if (first < body.y) agent_editor.body_scroll -= (int)body.y - first;
+        else if (last > body.y + body.height) agent_editor.body_scroll += last - (int)(body.y + body.height);
+    }
     agent_editor.body_scroll = clamp(agent_editor.body_scroll, 0, content_height - height);
     int first_y = y + header + label_row - agent_editor.body_scroll;
     Rectangle harness = {left, first_y + field + label_row, inner, field};
@@ -3162,13 +3236,6 @@ static void draw_editor(int bottom, bool accept_input) {
     const char *threshold_label = "Auto-compact at";
     int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
     int threshold_x = right - threshold_width;
-    if (controls && IsKeyPressed(KEY_TAB)) {
-        Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
-                       agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit :
-                       agent_editor.prompt_edit.focused && agent_editor.template_choice == TEMPLATE_CUSTOM ?
-                           &agent_editor.preset_name_edit : &agent_editor.name_edit;
-        focus_agent_field(next);
-    }
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
                  (Rectangle){left, first_y, threshold_x - left - 12, field}, controls, controls, editable);
     editor_field(&agent_editor.threshold_edit, agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, "Off",
@@ -3234,14 +3301,18 @@ static void draw_editor(int bottom, bool accept_input) {
     bool template_enter = controls && agent_editor.preset_name_edit.focused && IsKeyPressed(KEY_ENTER);
     Rectangle templates = draw_template_toolbar((Rectangle){left, toolbar_y, inner, toolbar_height},
                                                 controls, editable, template_enter);
+    editing.suppress_wheel = !prompt_owns_wheel;
     multiline_editor_field(&agent_editor.prompt_edit,
                            (Text_Buffer){.fixed = agent_editor.initial_prompt, .capacity = sizeof agent_editor.initial_prompt,
                                          .enter_inserts_newline = true},
                            "Optional", (Rectangle){left, prompt_y, inner, prompt_height}, controls, editable);
+    editing.suppress_wheel = false;
     draw_attached_skills(left, prompt_y + prompt_height + 8, inner, controls);
     control_clip = editing.clip = NULL;
     EndScissorMode();
     draw_agent_scrollbar(body, agent_editor.body_scroll, (int)body.height + content_height - height);
+    if (!status) status = user_prompts_error;
+    if (!status && builtin_prompt_error[0]) status = builtin_prompt_error;
     if (!status && editor_content_error[0]) status = editor_content_error;
     if (!status) status = unavailable;
     if (!status && agent_editor.id && h != agent_editor.existing_harness)

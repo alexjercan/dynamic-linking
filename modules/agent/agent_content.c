@@ -7,6 +7,7 @@
 #define CONFIG_APPLICATION "clanker"
 #define SKILLS_DIRECTORY "skills"
 #define PROMPTS_DIRECTORY "prompts"
+#define CUSTOM_PROMPTS_DIRECTORY "custom"
 #define SKILL_FILENAME "SKILL.md"
 #define PROMPT_EXTENSION ".md"
 #define FRONTMATTER_DELIMITER "---"
@@ -60,6 +61,23 @@ static bool read_skill(char *input, const char *id, Agent_Content *content) {
     return false;
 }
 
+static char *read_markdown(GFileInputStream *stream, size_t max) {
+    g_autofree char *buffer = g_malloc(max + 1);
+    gsize length = 0;
+    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), buffer, max + 1, &length, NULL, NULL) ||
+        length > max || !g_utf8_validate(buffer, (gssize)length, NULL)) return NULL;
+    buffer[length] = '\0';
+    size_t out = 0;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)buffer[i];
+        if (c == '\r' && i + 1 < length && buffer[i + 1] == '\n') continue;
+        if ((c < ' ' && c != '\t' && c != '\n') || c == 127) return NULL;
+        buffer[out++] = (char)c;
+    }
+    buffer[out] = '\0';
+    return g_steal_pointer(&buffer);
+}
+
 bool agent_content_read(const char *resources, const char *id, bool skill, Agent_Content *content) {
     g_autofree char *relative = skill ? g_build_filename(SKILLS_DIRECTORY, id, SKILL_FILENAME, NULL) :
                                       g_strconcat(PROMPTS_DIRECTORY, G_DIR_SEPARATOR_S, id, PROMPT_EXTENSION, NULL);
@@ -71,25 +89,99 @@ bool agent_content_read(const char *resources, const char *id, bool skill, Agent
         stream = open_content(packaged, NULL);
     }
     if (!stream) return false;
-    size_t max = skill ? SKILL_MAX_BYTES : AGENT_INITIAL_PROMPT_CAP - 1;
-    g_autofree char *buffer = g_malloc(max + 1);
-    gsize length = 0;
-    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), buffer, max + 1, &length, NULL, NULL) ||
-        length > max || !g_utf8_validate(buffer, (gssize)length, NULL)) return false;
-    buffer[length] = '\0';
-    size_t out = 0;
-    for (size_t i = 0; i < length; ++i) {
-        unsigned char c = (unsigned char)buffer[i];
-        if (c == '\r' && i + 1 < length && buffer[i + 1] == '\n') continue;
-        if ((c < ' ' && c != '\t' && c != '\n') || c == 127) return false;
-        buffer[out++] = (char)c;
-    }
-    buffer[out] = '\0';
+    g_autofree char *buffer = read_markdown(stream, skill ? SKILL_MAX_BYTES : AGENT_INITIAL_PROMPT_CAP - 1);
+    if (!buffer) return false;
     if (skill) return read_skill(buffer, id, content);
     char *text = g_strstrip(buffer);
     if (!*text) return false;
     content->text = g_strdup(text);
     return true;
+}
+
+static char *user_prompts_directory(void) {
+    return g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, PROMPTS_DIRECTORY, CUSTOM_PROMPTS_DIRECTORY, NULL);
+}
+
+static bool portable_prompt_name(const char *name) {
+    if (!*name || *name == '.' || name[strlen(name) - 1] == '.' || !g_utf8_validate(name, -1, NULL)) return false;
+    for (const unsigned char *c = (const unsigned char *)name; *c; ++c)
+        if (*c < ' ' || *c == 127 || strchr("<>:\"/\\|?*", *c)) return false;
+    // Windows reserves device names even when they have a file extension.
+    g_autofree char *stem = g_ascii_strup(name, (gssize)strcspn(name, "."));
+    g_strchomp(stem);
+    if (!strcmp(stem, "CON") || !strcmp(stem, "PRN") || !strcmp(stem, "AUX") || !strcmp(stem, "NUL")) return false;
+    return !(g_str_has_prefix(stem, "COM") || g_str_has_prefix(stem, "LPT")) ||
+           (strlen(stem) != 4 || !g_ascii_isdigit(stem[3]));
+}
+
+static bool prompt_has_text(const char *text) {
+    Aids_String_Slice value = aids_string_slice_from_cstr(text);
+    aids_string_slice_trim(&value);
+    return value.len != 0;
+}
+
+static int compare_prompt_names(const void *a, const void *b) {
+    return strcmp(((const Agent_Prompt_Preset *)a)->name, ((const Agent_Prompt_Preset *)b)->name);
+}
+
+const char *agent_user_prompts_load(Aids_Array *prompts) {
+    prompts->count = 0;
+    g_autofree char *path = user_prompts_directory();
+    g_autoptr(GError) error = NULL;
+    GDir *dir = g_dir_open(path, 0, &error);
+    if (!dir) return g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT) ?
+                     NULL : "Could not open the custom prompts folder.";
+    const char *problem = NULL;
+    for (const char *file; (file = g_dir_read_name(dir));) {
+        if (!g_str_has_suffix(file, PROMPT_EXTENSION)) continue;
+        Agent_Prompt_Preset prompt = {0};
+        size_t length = strlen(file) - (sizeof PROMPT_EXTENSION - 1);
+        if (length >= sizeof prompt.name) {
+            problem = "A custom prompt filename is too long.";
+            continue;
+        }
+        memcpy(prompt.name, file, length);
+        g_autofree char *filename = g_build_filename(path, file, NULL);
+        g_autoptr(GFileInputStream) stream = g_file_test(filename, G_FILE_TEST_IS_REGULAR) ?
+                                            open_content(filename, NULL) : NULL;
+        g_autofree char *text = stream ? read_markdown(stream, sizeof prompt.text - 1) : NULL;
+        if (!portable_prompt_name(prompt.name) || !text || !prompt_has_text(text)) {
+            problem = "Could not read a custom prompt Markdown file.";
+            continue;
+        }
+        memcpy(prompt.text, text, strlen(text) + 1);
+        if (aids_array_append(prompts, &prompt) != AIDS_OK) {
+            problem = "Could not load all custom prompts.";
+            break;
+        }
+    }
+    g_dir_close(dir);
+    if (prompts->count > 1) qsort(prompts->items, prompts->count, sizeof(Agent_Prompt_Preset), compare_prompt_names);
+    return problem;
+}
+
+const char *agent_user_prompt_save(const char *name, const char *text, char *saved_name) {
+    char trimmed[AGENT_NAME_CAP];
+    g_strlcpy(trimmed, name, sizeof trimmed);
+    g_strstrip(trimmed);
+    if (!portable_prompt_name(trimmed)) return "Enter a template name that can be used as a filename.";
+    if (!prompt_has_text(text)) return "Enter initial instructions before saving a template.";
+    size_t length = strlen(text);
+    if (length >= AGENT_INITIAL_PROMPT_CAP || !g_utf8_validate(text, (gssize)length, NULL) ||
+        strpbrk(text, "\r"))
+        return "The instructions must be valid Markdown text.";
+    for (const unsigned char *c = (const unsigned char *)text; *c; ++c)
+        if ((*c < ' ' && *c != '\t' && *c != '\n') || *c == 127)
+            return "The instructions must be valid Markdown text.";
+    g_autofree char *folder = user_prompts_directory();
+    if (g_mkdir_with_parents(folder, 0700) != 0) return "Could not create the custom prompts folder.";
+    g_autofree char *file = g_strconcat(trimmed, PROMPT_EXTENSION, NULL);
+    g_autofree char *path = g_build_filename(folder, file, NULL);
+    if (!g_file_set_contents_full(path, text, (gssize)length,
+                                  G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, NULL))
+        return "Could not save the template Markdown file.";
+    memcpy(saved_name, trimmed, strlen(trimmed) + 1);
+    return NULL;
 }
 
 void agent_content_clear(Agent_Content *content) {

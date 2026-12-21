@@ -2263,33 +2263,6 @@ const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *spac
     return manager ? manager->presets : NULL;
 }
 
-const char *agent_namespaces_save_preset(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *text) {
-    Namespace *folder = namespace_at(spaces, ns);
-    Agent_Manager *manager = folder ? folder->manager : NULL;
-    if (!manager) return "Project is not open.";
-    Aids_String_Slice label = submitted_name(name);
-    if (!label.len || label.len >= AGENT_NAME_CAP || !g_utf8_validate(name, -1, NULL))
-        return "Enter a non-blank preset name on one line.";
-    if (!text || !*text) return "Enter initial instructions before saving a preset.";
-    if (!valid_initial_prompt(text)) return INITIAL_PROMPT_INVALID;
-    size_t i = 0;
-    for (; i < manager->preset_count; ++i) {
-        const char *existing = manager->presets[i].name;
-        if (strlen(existing) == label.len && !memcmp(existing, label.str, label.len)) break;
-    }
-    if (i == AGENT_PRESET_LIMIT) return "This project has reached the maximum of 16 presets.";
-    Agent_Prompt_Preset *preset = &manager->presets[i], previous = *preset;
-    bool added = i == manager->preset_count;
-    memcpy(preset->name, label.str, label.len);
-    preset->name[label.len] = '\0';
-    memcpy(preset->text, text, strlen(text) + 1);
-    manager->preset_count += added;
-    if (save_state(manager)) return NULL;
-    *preset = previous;
-    manager->preset_count -= added;
-    return "Could not save the initial instructions preset.";
-}
-
 const char *agent_namespaces_open_review(Agent_Namespaces *spaces, uint32_t ns, uint32_t worker, const char *path) {
     Namespace *folder = namespace_at(spaces, ns);
     Agent *agent = namespace_agent(spaces, ns, worker);

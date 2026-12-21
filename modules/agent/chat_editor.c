@@ -348,7 +348,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
     int old_caret_row = editor_caret_row(l, e);
     int max_top = l->count - l->visible;
-    float wheel = hover && multiline ? GetMouseWheelMove() : 0;
+    float wheel = hover && multiline && !context->suppress_wheel ? GetMouseWheelMove() : 0;
     if (wheel) e->top += wheel > 0 ? -1 : 1;
     if (e->dragging && !pressed) {
         if (mouse.y < l->rect.y) --e->top;

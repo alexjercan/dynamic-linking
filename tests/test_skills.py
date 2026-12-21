@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 
 from test_chat import GET, LIST, chat_window, launches, request, until
@@ -41,6 +42,16 @@ def test_skills(work, display, state_home):
     def type_text(text):
         xdo("type", "--delay", "45", text)
 
+    def scroll(x, y, clicks):
+        xdo("mousemove", "--window", window, str(x), str(y), "click", "--repeat", str(abs(clicks)),
+            "--delay", "65", "5" if clicks > 0 else "4", "sleep", "0.12")
+
+    def capture(name):
+        if folder := os.environ.get("CLANKER_EDITOR_SCREENSHOTS"):
+            xdo("sleep", "0.12")
+            subprocess.run(["import", "-window", window, str(Path(folder) / name)],
+                           env=env, check=True, timeout=5)
+
     def skills(client):
         return client.tool(LIST_SKILLS, {})["skills"]
 
@@ -60,6 +71,12 @@ def test_skills(work, display, state_home):
         key("Down")
         key("Down")
         key("Return")
+        if os.environ.get("CLANKER_EDITOR_SCREENSHOTS"):
+            key("End")
+            type_text(" ")  # A draft edit reveals the inline name field and Save button.
+            click(465, 308)
+            type_text("Review checklist")
+            capture("agent-editor.png")
         click(655, 576)
         owner = until(lambda: (reply if (reply := request(build, LIST)).count else None), "create agent with skills").id
         owner_mcp = Mcp(build, 0, "codex")
@@ -103,6 +120,32 @@ def test_skills(work, display, state_home):
         click(655, 558)
         until(lambda: [skill["id"] for skill in skills(other_mcp)] == ["project-cleanup"], "attach a scrolled result")
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
+
+        xdo("windowsize", window, "960", "360", "sleep", "0.2")
+        click(895, 76)
+        type_text("Short window")
+        key("Tab")
+        key("Tab")  # Reveal the prompt and focus it via the keyboard.
+        lines = [f"Instruction line {i}" for i in range(1, 9)]
+        for i, line in enumerate(lines):
+            if i:
+                key("Return")
+            type_text(line)
+        scroll(480, 230, 3)  # The prompt is at its last line, so the body receives the wheel.
+        click(632, 238)
+        key("Return")  # The search field owns this key, even though Create Agent is underneath.
+        assert request(build, LIST).count == 2
+        scroll(480, 250, 6)
+        capture("agent-skills-short.png")
+        click(480, 252)
+        click(645, 296)
+        click(655, 305)
+
+        def find_short_agent():
+            listing = request(build, LIST)
+            return next((agent.id for agent in listing.agents[:listing.count] if agent.name == b"Short window"), None)
+
+        short = until(find_short_agent, "create agent from the short editor")
         request(build, GET, owner)
         resume_index = len(launches(build))
 
@@ -110,6 +153,8 @@ def test_skills(work, display, state_home):
     assert saved[owner]["skills"] == [ATTACHED[1]]
     assert saved[owner]["initialPrompt"]["text"].startswith(REVIEWER)
     assert saved[other]["skills"] == ["project-cleanup"]
+    assert saved[short]["initialPrompt"]["text"] == "\n".join(lines)
+    assert saved[short]["skills"] == ["project-cleanup"]
 
     with start(work, display, "resume-skills", state_home, config_home=config):
         request(build, GET, owner)
@@ -120,4 +165,4 @@ def test_skills(work, display, state_home):
 if __name__ == "__main__":
     with chat_window() as args:
         test_skills(*args)
-    print("PASS: native skill picker, repeated attachment, search, draft removal, template independence and MCP")
+    print("PASS: native skill picker, short-window scrolling, attachment, search, draft removal, persistence and MCP")

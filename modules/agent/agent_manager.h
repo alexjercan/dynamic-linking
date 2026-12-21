@@ -178,6 +178,9 @@ typedef struct {
     char text[AGENT_INITIAL_PROMPT_CAP];
 } Agent_Prompt_Preset;
 
+const char *agent_user_prompts_load(Aids_Array *prompts);
+const char *agent_user_prompt_save(const char *name, const char *text, char *saved_name);
+
 typedef struct {
     uint32_t id, running, busy; // busy holds an Agent_Turn_State value.
     uint64_t context_used, context_capacity; // Token counts. Zero capacity means unknown usage.
@@ -229,7 +232,6 @@ const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint
 const char *agent_namespaces_initial_prompt(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 uint32_t agent_namespaces_skills(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *, uint32_t ns, size_t *count);
-const char *agent_namespaces_save_preset(Agent_Namespaces *, uint32_t ns, const char *name, const char *text);
 /* Replace history with the committed delta and live text. False means a
  * snapshot allocation failed; the command may already have run. */
 bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *request,

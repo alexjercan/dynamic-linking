@@ -36,6 +36,8 @@ def inputs(build, client, kind="prompt"):
 def test_prompts(work, display, state_home):
     build = work / "build"
     store = state_file(state_home, work)
+    config = work.parent / "user-config"
+    saved_prompt = config / "clanker" / "prompts" / "custom" / "Planner.md"
     env = os.environ | {"DISPLAY": f":{display}"}
 
     def agents():
@@ -52,7 +54,7 @@ def test_prompts(work, display, state_home):
         assert b"\x1eYou: " + text.encode() in transcript(id)
         assert b"\x1eYou: Initial instructions" not in transcript(id)
 
-    with start(work, display, "initial-prompts", state_home):
+    with start(work, display, "initial-prompts", state_home, config_home=config):
         window = subprocess.check_output(
             ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
         ).strip()
@@ -87,8 +89,7 @@ def test_prompts(work, display, state_home):
         choose_template(3)  # Custom follows the three built-in templates.
         type_text("Planner")
         click(651, 338)  # Save the prompt already in the editor.
-        saved = json.loads(store.read_text())
-        assert saved["promptPresets"] == [{"name": "Planner", "text": PLANNER}], saved["promptPresets"]
+        assert saved_prompt.read_text() == PLANNER
         click(655, 545)
         planner = until(lambda: (reply if (reply := agents()).count else None), "create Planner with instructions").id
         planner_mcp = Mcp(build, 0, "codex")
@@ -107,7 +108,7 @@ def test_prompts(work, display, state_home):
         type_text(PLANNER_UPDATED)
         click(651, 338)  # Editing a loaded template shows Custom with its name filled.
         click(655, 545)
-        assert json.loads(store.read_text())["promptPresets"] == [{"name": "Planner", "text": PLANNER_UPDATED}]
+        assert saved_prompt.read_text() == PLANNER_UPDATED
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
         click(929, 115)
         key("ctrl+a")
@@ -159,8 +160,11 @@ def test_prompts(work, display, state_home):
     assert saved_agents[planner_copy]["initialPrompt"]["text"] == PLANNER
     pending = saved_agents[worker]["initialPrompt"]
     assert pending["text"] == "Latest edit" and pending["appliedRevision"] < pending["revision"]
+    legacy = {"name": "Workspace planner", "text": "Preserve the existing project template."}
+    saved["promptPresets"] = [legacy]
+    store.write_text(json.dumps(saved))
 
-    with start(work, display, "initial-prompts-resume", state_home):
+    with start(work, display, "initial-prompts-resume", state_home, config_home=config):
         window = subprocess.check_output(
             ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
         ).strip()
@@ -199,7 +203,28 @@ def test_prompts(work, display, state_home):
             request_text = f"Default template {index}"
             turn(restored_client, restored, request_text, combined(template, request_text), kind="turn/start")
 
+        click(929, 271)
+        saved_prompt.write_text("Edited outside Clanker while the agent editor is open.")
+        choose_template(3)
+        click(655, 545)
+        turn(restored_client, restored, "Read changed template",
+             combined(saved_prompt.read_text(), "Read changed template"), kind="turn/start")
+        click(929, 271)
+        choose_template(4)
+        click(655, 545)
+        turn(restored_client, restored, "Read project template",
+             combined(legacy["text"], "Read project template"), kind="turn/start")
+
+        click(929, 271)
+        for i in range(1, 17):
+            (saved_prompt.parent / f"Team template {i:02}.md").write_text(f"Team instructions {i}")
+        choose_template(19)  # The last new file is below the first page of the dropdown.
+        click(655, 545)
+        turn(restored_client, restored, "Read newly added file", combined("Team instructions 16", "Read newly added file"),
+             kind="turn/start")
+
     assert "initialPrompt" not in next(a for a in json.loads(store.read_text())["agents"] if a["id"] == worker)
+    assert json.loads(store.read_text())["promptPresets"] == [legacy]
 
 
 if __name__ == "__main__":

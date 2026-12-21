@@ -26,8 +26,10 @@ Enter optional multiline **Initial instructions** when creating or editing
 an agent. Choose **Planner**, **Worker**, **Reviewer**, or a saved template
 from the toolbar to copy its text into the editor. Choose **Custom** to keep
 your draft and show the template name field and **Save** button. Save under
-the same name to update a saved template for future use. Agents keep their
-own copies. Clanker stores both in private workspace state.
+the same name to update a saved template for future use. Saved templates
+are shared across projects. Existing templates stored with a project
+remain in its picker. Agent instructions are separate copies in private
+workspace state.
 
 Clanker sends the instructions with the first real request in a provider
 conversation. A changed save or confirmed context compaction schedules a
@@ -55,11 +57,14 @@ To customize a file per user, copy it into the same relative path under
 `%LOCALAPPDATA%\clanker` on Windows). Keep the skill folder name and the
 frontmatter `name` unchanged. Use a single-line `description` and write
 the playbook below the frontmatter. Prompt files contain the instructions
-as plain Markdown. [GLib configuration directory](https://docs.gtk.org/glib/func.get_user_config_dir.html)
+as plain Markdown. **Save** writes custom templates under
+`clanker/prompts/custom/<template name>.md` in the same user configuration
+directory. You can edit those files or add your own `.md` files there.
+[GLib configuration directory](https://docs.gtk.org/glib/func.get_user_config_dir.html)
 
-Reopen Create Agent or Edit Agent to see file changes. The MCP tool reads
-the current skill files each time it runs. Agents keep their own copies of
-any prompt they have already saved.
+Open the **Template** dropdown or the skill picker again to see file
+changes. The MCP tool reads the current skill files each time it runs.
+Agents keep their own copies of any prompt they have already saved.
 
 ## File attachments and previews
 
