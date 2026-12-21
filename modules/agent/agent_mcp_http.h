@@ -22,9 +22,13 @@ typedef int (*Agent_Mcp_Dispatch)(void *context, const char *authorization,
 void agent_mcp_http_tick(Agent_Mcp_Http *, int64_t now_ms,
                          Agent_Mcp_Dispatch, void *context);
 
+struct Platform_File;
+// Set data or file. The transport owns both and streams a file from disk,
+// honoring a single byte range.
 typedef struct {
     char *data;
-    size_t size;
+    struct Platform_File *file;
+    uint64_t size;
     const char *type, *policy;
 } Review_Http_Response;
 

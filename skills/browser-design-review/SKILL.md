@@ -18,6 +18,10 @@ End the turn after opening it so the user can send feedback.
   feedback, use the revision and target to locate the change. Edit the
   same file, verify the result, and explain what changed.
 
+Page scripts run in the review. A target describes the live page, so a
+script may have created that element. Search the scripts if the HTML does
+not contain it. Use relative URLs for workspace assets.
+
 If the reviewed target has changed and you cannot identify it reliably,
 ask the user to confirm it. To route later feedback directly to a
 worker, have that worker open the same HTML from its own session.

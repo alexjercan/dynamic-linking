@@ -8,13 +8,12 @@
 #include <errno.h>
 #include <gio/gio.h>
 #include <json-c/json.h>
-#include <libxml/HTMLparser.h>
-#include <libxml/HTMLtree.h>
 #include <limits.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,11 +23,16 @@
 #define REVIEW_EVENTS_ROUTE "events?"
 #define REVIEW_COMMENT_ROUTE "comment"
 #define REVIEW_SCRIPT_ROUTE "review.js"
-#define REVIEW_FILE_ROUTE "file/"
+#define REVIEW_CONTENT_ROUTE "/content/"
+#define REVIEW_BRIDGE_ROUTE "bridge.js"
 #define REVIEW_JSON "application/json; charset=utf-8"
 #define REVIEW_HTML "text/html; charset=utf-8"
-#define REVIEW_SHELL_POLICY "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-#define REVIEW_FILE_POLICY "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin"
+#define REVIEW_JAVASCRIPT "text/javascript; charset=utf-8"
+#define REVIEW_SHELL_POLICY "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src %s; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+// Page scripts get no network access beyond the workspace files served to this origin.
+#define REVIEW_CONTENT_POLICY "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " \
+    "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; frame-ancestors %s; " \
+    "base-uri 'none'; form-action 'none'; sandbox " REVIEW_SANDBOX
 
 #define KEY_PATH "path"
 #define KEY_WORKER "worker"
@@ -46,12 +50,13 @@ enum {
     REVIEW_LIMIT = 32, RESOURCE_LIMIT = 256, COMMENT_LIMIT = 256,
     TOKEN_BYTES = 24, TOKEN_LENGTH = 2 * TOKEN_BYTES, NONCE_LENGTH = 36,
     TARGET_LIMIT = 1024, COMMENT_TEXT_LIMIT = 4096, FILE_LIMIT = 8 * 1024 * 1024,
-    SCAN_INTERVAL_MS = 200, SAVE_SETTLE_MS = 300,
+    SCAN_INTERVAL_MS = 200, SAVE_SETTLE_MS = 300, POLICY_LIMIT = 512,
 };
 
 typedef struct {
     char *path;
     Platform_File_Info info;
+    uint32_t since; /* First revision that can show the current bytes. */
     bool exists;
 } Resource;
 
@@ -64,7 +69,8 @@ typedef struct {
 typedef struct {
     uint32_t id, worker, revision, loaded_revision;
     int64_t changed_at;
-    char token[TOKEN_LENGTH + 1];
+    /* The reviewed page can read its own URL, so content must not reveal the shell token. */
+    char token[TOKEN_LENGTH + 1], content[TOKEN_LENGTH + 1];
     char *path, *name;
     Aids_Array assets, comments;
 } Review;
@@ -75,7 +81,8 @@ typedef struct {
 } Review_Scan;
 
 struct Agent_Reviews {
-    Agent_Mcp_Http *http;
+    Agent_Mcp_Http *shell, *content;
+    char shell_policy[POLICY_LIMIT], content_policy[POLICY_LIMIT];
     Aids_Array entries;
     char root[PATH_MAX];
     GThread *scanner;
@@ -147,6 +154,7 @@ static void clear_review(Review *review)
     free(review->name);
     free(review->path);
     OPENSSL_cleanse(review->token, sizeof review->token);
+    OPENSSL_cleanse(review->content, sizeof review->content);
 }
 
 static void clear_scan(Agent_Reviews *reviews)
@@ -169,7 +177,8 @@ void agent_reviews_close(Agent_Reviews *reviews)
     if (!reviews) return;
     agent_reviews_suspend(reviews);
     aids_array_free(&reviews->scan);
-    agent_mcp_http_close(reviews->http);
+    agent_mcp_http_close(reviews->shell);
+    agent_mcp_http_close(reviews->content);
     Review *items = (Review *)reviews->entries.items;
     for (size_t i = 0; i < reviews->entries.count; ++i) clear_review(items + i);
     aids_array_free(&reviews->entries);
@@ -180,11 +189,15 @@ static Agent_Reviews *new_service(const char *workspace)
 {
     Agent_Reviews *reviews = calloc(1, sizeof *reviews);
     if (!reviews) return NULL;
-    if (strlen(workspace) >= sizeof reviews->root || !(reviews->http = review_http_open())) {
+    if (strlen(workspace) >= sizeof reviews->root || !(reviews->shell = review_http_open()) ||
+        !(reviews->content = review_http_open())) {
+        agent_mcp_http_close(reviews->shell);
         free(reviews);
         return NULL;
     }
     strcpy(reviews->root, workspace);
+    snprintf(reviews->shell_policy, sizeof reviews->shell_policy, REVIEW_SHELL_POLICY, agent_mcp_http_url(reviews->content));
+    snprintf(reviews->content_policy, sizeof reviews->content_policy, REVIEW_CONTENT_POLICY, agent_mcp_http_url(reviews->shell));
     aids_array_init(&reviews->entries, sizeof(Review));
     aids_array_init(&reviews->scan, sizeof(Review_Scan));
     atomic_init(&reviews->scan_done, false);
@@ -193,7 +206,7 @@ static Agent_Reviews *new_service(const char *workspace)
 
 static char *review_url(const Agent_Reviews *reviews, const Review *review)
 {
-    return g_strdup_printf("%s" REVIEW_ROUTE "%s/", agent_mcp_http_url(reviews->http), review->token);
+    return g_strdup_printf("%s" REVIEW_ROUTE "%s/", agent_mcp_http_url(reviews->shell), review->token);
 }
 
 static const char *asset_type(const char *path)
@@ -203,6 +216,7 @@ static const char *asset_type(const char *path)
         {".png", "image/png"}, {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"},
         {".gif", "image/gif"}, {".webp", "image/webp"}, {".avif", "image/avif"},
         {".svg", "image/svg+xml"}, {".ico", "image/x-icon"},
+        {".js", REVIEW_JAVASCRIPT}, {".mjs", REVIEW_JAVASCRIPT}, {".mp4", "video/mp4"}, {".webm", "video/webm"},
         {".woff", "font/woff"}, {".woff2", "font/woff2"}, {".ttf", "font/ttf"}, {".otf", "font/otf"},
     };
     const char *ext = strrchr(path, '.');
@@ -239,7 +253,7 @@ const char *agent_review_open(Agent_Reviews **slot, const char *workspace, uint3
     aids_array_init(&review.assets, sizeof(Resource));
     aids_array_init(&review.comments, sizeof(Comment));
     Resource source = {.path = strdup(path), .info = info, .exists = true};
-    if (!review.path || !review.name || !source.path || !new_token(review.token) ||
+    if (!review.path || !review.name || !source.path || !new_token(review.token) || !new_token(review.content) ||
         aids_array_append(&review.assets, &source) != AIDS_OK) {
         free(source.path);
         clear_review(&review);
@@ -256,16 +270,17 @@ const char *agent_review_open(Agent_Reviews **slot, const char *workspace, uint3
     return NULL;
 }
 
-static bool track_asset(Review *review, const char *path, bool exists, Platform_File_Info info)
+static const Resource *track_asset(Review *review, const char *path, bool exists, Platform_File_Info info)
 {
     Resource *items = (Resource *)review->assets.items;
     for (size_t i = 0; i < review->assets.count; ++i)
-        if (!strcmp(items[i].path, path)) return true;
-    if (review->assets.count >= RESOURCE_LIMIT) return false;
+        if (!strcmp(items[i].path, path)) return items + i;
+    if (review->assets.count >= RESOURCE_LIMIT) return NULL;
     Resource asset = {.path = strdup(path), .exists = exists, .info = info};
-    if (asset.path && aids_array_append(&review->assets, &asset) == AIDS_OK) return true;
+    if (asset.path && aids_array_append(&review->assets, &asset) == AIDS_OK)
+        return (const Resource *)review->assets.items + review->assets.count - 1;
     free(asset.path);
-    return false;
+    return NULL;
 }
 
 static gpointer scan_files(gpointer data)
@@ -296,8 +311,10 @@ static void apply_scan(Agent_Reviews *reviews, int64_t now)
         for (size_t j = 0; j < review->assets.count; ++j) {
             Resource *old = assets + j;
             if (strcmp(old->path, fresh->path)) continue;
-            if (old->exists != fresh->exists || (fresh->exists && !platform_file_same(old->info, fresh->info)))
+            if (old->exists != fresh->exists || (fresh->exists && !platform_file_same(old->info, fresh->info))) {
                 review->changed_at = now;
+                old->since = review->revision + 1;
+            }
             old->info = fresh->info;
             old->exists = fresh->exists;
             break;
@@ -338,101 +355,44 @@ static void poll_files(Agent_Reviews *reviews, int64_t now)
     if (reviews->scan_failed) clear_scan(reviews);
 }
 
-static bool remove_node(const xmlNode *node)
+// Offset of the first byte after the doctype, or after a byte order mark without one.
+static size_t bridge_offset(const char *html, size_t size)
 {
-    static const char *const blocked[] = {
-        "script", "base", "meta", "iframe", "frame", "frameset", "object", "embed", "portal", "template", "noscript",
-    };
-    for (size_t i = 0; i < sizeof blocked / sizeof *blocked; ++i)
-        if (!xmlStrcasecmp(node->name, BAD_CAST blocked[i])) return true;
-    if (xmlStrcasecmp(node->name, BAD_CAST "link")) return false;
-    xmlChar *rel = xmlGetProp(node, BAD_CAST "rel");
-    bool remove = !rel || xmlStrcasecmp(rel, BAD_CAST "stylesheet");
-    xmlFree(rel);
-    return remove;
-}
-
-static void sanitize_nodes(xmlNode *node, const char *root_url)
-{
-    while (node) {
-        xmlNode *next = node->next;
-        if (node->type == XML_ELEMENT_NODE && remove_node(node)) {
-            xmlUnlinkNode(node);
-            xmlFreeNode(node);
-        } else if (node->type == XML_ELEMENT_NODE) {
-            for (xmlAttr *attr = node->properties; attr;) {
-                xmlAttr *after = attr->next;
-                bool strip = !xmlStrncasecmp(attr->name, BAD_CAST "on", 2) ||
-                    !xmlStrcasecmp(attr->name, BAD_CAST "ping") || !xmlStrcasecmp(attr->name, BAD_CAST "action") ||
-                    !xmlStrcasecmp(attr->name, BAD_CAST "formaction") || !xmlStrcasecmp(attr->name, BAD_CAST "autofocus");
-                if (strip) xmlRemoveProp(attr);
-                else if (!xmlStrcasecmp(attr->name, BAD_CAST "href") &&
-                         (!xmlStrcasecmp(node->name, BAD_CAST "a") || !xmlStrcasecmp(node->name, BAD_CAST "area"))) {
-                    xmlChar *value = xmlNodeListGetString(node->doc, attr->children, 1);
-                    if (!value || value[0] != '#') xmlNodeSetContent((xmlNode *)attr, BAD_CAST "#");
-                    xmlFree(value);
-                } else if (!xmlStrcasecmp(attr->name, BAD_CAST "src") || !xmlStrcasecmp(attr->name, BAD_CAST "href")) {
-                    xmlChar *value = xmlNodeListGetString(node->doc, attr->children, 1);
-                    if (value && value[0] == '/' && value[1] != '/') {
-                        char *url = g_strconcat(root_url, (const char *)value + 1, NULL);
-                        xmlSetProp(node, attr->name, BAD_CAST url);
-                        g_free(url);
-                    }
-                    xmlFree(value);
-                }
-                attr = after;
-            }
-            sanitize_nodes(node->children, root_url);
+    static const char bom[] = "\xef\xbb\xbf", doctype[] = "<!doctype", open[] = "<!--", close[] = "-->";
+    size_t start = size >= sizeof bom - 1 && !memcmp(html, bom, sizeof bom - 1) ? sizeof bom - 1 : 0;
+    for (const char *at = html + start;;) {
+        while (g_ascii_isspace(*at)) ++at;
+        const char *end;
+        if (!strncmp(at, open, sizeof open - 1) && (end = strstr(at + sizeof open - 1, close))) {
+            at = end + sizeof close - 1;
+            continue;
         }
-        node = next;
+        if (g_ascii_strncasecmp(at, doctype, sizeof doctype - 1) || !(end = strchr(at, '>'))) return start;
+        return (size_t)(end + 1 - html);
     }
 }
 
+// Keep the author's bytes. Only add the bridge, ahead of every page script.
 static bool serve_html(const Review *review, const char *raw, size_t size, Review_Http_Response *response)
 {
-    htmlDocPtr doc = htmlReadMemory(raw, (int)size, NULL, "UTF-8",
-        HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING | HTML_PARSE_COMPACT);
-    if (!doc) return false;
-    char *root = g_strdup_printf(REVIEW_ROUTE "%s/" REVIEW_FILE_ROUTE "%" G_GUINT32_FORMAT "/", review->token, review->revision);
-    sanitize_nodes(xmlDocGetRootElement(doc), root);
-    g_free(root);
-    xmlChar *bytes = NULL;
-    int len = 0;
-    htmlDocDumpMemoryFormat(doc, &bytes, &len, 0);
-    xmlFreeDoc(doc);
-    bool copied = bytes && len > 0 &&
-        aids_string_slice_to_cstr(&(Aids_String_Slice){bytes, (size_t)len}, &response->data) == AIDS_OK;
-    xmlFree(bytes);
-    if (!copied) return false;
-    response->size = (size_t)len;
-    return true;
+    char *tag = g_strdup_printf("<script src=\"" REVIEW_CONTENT_ROUTE "%s/" REVIEW_BRIDGE_ROUTE "\"></script>", review->content);
+    size_t length = strlen(tag), at = bridge_offset(raw, size);
+    char *data = malloc(size + length);
+    if (data) {
+        memcpy(data, raw, at);
+        memcpy(data + at, tag, length);
+        memcpy(data + at + length, raw + at, size - at);
+        response->data = data;
+        response->size = size + length;
+    }
+    g_free(tag);
+    return data != NULL;
 }
 
-static int serve_asset(Agent_Reviews *reviews, Review *review, const char *route, Review_Http_Response *response)
+static int serve_entry(const Agent_Reviews *reviews, const Review *review, Platform_File *file, size_t size,
+                       Review_Http_Response *response)
 {
-    char *end;
-    unsigned long rev = strtoul(route, &end, 10);
-    if (*end != '/' || end == route || !rev || rev != review->revision) return 409;
-    const char *start = end + 1;
-    const char *query = strchr(start, '?');
-    char *path = g_uri_unescape_segment(start, query, NULL);
-    if (!path || !valid_path(path)) { g_free(path); return 404; }
-    const char *type = asset_type(path);
-    bool entry = !strcmp(path, review->path);
-    if (!type || (!entry && !strcmp(type, REVIEW_HTML))) { g_free(path); return 404; }
-    Platform_File_Info info = {0};
-    Platform_File *file = open_asset(reviews, path, &info);
-    if (entry && file && review->loaded_revision != review->revision) {
-        clear_assets(review);
-        review->loaded_revision = review->revision;
-    }
-    bool tracked = track_asset(review, path, file != NULL, info);
-    g_free(path);
-    if (!file || !tracked || info.size > FILE_LIMIT) {
-        platform_file_close(file);
-        return !file ? 404 : 413;
-    }
-    size_t size = (size_t)info.size, at = 0;
+    size_t at = 0;
     char *data = malloc(size + 1);
     while (data && at < size) {
         ptrdiff_t got = platform_file_read(file, data + at, size - at);
@@ -443,15 +403,45 @@ static int serve_asset(Agent_Reviews *reviews, Review *review, const char *route
     platform_file_close(file);
     if (!data || at != size) { free(data); return 409; }
     data[size] = '\0';
-    response->type = type;
-    response->policy = REVIEW_FILE_POLICY;
-    if (entry) {
-        bool ok = serve_html(review, data, size, response);
-        free(data);
-        return ok ? 200 : 422;
+    bool ok = serve_html(review, data, size, response);
+    free(data);
+    response->type = REVIEW_HTML;
+    response->policy = reviews->content_policy;
+    return ok ? 200 : 500;
+}
+
+static int serve_asset(Agent_Reviews *reviews, Review *review, const char *route, Review_Http_Response *response)
+{
+    char *end;
+    unsigned long rev = strtoul(route, &end, 10);
+    if (*end != '/' || end == route || !rev || rev > review->revision) return 409;
+    const char *start = end + 1;
+    const char *query = strchr(start, '?');
+    char *path = g_uri_unescape_segment(start, query, NULL);
+    if (!path || !valid_path(path)) { g_free(path); return 404; }
+    const char *type = asset_type(path);
+    bool entry = !strcmp(path, review->path);
+    if (!type || (!entry && !strcmp(type, REVIEW_HTML))) { g_free(path); return 404; }
+    if (entry && rev != review->revision) { g_free(path); return 409; }
+    Platform_File_Info info = {0};
+    Platform_File *file = open_asset(reviews, path, &info);
+    if (entry && file && review->loaded_revision != review->revision) {
+        clear_assets(review);
+        review->loaded_revision = review->revision;
     }
-    response->data = data;
-    response->size = size;
+    const Resource *asset = track_asset(review, path, file != NULL, info);
+    g_free(path);
+    // An open draft keeps its revision on screen. That page can still load media the save did not touch.
+    int status = !file ? 404 : !asset || (entry && info.size > FILE_LIMIT) ? 413 : rev < asset->since ? 409 : 200;
+    if (status != 200) {
+        platform_file_close(file);
+        return status;
+    }
+    if (entry) return serve_entry(reviews, review, file, (size_t)info.size, response);
+    response->file = file;
+    response->size = info.size;
+    response->type = type;
+    response->policy = reviews->content_policy;
     return 200;
 }
 
@@ -493,7 +483,8 @@ static struct json_object *review_snapshot(const Agent_Reviews *reviews, Review 
     struct json_object *data = json_object_new_object();
     if (!data) return NULL;
     char *escaped = g_uri_escape_string(review->path, "/", false);
-    char *entry = g_strdup_printf(REVIEW_FILE_ROUTE "%" G_GUINT32_FORMAT "/%s", review->revision, escaped);
+    char *entry = g_strdup_printf("%s" REVIEW_CONTENT_ROUTE "%s/%" G_GUINT32_FORMAT "/%s",
+                                  agent_mcp_http_url(reviews->content), review->content, review->revision, escaped);
     json_object_object_add(data, KEY_ENTRY, json_object_new_string(entry));
     json_object_object_add(data, KEY_REVISION, json_object_new_uint64(review->revision));
     json_object_object_add(data, KEY_PATH, json_object_new_string(review->path));
@@ -614,37 +605,60 @@ static int serve_text(const char *text, const char *type, const char *policy, Re
     return 200;
 }
 
-static int dispatch(void *context, const char *path, const char *body, size_t len, bool deadline,
-                    Review_Http_Response *response)
+// Match a token below prefix and return the remaining route.
+static Review *find_review(const Agent_Reviews *reviews, const char *path, const char *prefix, size_t token, const char **route)
+{
+    size_t length = strlen(prefix);
+    if (strncmp(path, prefix, length) || strlen(path) <= length + TOKEN_LENGTH || path[length + TOKEN_LENGTH] != '/') return NULL;
+    Review *items = (Review *)reviews->entries.items;
+    for (size_t i = 0; i < reviews->entries.count; ++i) {
+        if (CRYPTO_memcmp(path + length, (const char *)(items + i) + token, TOKEN_LENGTH)) continue;
+        *route = path + length + TOKEN_LENGTH + 1;
+        return items + i;
+    }
+    return NULL;
+}
+
+// The shell origin owns review state and comments. It never serves workspace content.
+static int dispatch_shell(void *context, const char *path, const char *body, size_t len, bool deadline,
+                          Review_Http_Response *response)
 {
     Agent_Reviews *reviews = context;
-    size_t prefix = sizeof REVIEW_ROUTE - 1;
-    if (strncmp(path, REVIEW_ROUTE, prefix) || strlen(path) <= prefix + TOKEN_LENGTH ||
-        path[prefix + TOKEN_LENGTH] != '/') return 404;
-    Review *review = NULL, *items = (Review *)reviews->entries.items;
-    for (size_t i = 0; i < reviews->entries.count; ++i) {
-        if (!CRYPTO_memcmp(path + prefix, items[i].token, TOKEN_LENGTH)) { review = items + i; break; }
-    }
+    const char *route;
+    Review *review = find_review(reviews, path, REVIEW_ROUTE, offsetof(Review, token), &route);
     if (!review) return 404;
-    const char *route = path + prefix + TOKEN_LENGTH + 1;
     if (body) return !strcmp(route, REVIEW_COMMENT_ROUTE) ? register_comment(review, body, len, response) : 405;
-    if (!*route) return serve_text(review_page, REVIEW_HTML, REVIEW_SHELL_POLICY, response);
-    if (!strcmp(route, REVIEW_SCRIPT_ROUTE))
-        return serve_text(review_script, "text/javascript; charset=utf-8", NULL, response);
+    if (!*route) return serve_text(review_page, REVIEW_HTML, reviews->shell_policy, response);
+    if (!strcmp(route, REVIEW_SCRIPT_ROUTE)) return serve_text(review_script, REVIEW_JAVASCRIPT, NULL, response);
     if (!strncmp(route, REVIEW_EVENTS_ROUTE, sizeof REVIEW_EVENTS_ROUTE - 1))
         return review_events(reviews, review, route + sizeof REVIEW_EVENTS_ROUTE - 1, deadline, response);
     if (!strncmp(route, REVIEW_STATE_ROUTE, sizeof REVIEW_STATE_ROUTE - 1))
         return review_state(reviews, review, route + sizeof REVIEW_STATE_ROUTE - 1, response);
-    if (!strncmp(route, REVIEW_FILE_ROUTE, sizeof REVIEW_FILE_ROUTE - 1))
-        return serve_asset(reviews, review, route + sizeof REVIEW_FILE_ROUTE - 1, response);
     return 404;
+}
+
+// Page scripts run on this origin. It only reads workspace files and the bridge.
+static int dispatch_content(void *context, const char *path, const char *body, size_t len, bool deadline,
+                            Review_Http_Response *response)
+{
+    (void)len;
+    (void)deadline;
+    Agent_Reviews *reviews = context;
+    const char *route;
+    Review *review = find_review(reviews, path, REVIEW_CONTENT_ROUTE, offsetof(Review, content), &route);
+    if (!review) return 404;
+    if (body) return 405;
+    if (!strcmp(route, REVIEW_BRIDGE_ROUTE))
+        return serve_text(review_bridge, REVIEW_JAVASCRIPT, reviews->content_policy, response);
+    return serve_asset(reviews, review, route, response);
 }
 
 void agent_reviews_tick(Agent_Reviews *reviews, int64_t now_ms, Review_Deliver deliver, void *context)
 {
     if (!reviews) return;
     poll_files(reviews, now_ms);
-    review_http_tick(reviews->http, now_ms, dispatch, reviews);
+    review_http_tick(reviews->shell, now_ms, dispatch_shell, reviews);
+    review_http_tick(reviews->content, now_ms, dispatch_content, reviews);
     Review *items = (Review *)reviews->entries.items;
     for (size_t i = 0; i < reviews->entries.count; ++i) {
         Comment *comments = (Comment *)items[i].comments.items;

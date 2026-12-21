@@ -43,14 +43,29 @@ If the browser cannot open, the tool returns the review ID with
 the target and takes focus. Enter sends the comment and its target to the
 agent that opened the review, even if a different agent is selected in
 Clanker. Shift+Enter adds a line. Esc closes the composer and discards the
-draft. Turn off **Comment** to use the preview normally.
+draft. Turn off **Comment** to use the page normally, including its script
+controls and videos. While **Comment** is on, a click selects its target and
+the page does not act on it. A video target includes the current playback time.
 Comments wait when the agent cannot accept them. The tab shows delivery status.
 
 The same tab refreshes when the HTML or a loaded local asset changes. Send or
-dismiss the current comment to refresh a preview while composing. Use static
-HTML and workspace-local assets. Use relative URLs inside CSS. The preview
-disables page scripts. Markdown and source files still use Clanker's inline
-preview. Closing the workspace ends its browser reviews.
+dismiss the current comment to refresh a preview while composing. A refresh
+reloads the page, so its scripts start again. Markdown and source files still
+use Clanker's inline preview. Closing the workspace ends its browser reviews.
+
+Page scripts run. Use workspace-local assets with relative URLs. The review
+serves CSS, JavaScript, images, fonts, MP4, and WebM. It blocks root-relative
+(`/file.css`) and remote assets, `fetch`, `eval`, nested frames, pop-ups, and
+links to other documents.
+
+The page runs in a sandboxed frame on its own loopback origin, with a token
+that only reads workspace assets. It cannot read the review tab, use its
+comment endpoint, or select a worker. A small script in the page reports the
+element under the pointer. The review tab treats that report as untrusted, and
+only the user can send a comment. Targets describe the live page, so an element
+that a script created may not appear in the HTML source.
+
+Run `python3 tests/test_reviews.py --browser` to check this flow in Chromium.
 `harness` is `codex`, `pi`, `claude`, or `agy`. For Pi, supply `provider`
 separately or qualify `model_id` as `provider/model`. The list returns
 qualified Pi model IDs. Codex, Claude, and AGY use their native model IDs and

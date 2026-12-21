@@ -160,7 +160,7 @@ def register_chat(app, work, source, compiler_prefix=()):
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
     if source == CHAT_FIXTURE:
         watch += (AGENT_MODULE / "chat.c",)
-    flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp", "md4c", "stb", "libwebp", "gio-2.0", "mpv", "libxml-2.0") + ["-lm"]
+    flags = package_flags(work, "raylib", "json-c", "libcurl", "libcrypto", "libllhttp", "md4c", "stb", "libwebp", "gio-2.0", "mpv") + ["-lm"]
     if source == CHAT_FIXTURE:
         flags += ["-Wl,--wrap=platform_process_stop"]
     command = ("register", source, *watch, "--", *compiler_prefix, "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",

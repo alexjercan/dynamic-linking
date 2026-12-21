@@ -4,6 +4,7 @@
 #include "platform.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <json-c/json.h>
 #include <llhttp.h>
 #include <openssl/crypto.h>
@@ -23,6 +24,11 @@
 #define REVIEW_URL_FORMAT "http://%s"
 #define HTTP_RESPONSE "HTTP/1.1 %d \r\nConnection: close\r\nCache-Control: no-store\r\n"
 #define LENGTH_HEADER "Content-Length: %zu\r\n"
+#define REVIEW_LENGTH_HEADER "Content-Length: %" PRIu64 "\r\n"
+#define RANGES_HEADER "Accept-Ranges: bytes\r\n"
+#define PART_HEADER RANGES_HEADER "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64 "\r\n"
+#define UNSATISFIED_HEADER RANGES_HEADER "Content-Range: bytes */%" PRIu64 "\r\n"
+#define RANGE_UNIT "bytes="
 #define TYPE_HEADER "Content-Type: " JSON_TYPE "\r\n"
 #define ALLOW_HEADER "Allow: POST\r\n"
 #define AUTH_CHALLENGE_HEADER "WWW-Authenticate: " AGENT_MCP_BEARER_SCHEME "\r\n"
@@ -38,6 +44,8 @@ enum {
     RESPONSE_LIMIT = 256 * 1024,
     RESPONSE_HEADER_LIMIT = 1024,
     IO_LIMIT = 16 * 1024,
+    ASSET_CHUNK = 64 * 1024,
+    ASSET_TICK_LIMIT = 256 * 1024,
     REQUEST_MS = 5000,
     RESPONSE_MS = 5000,
     EVENT_WAIT_MS = 3500,
@@ -48,15 +56,19 @@ typedef struct {
     int64_t started_ms;
     size_t used, header_len, body_len, auth_offset;
     size_t response_len, sent;
-    size_t path_offset, path_len, asset_size, asset_sent;
+    size_t path_offset, path_len, range_offset, range_len;
+    uint64_t asset_size, asset_sent;
     char *asset;
+    Platform_File *file;
+    size_t chunk_len, chunk_sent;
     bool get, waiting_event;
-    // Reuse request storage once dispatch has finished.
+    // Reuse request storage once dispatch has finished, then for file chunks.
     char buffer[RESPONSE_LIMIT + RESPONSE_HEADER_LIMIT];
 } Client;
 
 _Static_assert(HEADER_LIMIT + BODY_LIMIT + IO_LIMIT <= RESPONSE_LIMIT + RESPONSE_HEADER_LIMIT,
                "request must fit in the client buffer");
+_Static_assert(ASSET_CHUNK <= RESPONSE_LIMIT, "file chunk must fit in the client buffer");
 
 struct Agent_Mcp_Http {
     Platform_Socket *listener;
@@ -103,6 +115,8 @@ static void drop_client(Client *client)
     client->socket = NULL;
     free(client->asset);
     client->asset = NULL;
+    platform_file_close(client->file);
+    client->file = NULL;
 }
 
 void agent_mcp_http_close(Agent_Mcp_Http *http)
@@ -117,7 +131,7 @@ void agent_mcp_http_close(Agent_Mcp_Http *http)
 
 typedef enum {
     HOST, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, CONNECTION,
-    PROTOCOL_VERSION, SESSION_ID, ORIGIN, HEADER_COUNT,
+    PROTOCOL_VERSION, SESSION_ID, ORIGIN, RANGE, HEADER_COUNT,
 } Header;
 
 typedef struct {
@@ -207,6 +221,7 @@ static int on_value_complete(llhttp_t *parser)
         [PROTOCOL_VERSION] = SLICE_INIT("MCP-Protocol-Version"),
         [SESSION_ID] = SLICE_INIT("Mcp-Session-Id"),
         [ORIGIN] = SLICE_INIT("Origin"),
+        [RANGE] = SLICE_INIT("Range"),
     };
     static const Aids_String_Slice forbidden[] = {
         SLICE_INIT("Transfer-Encoding"), SLICE_INIT("Trailer"),
@@ -282,6 +297,9 @@ static int parse_headers(const Agent_Mcp_Http *http, Client *client)
         if (!request.url.len || request.url.str[0] != '/') return 400;
         client->path_offset = (size_t)(request.url.str - (const unsigned char *)input);
         client->path_len = request.url.len;
+        Aids_String_Slice range = request.headers[RANGE];
+        if (range.len) client->range_offset = (size_t)(range.str - (const unsigned char *)input);
+        client->range_len = range.len;
     }
 
     Aids_String_Slice auth = request.headers[AUTHORIZATION];
@@ -333,20 +351,73 @@ static bool would_block(void)
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
+static bool range_number(Aids_String_Slice *text, uint64_t *value)
+{
+    size_t start = text->len;
+    for (*value = 0; text->len && *text->str >= '0' && *text->str <= '9'; ++text->str, --text->len) {
+        unsigned digit = *text->str - '0';
+        *value = *value > (UINT64_MAX - digit) / 10 ? UINT64_MAX : *value * 10 + digit;
+    }
+    return text->len != start;
+}
+
+// Return 206 for a satisfiable range and 416 for one outside the file. HTTP lets
+// a server send the whole file (200) for units, lists, or syntax it does not support.
+static int select_range(Aids_String_Slice range, uint64_t size, uint64_t *first, uint64_t *count)
+{
+    const Aids_String_Slice unit = SLICE_INIT(RANGE_UNIT);
+    if (range.len < unit.len || !equal_ascii((Aids_String_Slice){range.str, unit.len}, unit)) return 200;
+    range.str += unit.len;
+    range.len -= unit.len;
+    uint64_t start, end = UINT64_MAX;
+    bool from = range_number(&range, &start);
+    if (!range.len || *range.str != '-') return 200;
+    ++range.str;
+    --range.len;
+    bool to = range_number(&range, &end);
+    if (range.len || (!from && !to) || (from && to && end < start)) return 200;
+    if (!from) {
+        if (!end || !size) return 416;
+        start = end < size ? size - end : 0;
+        end = size - 1;
+    } else if (start >= size) return 416;
+    if (!to || end >= size) end = size - 1;
+    *first = start;
+    *count = end - start + 1;
+    return 206;
+}
+
 static void queue_review_response(Client *client, int64_t now_ms, int status, Review_Http_Response response)
 {
+    char range[RESPONSE_HEADER_LIMIT / 4] = "";
+    if (response.file) {
+        uint64_t first = 0, count = response.size;
+        status = select_range((Aids_String_Slice){(unsigned char *)client->buffer + client->range_offset, client->range_len},
+                              response.size, &first, &count);
+        if (status == 206) snprintf(range, sizeof range, PART_HEADER, first, first + count - 1, response.size);
+        else if (status == 416) snprintf(range, sizeof range, UNSATISFIED_HEADER, response.size);
+        else snprintf(range, sizeof range, RANGES_HEADER);
+        response.size = status == 416 ? 0 : count;
+        if (first && !platform_file_seek(response.file, first)) {
+            status = 500;
+            response.size = 0;
+            range[0] = '\0';
+        }
+    }
     wipe_request_headers(client);
     int head = snprintf(client->buffer, RESPONSE_HEADER_LIMIT,
-        HTTP_RESPONSE LENGTH_HEADER "Content-Type: %s\r\nContent-Security-Policy: %s\r\n"
+        HTTP_RESPONSE REVIEW_LENGTH_HEADER "%sContent-Type: %s\r\nContent-Security-Policy: %s\r\n"
         "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n" END_HEADERS,
-        status, response.size, response.type ? response.type : "text/plain; charset=utf-8",
+        status, response.size, range, response.type ? response.type : "text/plain; charset=utf-8",
         response.policy ? response.policy : "default-src 'none'; frame-ancestors 'none'");
     if (head < 0 || head >= RESPONSE_HEADER_LIMIT) {
         free(response.data);
+        platform_file_close(response.file);
         drop_client(client);
     } else {
         client->response_len = (size_t)head;
         client->asset = response.data;
+        client->file = response.file;
         client->asset_size = response.size;
         client->started_ms = now_ms;
     }
@@ -428,14 +499,33 @@ static void poll_response(Client *client)
 
 static void poll_asset(Client *client, int64_t now_ms)
 {
-    size_t left = client->asset_size - client->asset_sent;
-    ptrdiff_t n = platform_socket_send(client->socket, client->asset + client->asset_sent,
-                                       left < IO_LIMIT ? left : IO_LIMIT);
-    if (n > 0) {
+    // Bound the work per frame, but do not hold media to one small write per frame.
+    for (size_t budget = ASSET_TICK_LIMIT; budget;) {
+        uint64_t left = client->asset_size - client->asset_sent;
+        const char *bytes = client->file ? client->buffer : client->asset + client->asset_sent;
+        if (client->file) {
+            if (client->chunk_sent == client->chunk_len) {
+                ptrdiff_t got = platform_file_read(client->file, client->buffer, left < ASSET_CHUNK ? (size_t)left : ASSET_CHUNK);
+                if (got < 0 && errno == EINTR) return;
+                // The file shrank or failed after its length was sent. Closing early reports that.
+                if (got <= 0) { drop_client(client); return; }
+                client->chunk_len = (size_t)got;
+                client->chunk_sent = 0;
+            }
+            bytes = client->buffer + client->chunk_sent;
+            left = client->chunk_len - client->chunk_sent;
+        }
+        ptrdiff_t n = platform_socket_send(client->socket, bytes, left < budget ? (size_t)left : budget);
+        if (n <= 0) {
+            if (!n || (!would_block() && errno != EINTR)) drop_client(client);
+            return;
+        }
         client->started_ms = now_ms;
         client->asset_sent += (size_t)n;
-        if (client->asset_sent == client->asset_size) drop_client(client);
-    } else if (!n || (!would_block() && errno != EINTR)) drop_client(client);
+        client->chunk_sent += (size_t)n;
+        budget -= (size_t)n;
+        if (client->asset_sent == client->asset_size) { drop_client(client); return; }
+    }
 }
 
 static void http_tick(Agent_Mcp_Http *http, int64_t now_ms,

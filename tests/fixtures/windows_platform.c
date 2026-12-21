@@ -294,6 +294,8 @@ static void test_files(void) {
     assert(file && info.size == sizeof FILE_CONTENT);
     char bytes[sizeof FILE_CONTENT];
     assert(platform_file_read(file, bytes, sizeof bytes) == sizeof bytes && !memcmp(bytes, FILE_CONTENT, sizeof bytes));
+    assert(platform_file_seek(file, 1));
+    assert(platform_file_read(file, bytes, sizeof bytes) == sizeof bytes - 1 && !memcmp(bytes, FILE_CONTENT + 1, sizeof bytes - 1));
     platform_file_close(file);
     free(text_path);
     assert(DeleteFileW(path));

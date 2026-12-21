@@ -4,6 +4,7 @@ import json
 import os
 from http.client import HTTPConnection
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from unittest.mock import patch
@@ -21,13 +22,15 @@ class Review:
     def __init__(self, url):
         self.url = urlsplit(url)
 
-    def call(self, route="", *, data=None, status=200, origin=None):
-        headers = {}
+    def call(self, route="", *, data=None, status=200, origin=None, headers=None):
+        headers = dict(headers or {})
         if data is not None:
-            headers = {"Content-Type": "application/json", "Origin": origin or f"http://{self.url.netloc}"}
-        connection = HTTPConnection(self.url.hostname, self.url.port, timeout=8)
+            headers |= {"Content-Type": "application/json", "Origin": origin or f"http://{self.url.netloc}"}
+        # Entries are absolute URLs on the content origin.
+        url = urlsplit(route) if route.startswith("http://") else self.url._replace(path=self.url.path + route)
+        connection = HTTPConnection(url.hostname, url.port, timeout=8)
         try:
-            connection.request("POST" if data is not None else "GET", self.url.path + route,
+            connection.request("POST" if data is not None else "GET", url.path + ("?" + url.query if url.query else ""),
                                None if data is None else json.dumps(data), headers)
             reply = connection.getresponse()
             body = reply.read()
@@ -75,6 +78,10 @@ def test_reviews(work, display, state_home):
         '<a href="https://example.invalid/">Link</a><a href="#pay">Jump</a>'
         '<button id="pay" onclick="ignore()">Pay</button><script>window.executed = true</script>'
     )
+    clip = bytes(range(256)) * 40000  # Larger than the HTML limit, so it must stream from disk.
+    (source.parent / "clip.mp4").write_bytes(clip)
+    (source.parent / "clip.webm").write_bytes(b"")
+    (source.parent / "notes.txt").write_text("Not a page asset")
     style = source.parent / "style.css"
     style.write_text("#pay { color: red }")
     outside = work.parent / "outside.css"
@@ -94,18 +101,50 @@ def test_reviews(work, display, state_home):
         review = Review(url)
         assert review.url.hostname == "127.0.0.1" and review.url.port != root_mcp.url.port
         _, shell = review.call()
-        assert b"sandbox=\"allow-same-origin\"" in shell
+        assert b'sandbox="allow-scripts allow-same-origin allow-forms"' in shell
         state = review.state()
         assert state["worker"] == "Worker" and state["path"] == ENTRY and state["revision"] == 1
         entry = state["entry"]
+        content = urlsplit(entry)
+        assert content.port not in (review.url.port, root_mcp.url.port)
+        token = review.url.path.split("/")[2]
+        assert token not in entry  # Page scripts can read this URL.
         headers, page = review.call(entry)
-        assert b'id="pay"' in page and b"script" not in page and b"onclick" not in page
-        assert b'href="#"' in page and b"example.invalid" not in page and b'href="#pay"' in page
-        assert "sandbox allow-same-origin" in headers.getheader("Content-Security-Policy")
+        bridge = f'<script src="/content/{content.path.split("/")[2]}/bridge.js"></script>'.encode()
+        assert page.replace(bridge, b"", 1) == source.read_bytes() and page.startswith(b"<!doctype html>" + bridge)
+        policy = headers.getheader("Content-Security-Policy")
+        assert "sandbox allow-scripts" in policy and "default-src 'none'" in policy and "connect-src" not in policy
+        assert f"frame-ancestors http://{review.url.netloc};" in policy
         base = entry.rsplit("/", 1)[0]
         assert review.call(base + "/style.css")[1] == b"#pay { color: red }"
-        review.call(base + "/outside.css", status=404)
-        review.call(base + "/%2e%2e/%2e%2e/outside.css", status=404)
+        for missing in ("/outside.css", "/%2e%2e/%2e%2e/outside.css", "/notes.txt"):
+            review.call(base + missing, status=404)
+        # Neither the content token nor the content origin gives access to review state or comments.
+        forged = {"nonce": str(uuid4()), "revision": 1, "target": "button#pay", "text": "Forged by the page"}
+        content_root = f"http://{content.netloc}"
+        content_token = content.path.split("/")[2]
+        review.call(f"{content_root}/review/{token}/state", status=404)
+        review.call(f"{content_root}/review/{token}/comment", data=forged, origin=content_root, status=404)
+        review.call(f"{content_root}/content/{content_token}/comment", data=forged, origin=content_root, status=405)
+        review.call(f"http://{review.url.netloc}/review/{content_token}/comment", data=forged, status=404)
+        review.call("comment", data=forged, origin=content_root, status=403)
+
+        video = base + "/clip.mp4"
+        headers, body = review.call(video)
+        assert body == clip and headers.getheader("Content-Type") == "video/mp4"
+        assert headers.getheader("Accept-Ranges") == "bytes"
+        assert review.call(base + "/clip.webm")[0].getheader("Content-Type") == "video/webm"
+        size = len(clip)
+        for value, first, last in [("bytes=0-", 0, size - 1), ("bytes=700000-700099", 700000, 700099),
+                                   ("bytes=-300", size - 300, size - 1), (f"bytes={size - 5}-{size * 9}", size - 5, size - 1)]:
+            headers, body = review.call(video, headers={"Range": value}, status=206)
+            assert body == clip[first:last + 1], value
+            assert headers.getheader("Content-Range") == f"bytes {first}-{last}/{size}"
+        for value in (f"bytes={size}-", "bytes=-0", "bytes=99999999999999999999999-"):
+            headers, body = review.call(video, headers={"Range": value}, status=416)
+            assert not body and headers.getheader("Content-Range") == f"bytes */{size}"
+        for value in ("items=0-4", "bytes=0-1,4-5", "bytes=9-4", "bytes=-", "bytes=x-2"):
+            assert review.call(video, headers={"Range": value})[1] == clip, value
         assert request(build, GET, root).ok  # Selecting another agent does not reroute feedback.
 
         replacement = style.with_suffix(".tmp")
@@ -114,6 +153,10 @@ def test_reviews(work, display, state_home):
         next_state = review.event(1)
         assert next_state["revision"] == 2  # A stylesheet-only save advances the revision.
         assert review.event(0) == next_state  # A freshly reconnected browser sees the current revision.
+        # The pinned revision can still load media, but not the changed stylesheet or its own HTML.
+        assert review.call(video, headers={"Range": "bytes=5-9"}, status=206)[1] == clip[5:10]
+        review.call(base + "/style.css", status=409)
+        review.call(entry, status=409)
         first = {"nonce": str(uuid4()), "revision": 1, "target": "button#pay", "text": "Make the button wider"}
         review.call("comment", data=first, origin="http://example.invalid", status=403)
         comment = review.send(first)  # The composer was opened at revision 1.
@@ -169,9 +212,9 @@ def test_reviews(work, display, state_home):
 def test_browser(work, display, state_home):
     source = work / ENTRY
     source.parent.mkdir()
-    source.write_text('<!doctype html><link rel="stylesheet" href="style.css">'
-                      '<button id="pay">Pay</button><details><summary>More</summary>Details</details>'
-                      '<a id="jump" href="#copy">Jump</a><p id="copy">Selected text and the rest</p>')
+    fixtures = Path(__file__).with_name("fixtures")
+    shutil.copy(fixtures / "review.html", source)
+    shutil.copy(fixtures / "review.webm", source.parent)
     style = source.with_name("style.css")
     style.write_text("#pay { color: red }")
     opened, desktop = desktop_handler(work)
@@ -193,7 +236,8 @@ def test_browser(work, display, state_home):
                 port_file = profile / "DevToolsActivePort"
                 until(port_file.exists, "Chromium debugging socket")
                 port = port_file.read_text().splitlines()[0]
-                subprocess.run(["node", str(Path(__file__).with_name("review_browser.mjs")), port, url, str(style)],
+                subprocess.run(["node", str(Path(__file__).with_name("review_browser.mjs")), port, url, str(style),
+                                *sys.argv[2:3]],
                                timeout=60, check=True)
             finally:
                 browser.terminate()
@@ -201,21 +245,23 @@ def test_browser(work, display, state_home):
         messages = [json.loads(line) for line in (build / f"mcp-input-{client.pid}.jsonl").read_text().splitlines()]
         prompts = [value for kind, value in messages if kind in ("prompt", "steer")]
         for revision, text, target in [(1, "First browser comment\nsecond line", "button#pay"),
-                                       (2, "Selected browser comment", 'Text "Selected text" at p#copy')]:
+                                       (2, "Selected browser comment", 'Text "Selected text" at p#copy'),
+                                       (3, "Clip browser comment", "video#clip | at 2.")]:
             delivered = [value for value in prompts if text in value]
             assert len(delivered) == 1 and f"Revision: {revision}\nTarget: {target}" in delivered[0], messages
             assert text.encode() not in request(build, GET, root).transcript
+        assert len([value for value in prompts if "User feedback on review" in value]) == 3, prompts
         assert all("Discarded browser comment" not in value for value in prompts)
 
 
 def main():
     with chat_window() as args:
         test_reviews(*args)
-    print("PASS: browser review, CSS-only reload, pinned revision, once-only delivery and Pi steering")
+    print("PASS: browser review, isolated content origin, media ranges, CSS-only reload, pinned revision, once-only delivery and Pi steering")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--browser"]:
+    if sys.argv[1:2] == ["--browser"]:  # An optional path saves a screenshot.
         with chat_window() as args:
             test_browser(*args)
     else:

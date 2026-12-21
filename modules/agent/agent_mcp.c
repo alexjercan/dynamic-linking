@@ -182,7 +182,7 @@ static const Tool_Spec tools[] = {
       FIELDS(REQUIRED(ARG_PATHS, FIELD_PATHS)), NULL },
     { MCP_PREVIEW, "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
       FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
-    { MCP_OPEN_FILE, "Open a workspace-relative static HTML file for review in the user's browser. "
+    { MCP_OPEN_FILE, "Open a workspace-relative HTML file for interactive review in the user's browser. "
       "Open it once. The tab refreshes on save, and the user's feedback returns to the opening agent.",
       FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
     { MCP_BG_START, "Start an executable in your workspace and return a job ID immediately. "

@@ -257,6 +257,12 @@ ptrdiff_t platform_file_read(Platform_File *file, void *out, size_t count) {
     return -1;
 }
 
+bool platform_file_seek(Platform_File *file, uint64_t offset) {
+    if (SetFilePointerEx(file->handle, (LARGE_INTEGER){.QuadPart = (LONGLONG)offset}, NULL, FILE_BEGIN)) return true;
+    errno = file_error(GetLastError());
+    return false;
+}
+
 bool platform_file_inside(Platform_File *file, const char *root) {
     wchar_t path[32768];
     DWORD size = GetFinalPathNameByHandleW(file->handle, path, sizeof path / sizeof *path, FILE_NAME_NORMALIZED);

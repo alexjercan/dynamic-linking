@@ -1,150 +1,155 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {cdp, click, close, evaluate, inside, key, mouse, point, type, wait} from './review_page.mjs';
 
-const [port, url, sheet] = process.argv.slice(2);
-const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-const socket = new WebSocket(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-});
-const pending = new Map();
-let next = 0;
-socket.onmessage = ({data}) => {
-    const message = JSON.parse(data);
-    const task = pending.get(message.id);
-    if (!task) return;
-    pending.delete(message.id);
-    if (message.error) task.reject(message.error);
-    else task.resolve(message.result);
-};
-function cdp(method, params = {}) {
-    return new Promise((resolve, reject) => {
-        const id = ++next;
-        pending.set(id, {resolve, reject});
-        socket.send(JSON.stringify({id, method, params}));
-    });
-}
-async function evaluate(expression) {
-    const response = await cdp('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description);
-    return response.result.value;
-}
-async function wait(expression) {
-    for (let i = 0; i < 80; ++i) {
-        if (await evaluate(expression)) return;
-        await new Promise(resolve => setTimeout(resolve, 125));
-    }
-    assert.fail('Timed out: ' + expression);
-}
-const frame = "document.querySelector('iframe')";
-const body = frame + '?.contentDocument';
-const pay = body + "?.querySelector('#pay')";
-const field = "document.querySelector('#comment')";
-const mode = "document.querySelector('#mode')";
-const marks = "document.querySelector('#marks')";
+const [, url, sheet, screenshot] = process.argv.slice(2);
+const find = id => `document.querySelector('#${id}')`;
+const mode = find('mode');
+const marks = find('marks');
+const field = find('comment');
 const form = "document.querySelector('form')";
-const target = "document.querySelector('#target').textContent";
-const color = "(() => {const e = " + pay + ";return e && e.ownerDocument.defaultView.getComputedStyle(e).color})()";
-const sent = "document.querySelector('#status').textContent === 'Feedback sent.'";
-const stateRevision = "(await (await fetch('state')).json()).revision";
-
-async function mouse(type, point, buttons = 0) {
-    await cdp('Input.dispatchMouseEvent', {type, ...point, buttons,
-        button: type === 'mouseMoved' && !buttons ? 'none' : 'left', clickCount: 1});
-}
-async function point(expression, position = 'middle') {
-    return evaluate(`(() => {
-        const rect = (${expression}).getBoundingClientRect();
-        const iframe = ${frame}.getBoundingClientRect();
-        const x = ${JSON.stringify(position)} === 'start' ? rect.left + 1 :
-            ${JSON.stringify(position)} === 'end' ? rect.right - 1 : (rect.left + rect.right) / 2;
-        return {x: x + iframe.left, y: (rect.top + rect.bottom) / 2 + iframe.top};
-    })()`);
-}
-async function click(expression) {
-    const where = await point(expression);
-    await mouse('mouseMoved', where);
-    await mouse('mousePressed', where, 1);
-    await mouse('mouseReleased', where);
-}
-async function key(key, code, modifiers = 0) {
-    const text = key === 'Enter' ? '\r' : '';
-    await cdp('Input.dispatchKeyEvent', {type: 'keyDown', key, code: key, text, windowsVirtualKeyCode: code, modifiers});
-    await cdp('Input.dispatchKeyEvent', {type: 'keyUp', key, code: key, windowsVirtualKeyCode: code, modifiers});
-}
-async function type(text) {
-    await cdp('Input.insertText', {text});
-}
+const target = find('target') + '.textContent';
+const sent = find('status') + ".textContent === 'Feedback sent.'";
+const summary = "document.querySelector('summary')";
+const opened = "document.querySelector('details').open";
+const clip = find('clip');
+const shows = color => `document.readyState === 'complete' && getComputedStyle(${find('pay')}).color === '${color}'`;
+const ready = `${mode}?.disabled === false`;
+const revision = number => `(async () => (await (await fetch('state')).json()).revision === ${number})()`;
 
 try {
     await cdp('Page.navigate', {url});
-    await wait(color + " === 'rgb(255, 0, 0)'");
-    await click(body + ".querySelector('summary')");
-    assert.equal(await evaluate(body + ".querySelector('details').open"), true);
+    await wait(ready);
+    await wait(shows('rgb(255, 0, 0)'), inside);
+
+    // The page works normally with Comment off.
+    await click(summary);
+    assert.equal(await inside(opened), true);
+    assert.equal(await inside(find('rank-2') + '.hidden'), true);
+    await click(find('next'));
+    assert.equal(await inside(find('rank-2') + '.hidden'), false);
+    assert.equal(await evaluate(form + '.hidden'), true);
+    await inside(`(async () => { ${clip}.muted = true; await ${clip}.play(); })()`);
+    await wait(clip + '.currentTime > 0.3', inside);
+    await inside(`new Promise(resolve => {
+        ${clip}.pause();
+        ${clip}.addEventListener('seeked', resolve, {once: true});
+        ${clip}.currentTime = 2.5;
+    })`);
+    assert.equal(await inside(clip + '.currentTime'), 2.5);
+
+    // Page scripts cannot read the shell, reach its endpoints, or leave the frame.
+    const shell = new URL(url);
+    assert.deepEqual(await inside(`(async () => {
+        const blocked = async action => {
+            try { return String(await action()); } catch (error) { return error.name; }
+        };
+        return [
+            await blocked(() => parent.document),
+            await blocked(() => parent.location.href),
+            await blocked(() => { top.location = 'about:blank'; }),
+            await blocked(() => fetch('${shell.href}state')),
+            await blocked(() => fetch('${shell.href}comment', {method: 'POST', mode: 'no-cors', body: '{}'})),
+            String(document.referrer), String(window.open('${shell.href}')),
+            document.querySelectorAll('script').length,
+        ];
+    })()`), ['SecurityError', 'SecurityError', 'SecurityError', 'TypeError', 'TypeError', '', 'null', 1]);
+    // Forged messages on the window are ignored, with Comment off or on.
+    const forge = `parent.postMessage({type: 'select', target: 'forged', rects: [[0, 0, 9, 9]]}, '*')`;
+    await inside(forge);
+    await evaluate(mode + '.click()');
+    await inside(forge);
+    await inside(find('pay') + '.click()');
+    await new Promise(resolve => setTimeout(resolve, 200));
     assert.equal(await evaluate(form + '.hidden'), true);
 
-    await evaluate(mode + '.click()');
-    await mouse('mouseMoved', await point(pay));
-    assert.equal(await evaluate(marks + '.childElementCount'), 1);
-    await click(pay);
+    await mouse('mouseMoved', await point(find('pay')));
+    await wait(marks + '.childElementCount === 1');
+    await click(find('pay'));
+    await wait(`!${form}.hidden`);
     assert.match(await evaluate(target), /^button#pay/);
-    assert.equal(await evaluate('document.activeElement === ' + field), true);
+    assert.equal(await evaluate('document.hasFocus() && document.activeElement === ' + field), true);
     assert.equal(await evaluate(marks + ".hasAttribute('data-pinned')"), true);
-    assert.equal(await evaluate(`${form}.getBoundingClientRect().top >=
-        ${frame}.getBoundingClientRect().top + ${pay}.getBoundingClientRect().bottom`), true);
     await type('First browser comment');
     await key('Enter', 13, 8);
     await type('second line');
     assert.equal(await evaluate(field + '.value'), 'First browser comment\nsecond line');
 
     await fs.writeFile(sheet, '#pay { color: blue }');
-    await wait('(async () => ' + stateRevision + ' === 2)()');
-    assert.equal(await evaluate(color), 'rgb(255, 0, 0)');
+    await wait(revision(2));
+    assert.equal(await inside(shows('rgb(255, 0, 0)')), true);
+    assert.equal(await inside(find('rank-2') + '.hidden'), false);
     await key('Enter', 13);
-    await wait(sent + ' && ' + form + '.hidden && ' + color + " === 'rgb(0, 0, 255)'");
+    await wait(`${sent} && ${form}.hidden && ${ready}`);
+    await wait(shows('rgb(0, 0, 255)'), inside);
     assert.equal(await evaluate(mode + ".getAttribute('aria-pressed')"), 'true');
 
     const range = `(() => {
-        const node = ${body}.querySelector('#copy').firstChild;
-        const range = node.ownerDocument.createRange();
-        range.setStart(node, 0);
-        range.setEnd(node, 13);
+        const range = document.createRange();
+        range.setStart(${find('copy')}.firstChild, 0);
+        range.setEnd(${find('copy')}.firstChild, 13);
         return range;
     })()`;
     const start = await point(range, 'start');
     const end = await point(range, 'end');
     await mouse('mouseMoved', start);
     await mouse('mousePressed', start, 1);
-    await mouse('mouseMoved', {x: (start.x + end.x) / 2, y: start.y}, 1);
     await mouse('mouseMoved', end, 1);
-    assert.equal(await evaluate(body + '.getSelection().toString()'), 'Selected text');
     await mouse('mouseReleased', end);
-    assert.match(await evaluate(target), /^Text "Selected text" at p#copy/);
-    assert.equal(await evaluate('document.activeElement === ' + field), true);
+    await wait(`!${form}.hidden`);
+    assert.equal(await evaluate(target), 'Text "Selected text" at p#copy');
     await type('Selected browser comment');
     await key('Enter', 13);
-    await wait(sent + ' && ' + form + '.hidden');
+    await wait(`${sent} && ${form}.hidden`);
 
-    await click(pay);
+    await click(find('pay'));
+    await wait(`!${form}.hidden`);
     await type('Discarded browser comment');
     await fs.writeFile(sheet, '#pay { color: green }');
-    await wait('(async () => ' + stateRevision + ' === 3)()');
-    assert.equal(await evaluate(color), 'rgb(0, 0, 255)');
+    await wait(revision(3));
+    assert.equal(await inside(shows('rgb(0, 0, 255)')), true);
     await key('Escape', 27);
-    await wait(form + '.hidden && ' + color + " === 'rgb(0, 128, 0)'");
+    await wait(`${form}.hidden && ${ready}`);
+    await wait(shows('rgb(0, 128, 0)'), inside);
     assert.equal(await evaluate(marks + '.childElementCount'), 0);
-    assert.equal(await evaluate(mode + ".getAttribute('aria-pressed')"), 'true');
+
+    // Controls and video become targets while commenting.
+    await click(find('next'));
+    await wait(`!${form}.hidden`);
+    assert.match(await evaluate(target), /^button#next/);
+    assert.equal(await inside(find('rank-2') + '.hidden'), true);
+    await key('Escape', 27);
+    await wait(form + '.hidden');
+    await evaluate(mode + '.click()');
+    await click(find('next'));
+    await inside(`new Promise(resolve => {
+        ${clip}.addEventListener('seeked', resolve, {once: true});
+        ${clip}.preload = 'auto';
+        ${clip}.currentTime = 2.5;
+    })`);
+    await evaluate(mode + '.click()');
+    await click(clip);
+    await wait(`!${form}.hidden`);
+    assert.equal(await inside(clip + '.paused'), true);
+    assert.equal(await evaluate(target), 'video#clip | at 2.50s');
+    await type('Clip browser comment');
+    if (screenshot) {
+        const {data} = await cdp('Page.captureScreenshot');
+        await fs.writeFile(screenshot, Buffer.from(data, 'base64'));
+    }
+    await key('Enter', 13);
+    await wait(`${sent} && ${form}.hidden`);
 
     await evaluate(mode + '.click()');
-    await click(body + ".querySelector('summary')");
-    assert.equal(await evaluate(body + ".querySelector('details').open"), true);
-    await click(body + ".querySelector('#jump')");
-    assert.equal(await evaluate(frame + '.contentWindow.location.hash'), '#copy');
+    await click(summary);
+    assert.equal(await inside(opened), true);
+    await click(find('away'));
+    await click(find('jump'));
+    assert.equal(await inside('location.hash'), '#copy');
     assert.equal(await evaluate(form + '.hidden'), true);
     assert.equal(await evaluate(marks + '.childElementCount'), 0);
     assert.equal(await evaluate('location.href'), url);
-    console.log('PASS: Chromium hover, keyboard comments, text selection, Escape, preview mode, and same-tab CSS reload');
+    console.log('PASS: Chromium page scripts, isolation, video seek, comments, text selection, Escape, and same-tab reload');
 } finally {
-    socket.close();
+    close();
 }
