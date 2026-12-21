@@ -2364,6 +2364,50 @@ static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const cha
     return result;
 }
 
+static float editor_dialog_scale(int bottom) {
+    return fminf(ui_scale, bottom / 410.0f);
+}
+
+static int dialog_pixels(int pixels, float scale) { return (int)(pixels * scale + 0.5f); }
+
+static void draw_dialog_heading(const char *heading, uint32_t id, int left, int width, int cy) {
+    int w = text_width(heading, LABEL_SIZE);
+    fitted_label(heading, left, cy, width, LABEL_SIZE, clanker_gruber.accent);
+    if (id) fitted_label(TextFormat("#%" PRIu32, id), left + w + 10, cy, width - w - 10,
+                         SMALL_TEXT_SIZE, clanker_gruber.muted);
+}
+
+static void draw_dialog_frame(Rectangle dialog, int bottom) {
+    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 145});
+    DrawRectangleRec(dialog, clanker_gruber.panel);
+    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
+}
+
+typedef struct {
+    uint32_t id;
+    const char *heading, *name, *warning, *error, *button;
+    bool affects_subtree, ready;
+} Delete_Confirmation;
+
+static Editor_Actions draw_delete_confirmation(int bottom, bool accept, Delete_Confirmation info) {
+    float scale = editor_dialog_scale(bottom);
+    int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
+    int height = dialog_pixels(124, scale) + editor_footer_height(bottom);
+    int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
+    int pad = dialog_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
+    Rectangle dialog = {x, y, width, height};
+    draw_dialog_frame(dialog, bottom);
+    draw_dialog_heading(info.heading, info.id, left, inner, y + dialog_pixels(24, scale));
+    if (info.name) fitted_label(info.name, left, y + dialog_pixels(56, scale), inner, SMALL_TEXT_SIZE, clanker_gruber.text);
+    fitted_label(info.warning, left, y + dialog_pixels(81, scale), inner, SMALL_TEXT_SIZE,
+                 info.affects_subtree ? error_color : clanker_gruber.muted);
+    if (info.error && *info.error)
+        fitted_label(info.error, left, y + dialog_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, info.button, BUTTON_DANGER, false, accept, info.ready);
+    buttons.cancel |= accept && IsKeyPressed(KEY_ESCAPE);
+    return buttons;
+}
+
 static void draw_video_controls(Rectangle row, const Chat_Video *video, bool enabled) {
     const char *play = video->ended ? "Replay" : video->paused ? "Play" : "Pause";
     int button = ui(76), gap = ui(8);
@@ -2680,20 +2724,51 @@ static void editor_field(Editor *editor, char *text, size_t capacity, const char
     editor_free_layout(&layout);
 }
 
+static const Agent_Summary *project_agent(uint32_t ns, uint32_t id);
+
+static size_t agent_descendant_count(uint32_t ns, uint32_t id, size_t count) {
+    size_t descendants = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const Agent_Summary *agent = agent_namespaces_agent(manager, ns, i);
+        if (agent && agent->parent_id == id) descendants += 1 + agent_descendant_count(ns, agent->id, count);
+    }
+    return descendants;
+}
+
+static void draw_agent_delete(int bottom, bool accept) {
+    uint32_t ns = agent_editor.namespace_id, id = agent_editor.id;
+    const Agent_Summary *agent = project_agent(ns, id);
+    size_t descendants = agent ? agent_descendant_count(ns, id, agent_namespaces_view(manager, ns).count) : 0;
+    const char *warning = descendants ? TextFormat("This also deletes %zu sub-agent%s.", descendants,
+        descendants == 1 ? "" : "s") : "This action cannot be undone.";
+    Editor_Actions buttons = draw_delete_confirmation(bottom, accept, (Delete_Confirmation){
+        .id = id, .heading = descendants ? "Delete Agent and sub-agents?" : "Delete Agent?",
+        .name = agent ? agent->name : NULL, .warning = warning,
+        .error = agent ? notice : "Agent no longer exists.", .button = "Delete Agent",
+        .affects_subtree = descendants > 0, .ready = agent != NULL});
+    if (buttons.cancel) {
+        agent_editor.confirm_delete = false;
+        notice = NULL;
+    } else if (buttons.submit && queue_action(AGENT_DELETE, id)) {
+        queued.namespace_id = ns;
+    }
+}
+
 static void draw_editor(int bottom, bool accept_input) {
     bool editable = !action_pending();
+    if (agent_editor.confirm_delete) {
+        draw_agent_delete(bottom, accept_input && editable);
+        return;
+    }
     bool menu_open = agent_editor.menu != NO_MENU;
-    bool confirming = agent_editor.confirm_delete;
-    bool actions = accept_input && editable && !menu_open;
-    bool escape = accept_input && editable && IsKeyPressed(KEY_ESCAPE);
-    if (escape && !confirming) {
+    bool controls = accept_input && editable && !menu_open;
+    if (accept_input && editable && IsKeyPressed(KEY_ESCAPE)) {
         if (!menu_open) {
             close_editor();
             return;
         }
         agent_editor.menu = NO_MENU;
     }
-    bool controls = actions && !confirming;
     bool compact = bottom < 500;
     int header = compact ? 36 : 50, footer = editor_footer_height(bottom);
     int label_top = compact ? 6 : 18, label_gap = compact ? 3 : 8;
@@ -2714,14 +2789,14 @@ static void draw_editor(int bottom, bool accept_input) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 153});
     DrawRectangle(x, y, w, height, clanker_gruber.bg);
     DrawRectangle(x, y, w, header, clanker_gruber.panel);
-    const char *title = confirming ? "Delete Agent?" : agent_editor.id ? "Edit Agent" : "New Agent";
+    const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
     label(title, left, y + header / 2, LABEL_SIZE, clanker_gruber.text);
     Rectangle close = {right - 24, y + (header - 24) / 2, 24, 24};
     const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
     int scope_x = left + text_width(title, LABEL_SIZE) + DIALOG_PADDING;
     if (scope) fitted_label(folder_name(scope), scope_x, y + header / 2, (int)close.x - scope_x,
                             SMALL_TEXT_SIZE, clanker_gruber.muted);
-    bool close_hover = control_hover(close, actions);
+    bool close_hover = control_hover(close, controls);
     label("\xc3\x97", (int)close.x + 6, y + header / 2, CLOSE_ICON_SIZE,
           close_hover ? clanker_gruber.accent : clanker_gruber.muted);
 
@@ -2735,9 +2810,9 @@ static void draw_editor(int bottom, bool accept_input) {
         (threshold_focus ? &agent_editor.threshold_edit : &agent_editor.name_edit)->blink_start = GetTime();
     }
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
-                 (Rectangle){left, first_y, threshold_x - left - 12, field}, accept_input, controls, editable && !confirming);
+                 (Rectangle){left, first_y, threshold_x - left - 12, field}, accept_input, controls, editable);
     editor_field(&agent_editor.threshold_edit, agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, "Off",
-                 (Rectangle){threshold_x, first_y, threshold_width, field}, accept_input, controls, editable && !confirming);
+                 (Rectangle){threshold_x, first_y, threshold_width, field}, accept_input, controls, editable);
     label(threshold_label, threshold_x, first_y - label_gap - DIALOG_LABEL_SIZE / 2,
           DIALOG_LABEL_SIZE, clanker_gruber.muted);
     const char *keys[] = {"Name", "Harness", "Model", "Thinking"};
@@ -2788,7 +2863,6 @@ static void draw_editor(int bottom, bool accept_input) {
                   SMALL_TEXT_SIZE, active ? clanker_gruber.accent : clanker_gruber.text);
         }
     }
-    if (confirming && !status) status = "Also stops and deletes all descendants.";
     if (!status) status = unavailable;
     if (!status && agent_editor.id && h != agent_editor.existing_harness)
         status = "New harness starts a fresh session. Chat stays visible.";
@@ -2796,20 +2870,13 @@ static void draw_editor(int bottom, bool accept_input) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
     }
-    const char *submit_text = confirming ? "Delete Agent" : agent_editor.id ? "Save Changes" : "Create Agent";
+    const char *submit_text = agent_editor.id ? "Save Changes" : "Create Agent";
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
     Editor_Actions buttons = draw_editor_footer((Rectangle){x, y, w, height}, bottom, submit_text,
-        confirming ? BUTTON_DANGER : BUTTON_PRIMARY, agent_editor.id && !confirming, actions, can_submit);
+        BUTTON_PRIMARY, agent_editor.id != 0, controls, can_submit);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness : model, menu_open, bottom);
-    } else if (confirming) {
-        if (buttons.cancel || click(close_hover) || escape) {
-            agent_editor.confirm_delete = false;
-            notice = NULL;
-        } else if (buttons.submit) {
-            if (queue_action(AGENT_DELETE, agent_editor.id)) queued.namespace_id = agent_editor.namespace_id;
-        }
     } else if (click(close_hover) || buttons.cancel) {
         close_editor();
     } else if (buttons.remove) {
@@ -4711,43 +4778,17 @@ static void submit_todo_editor(void) {
     else queue_todo(todo_editor.ns, change, true);
 }
 
-static int todo_pixels(int pixels, float scale) { return (int)(pixels * scale + 0.5f); }
-
-static void draw_todo_heading(const char *heading, uint32_t id, int left, int width, int cy) {
-    int w = text_width(heading, LABEL_SIZE);
-    fitted_label(heading, left, cy, width, LABEL_SIZE, clanker_gruber.accent);
-    if (id) fitted_label(TextFormat("#%" PRIu32, id), left + w + 10, cy, width - w - 10,
-                         SMALL_TEXT_SIZE, clanker_gruber.muted);
-}
-
-static void draw_todo_dialog_frame(Rectangle dialog, int bottom) {
-    DrawRectangle(0, 0, GetScreenWidth(), bottom, (Color){0, 0, 0, 145});
-    DrawRectangleRec(dialog, clanker_gruber.panel);
-    DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
-}
-
-static void draw_todo_delete(int bottom, bool accept, float scale, const Todo_Tree *tree, const Todo *task) {
+static void draw_todo_delete(int bottom, bool accept, const Todo_Tree *tree, const Todo *task) {
     size_t descendants = 0;
     for (const Todo *child = task && task->child ? todo_next(tree, task, false) : NULL;
          child && child->depth > task->depth; child = todo_next(tree, child, false)) ++descendants;
-    int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
-    int height = todo_pixels(124, scale) + editor_footer_height(bottom);
-    int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
-    int pad = todo_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
-    Rectangle dialog = {x, y, width, height};
-    draw_todo_dialog_frame(dialog, bottom);
-    draw_todo_heading(descendants ? "Delete to-do and subtasks?" : "Delete to-do?", todo_editor.id,
-                      left, inner, y + todo_pixels(24, scale));
-    fitted_label(task ? task->title : todo_editor.original.title, left, y + todo_pixels(56, scale),
-                 inner, SMALL_TEXT_SIZE, clanker_gruber.text);
     const char *warning = descendants ? TextFormat("This also deletes %zu descendant%s.", descendants,
         descendants == 1 ? "" : "s") : "This action cannot be undone.";
-    fitted_label(warning, left, y + todo_pixels(81, scale), inner, SMALL_TEXT_SIZE,
-                 descendants ? error_color : clanker_gruber.muted);
-    if (todo_editor.delete_error[0])
-        fitted_label(todo_editor.delete_error, left, y + todo_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Delete to-do", BUTTON_DANGER, false, accept, true);
-    if (buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) todo_editor.mode = TODO_DIALOG_FORM;
+    Editor_Actions buttons = draw_delete_confirmation(bottom, accept, (Delete_Confirmation){
+        .id = todo_editor.id, .heading = descendants ? "Delete to-do and subtasks?" : "Delete to-do?",
+        .name = task ? task->title : todo_editor.original.title, .warning = warning,
+        .error = todo_editor.delete_error, .button = "Delete to-do", .affects_subtree = descendants > 0, .ready = true});
+    if (buttons.cancel) todo_editor.mode = TODO_DIALOG_FORM;
     else if (buttons.submit) queue_todo(todo_editor.ns, (Todo_Change){.op = TODO_DELETE, .id = todo_editor.id,
                                                                      .recursive = descendants > 0}, true);
 }
@@ -4767,44 +4808,43 @@ static void draw_todo_description(Rectangle area, bool controls) {
 }
 
 static void draw_todo_editor(int bottom, bool accept) {
-    float scale = (float)bottom / 410.0f;
-    if (scale > ui_scale) scale = ui_scale;
     const Todo_Tree *tree = agent_namespaces_todos(manager, todo_editor.ns);
     const Todo *task = todo_find(tree, todo_editor.id);
     if (todo_editor.mode == TODO_DIALOG_DELETE) {
-        draw_todo_delete(bottom, accept, scale, tree, task);
+        draw_todo_delete(bottom, accept, tree, task);
         return;
     }
+    float scale = editor_dialog_scale(bottom);
     const Todo *parent = todo_find(tree, todo_editor.parent);
     bool edit = todo_editor.id != 0, progress = task && task->child;
     bool open = todo_editor.assign_open || todo_editor.status_open, controls = accept && !open;
     if (controls && IsKeyPressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
     int parent_space = todo_editor.parent ? 24 : 0;
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
-    int body = todo_pixels(310 + parent_space + (progress ? 34 : 0), scale);
+    int body = dialog_pixels(310 + parent_space + (progress ? 34 : 0), scale);
     int height = body + editor_footer_height(bottom);
     int x = (GetScreenWidth() - width) / 2, y = (bottom - height) / 2;
-    int pad = todo_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
-    int form_y = y + todo_pixels(parent_space, scale);
+    int pad = dialog_pixels(16, scale), left = x + pad, inner = width - 2 * pad;
+    int form_y = y + dialog_pixels(parent_space, scale);
     Rectangle dialog = {x, y, width, height};
-    draw_todo_dialog_frame(dialog, bottom);
-    draw_todo_heading(edit ? "Edit to-do" : todo_editor.parent ? "Add sub-to-do" : "Add to-do",
-                      todo_editor.id, left, inner, y + todo_pixels(24, scale));
+    draw_dialog_frame(dialog, bottom);
+    draw_dialog_heading(edit ? "Edit to-do" : todo_editor.parent ? "Add sub-to-do" : "Add to-do",
+                      todo_editor.id, left, inner, y + dialog_pixels(24, scale));
     if (todo_editor.parent)
         fitted_label(TextFormat("Parent: #%" PRIu32 "  %s", todo_editor.parent, parent ? parent->title : ""),
-                     left, y + todo_pixels(49, scale), inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
+                     left, y + dialog_pixels(49, scale), inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
 
-    label("Title", left, form_y + todo_pixels(56, scale), SMALL_TEXT_SIZE, clanker_gruber.muted);
-    Rectangle title = {left, form_y + todo_pixels(69, scale), inner, todo_pixels(34, scale)};
+    label("Title", left, form_y + dialog_pixels(56, scale), SMALL_TEXT_SIZE, clanker_gruber.muted);
+    Rectangle title = {left, form_y + dialog_pixels(69, scale), inner, dialog_pixels(34, scale)};
     editor_field(&todo_editor.title_edit, todo_editor.title, sizeof todo_editor.title, "Task title", title, controls, controls, true);
-    fitted_label("Description (optional, Shift+Enter for a new line)", left, form_y + todo_pixels(119, scale),
+    fitted_label("Description (optional, Shift+Enter for a new line)", left, form_y + dialog_pixels(119, scale),
                  inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
-    draw_todo_description((Rectangle){left, form_y + todo_pixels(132, scale), inner, todo_pixels(95, scale)}, controls);
+    draw_todo_description((Rectangle){left, form_y + dialog_pixels(132, scale), inner, dialog_pixels(95, scale)}, controls);
 
-    int gap = todo_pixels(12, scale), select_w = (inner - gap) / 2;
-    Rectangle assignment = {left, form_y + todo_pixels(255, scale), select_w, todo_pixels(30, scale)};
+    int gap = dialog_pixels(12, scale), select_w = (inner - gap) / 2;
+    Rectangle assignment = {left, form_y + dialog_pixels(255, scale), select_w, dialog_pixels(30, scale)};
     Rectangle state = {left + select_w + gap, assignment.y, inner - select_w - gap, assignment.height};
-    int label_y = form_y + todo_pixels(242, scale);
+    int label_y = form_y + dialog_pixels(242, scale);
     fitted_label("Assigned agent", left, label_y, select_w, SMALL_TEXT_SIZE, clanker_gruber.muted);
     fitted_label("Status", (int)state.x, label_y, (int)state.width, SMALL_TEXT_SIZE, clanker_gruber.muted);
     const Agent_Summary *agent = project_agent(todo_editor.ns, todo_editor.assigned);
@@ -4812,12 +4852,12 @@ static void draw_todo_editor(int bottom, bool accept) {
                                       controls, todo_editor.assign_open);
     bool open_status = select_box(state, todo_status_label(todo_editor.status), controls, todo_editor.status_open);
     if (progress) {
-        int cy = form_y + todo_pixels(303, scale);
+        int cy = form_y + dialog_pixels(303, scale);
         const char *count = TextFormat("%u/%u completed", task->completed, task->leaves);
         int count_w = text_width(count, SMALL_TEXT_SIZE);
         fitted_label("Sub-to-dos", left, cy, inner - count_w - gap, SMALL_TEXT_SIZE, clanker_gruber.muted);
         label(count, left + inner - count_w, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
-        int bar_y = form_y + todo_pixels(316, scale);
+        int bar_y = form_y + dialog_pixels(316, scale);
         DrawRectangle(left, bar_y, inner, 3, tool_rule);
         DrawRectangle(left, bar_y, inner * (int)task->completed / (int)task->leaves, 3, green_color);
     }

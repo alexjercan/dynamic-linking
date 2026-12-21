@@ -6,11 +6,11 @@ import os
 import subprocess
 
 from test_chat import (
-    ADD_FOLDER, CANCEL, CREATE, GET, PROMPT, STOP_CLOSE_FOLDER, chat_window, completed, launches, prompt, request,
+    ADD_FOLDER, CANCEL, CREATE, GET, LIST, PROMPT, STOP_CLOSE_FOLDER, chat_window, completed, launches, prompt, request,
     until,
 )
 from test_mcp import (
-    CREATE_AGENT, DELETE_AGENT, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
+    CREATE_AGENT, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
 )
 from test_reload import wait_for
 from test_workspace import CONFIGS, start, state_file
@@ -166,7 +166,26 @@ def test_todos(work, display, state_home):
         assert all(t["title"] != "Isolated" for t in listed(worker))
         assert request(build, GET, owner, namespace_id=1).ok
 
-        root.tool(DELETE_AGENT, {"agent_id": worker_id})
+        child_id = worker.tool(CREATE_AGENT, PI | {"name": "Worker child"})["agent_id"]
+
+        def agents():
+            reply = request(build, LIST, namespace_id=1)
+            return {agent.id: agent.name for agent in reply.agents[:reply.count]}
+
+        click(929, 154)  # Edit Worker.
+        key("ctrl+a")
+        xdo("type", "--delay", "45", "Renamed Worker")
+        click(400, 519)  # Open confirmation.
+        key("Return")  # Require an explicit click on Delete Agent.
+        assert agents()[worker_id] == b"Worker" and child_id in agents()
+        click(266, 368)  # Cancel confirmation and restore the draft.
+        click(620, 519)  # Save the retained draft.
+        until(lambda: agents().get(worker_id) == b"Renamed Worker", "save the agent draft after cancelling deletion")
+
+        click(929, 154)
+        click(400, 519)
+        click(681, 368)  # Confirm deletion of Worker and its child.
+        until(lambda: not {worker_id, child_id} & agents().keys(), "confirm agent subtree deletion")
         assert "assigned_to" not in todo(root, deepest) and todo(root, deepest)["status"] == "completed"
         click(639, 193)  # The root task follows the To-dos header once Worker is gone.
         until(lambda: disk()["tasks"][0]["collapsed"], "save a collapsed task before closing")
