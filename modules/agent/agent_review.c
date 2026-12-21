@@ -367,9 +367,11 @@ static void sanitize_nodes(xmlNode *node, const char *root_url)
                     !xmlStrcasecmp(attr->name, BAD_CAST "formaction") || !xmlStrcasecmp(attr->name, BAD_CAST "autofocus");
                 if (strip) xmlRemoveProp(attr);
                 else if (!xmlStrcasecmp(attr->name, BAD_CAST "href") &&
-                         (!xmlStrcasecmp(node->name, BAD_CAST "a") || !xmlStrcasecmp(node->name, BAD_CAST "area")))
-                    xmlNodeSetContent((xmlNode *)attr, BAD_CAST "#");
-                else if (!xmlStrcasecmp(attr->name, BAD_CAST "src") || !xmlStrcasecmp(attr->name, BAD_CAST "href")) {
+                         (!xmlStrcasecmp(node->name, BAD_CAST "a") || !xmlStrcasecmp(node->name, BAD_CAST "area"))) {
+                    xmlChar *value = xmlNodeListGetString(node->doc, attr->children, 1);
+                    if (!value || value[0] != '#') xmlNodeSetContent((xmlNode *)attr, BAD_CAST "#");
+                    xmlFree(value);
+                } else if (!xmlStrcasecmp(attr->name, BAD_CAST "src") || !xmlStrcasecmp(attr->name, BAD_CAST "href")) {
                     xmlChar *value = xmlNodeListGetString(node->doc, attr->children, 1);
                     if (value && value[0] == '/' && value[1] != '/') {
                         char *url = g_strconcat(root_url, (const char *)value + 1, NULL);

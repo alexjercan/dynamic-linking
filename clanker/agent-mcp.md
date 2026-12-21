@@ -37,10 +37,12 @@ successful reloads and name changes. They are not settings in the editor.
 Call `open_file({"path":"artifacts/checkout.html"})` once for a review. Clanker
 opens a tab in the default browser and adds **Open review** to the agent chat.
 If the browser cannot open, the tool returns the review ID with
-`browser_launch_failed`. Use the transcript entry to try again. Click an
-element, select text, or choose
-**Comment on file**. **Send** routes each comment and its target to the agent
-that opened the review, even if a different agent is selected in Clanker.
+`browser_launch_failed`. Use the transcript entry to try again. Turn on
+**Comment** and click an element or select text. The composer opens beside
+the target and takes focus. Enter sends the comment and its target to the
+agent that opened the review, even if a different agent is selected in
+Clanker. Shift+Enter adds a line. Esc closes the composer and discards the
+draft. Turn off **Comment** to use the preview normally.
 Comments wait when the agent cannot accept them. The tab shows delivery status.
 
 The same tab refreshes when the HTML or a loaded local asset changes. Send or

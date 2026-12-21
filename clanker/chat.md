@@ -23,9 +23,10 @@ can also use [Clanker MCP](agent-mcp.md) to work with each other.
 ## File attachments and previews
 
 For static HTML, ask the agent to open the file for browser review. Click
-**Open review** in its chat to reopen the tab. Click an element or select text
-in the tab, then send a comment to the agent named in the composer. To comment
-without selecting anything, use **Comment on file**.
+**Open review** in its chat to reopen the tab. Turn on **Comment**, then hover
+to see which element a click will target. Click an element or select text to
+open a comment beside it. Press Enter to send, Shift+Enter to add a line, or
+Esc to discard. Turn off **Comment** to use the preview normally.
 
 The tab refreshes after an HTML or linked asset save. Finish or dismiss the
 comment to refresh while composing. See [Browser reviews](agent-mcp.md#browser-reviews).

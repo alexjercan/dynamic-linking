@@ -3,6 +3,8 @@
 import json
 import os
 from http.client import HTTPConnection
+from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -70,7 +72,7 @@ def test_reviews(work, display, state_home):
     source.parent.mkdir()
     source.write_text(
         '<!doctype html><link rel="stylesheet" href="style.css">'
-        '<a href="https://example.invalid/">Link</a>'
+        '<a href="https://example.invalid/">Link</a><a href="#pay">Jump</a>'
         '<button id="pay" onclick="ignore()">Pay</button><script>window.executed = true</script>'
     )
     style = source.parent / "style.css"
@@ -98,7 +100,7 @@ def test_reviews(work, display, state_home):
         entry = state["entry"]
         headers, page = review.call(entry)
         assert b'id="pay"' in page and b"script" not in page and b"onclick" not in page
-        assert b'href="#"' in page and b"example.invalid" not in page
+        assert b'href="#"' in page and b"example.invalid" not in page and b'href="#pay"' in page
         assert "sandbox allow-same-origin" in headers.getheader("Content-Security-Policy")
         base = entry.rsplit("/", 1)[0]
         assert review.call(base + "/style.css")[1] == b"#pay { color: red }"
@@ -125,7 +127,7 @@ def test_reviews(work, display, state_home):
         until(lambda: request(build, GET, worker).status == b"Ready", "worker ready after first feedback")
         assert request(build, PROMPT, worker, prompt=PI_HOLD.encode()).ok
         until(lambda: b"Partial answer" in request(build, GET, worker).transcript, "worker busy for Pi steering")
-        second = {"nonce": str(uuid4()), "revision": 2, "target": "Whole file", "text": "The spacing is now correct"}
+        second = {"nonce": str(uuid4()), "revision": 2, "target": 'Text "Pay" at button#pay', "text": "The spacing is now correct"}
         second_id = review.send(second)["id"]
         assert second_id == comment["id"] + 1
         until(lambda: json.loads(review.call("state?" + str(second_id))[1])["status"].startswith("Sending"),
@@ -138,7 +140,7 @@ def test_reviews(work, display, state_home):
         first_prompt = next(text for kind, text in messages if kind == "prompt" and first["text"] in text)
         second_prompt = next(text for kind, text in messages if kind == "steer" and second["text"] in text)
         assert f"Path: {ENTRY}\nRevision: 1\nTarget: button#pay" in first_prompt
-        assert f"Path: {ENTRY}\nRevision: 2\nTarget: Whole file" in second_prompt
+        assert f"Path: {ENTRY}\nRevision: 2\nTarget: " + second["target"] in second_prompt
         assert sum(first["text"] in (text or "") for _, text in messages) == 1
         assert first["text"].encode() not in request(build, GET, root).transcript
         assert second["text"].encode() not in request(build, GET, root).transcript
@@ -156,12 +158,54 @@ def test_reviews(work, display, state_home):
         queued_review = Review(url)
         assert request(build, PROMPT, codex, prompt=b"Wait for cancellation").ok
         until(lambda: b"Codex partial" in request(build, GET, codex).transcript, "busy non-steerable worker")
-        queued = {"nonce": str(uuid4()), "revision": 1, "target": "Whole file", "text": "Deliver at turn boundary"}
+        queued = {"nonce": str(uuid4()), "revision": 1, "target": "button#pay", "text": "Deliver at turn boundary"}
         queued_id = queued_review.send(queued)["id"]
         assert json.loads(queued_review.call(f"state?{queued_id}")[1])["status"].startswith("Queued")
         assert queued["text"].encode() not in request(build, GET, codex).transcript
         assert request(build, CANCEL, codex).ok
         until(lambda: queued["text"].encode() in request(build, GET, codex).transcript, "queued feedback delivered")
+
+
+def test_browser(work, display, state_home):
+    source = work / ENTRY
+    source.parent.mkdir()
+    source.write_text('<!doctype html><link rel="stylesheet" href="style.css">'
+                      '<button id="pay">Pay</button><details><summary>More</summary>Details</details>'
+                      '<a id="jump" href="#copy">Jump</a><p id="copy">Selected text and the rest</p>')
+    style = source.with_name("style.css")
+    style.write_text("#pay { color: red }")
+    opened, desktop = desktop_handler(work)
+    build = work / "build"
+    with patch.dict(os.environ, desktop), start(work, display, "real-browser-review", state_home):
+        root = request(build, CREATE, name=b"Owner", **CONFIGS["pi"]).id
+        worker = Mcp(build, 0, "pi").tool(CREATE_AGENT, PI | {"name": "Worker"})["agent_id"]
+        client = Mcp(build, 1, "pi")
+        client.agents(worker)
+        assert client.tool(OPEN_FILE, {"path": ENTRY}) == {"review_id": 1}
+        url = until(lambda: opened.read_text() if opened.exists() else "", "desktop review URL")
+        assert request(build, GET, root).ok
+        profile = work.parent / "chromium-profile"
+        with subprocess.Popen(["chromium", "--headless", "--disable-gpu", "--no-first-run",
+                               "--no-default-browser-check", "--remote-debugging-port=0",
+                               f"--user-data-dir={profile}", "about:blank"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as browser:
+            try:
+                port_file = profile / "DevToolsActivePort"
+                until(port_file.exists, "Chromium debugging socket")
+                port = port_file.read_text().splitlines()[0]
+                subprocess.run(["node", str(Path(__file__).with_name("review_browser.mjs")), port, url, str(style)],
+                               timeout=60, check=True)
+            finally:
+                browser.terminate()
+                browser.wait(timeout=10)
+        messages = [json.loads(line) for line in (build / f"mcp-input-{client.pid}.jsonl").read_text().splitlines()]
+        prompts = [value for kind, value in messages if kind in ("prompt", "steer")]
+        for revision, text, target in [(1, "First browser comment\nsecond line", "button#pay"),
+                                       (2, "Selected browser comment", 'Text "Selected text" at p#copy')]:
+            delivered = [value for value in prompts if text in value]
+            assert len(delivered) == 1 and f"Revision: {revision}\nTarget: {target}" in delivered[0], messages
+            assert text.encode() not in request(build, GET, root).transcript
+        assert all("Discarded browser comment" not in value for value in prompts)
 
 
 def main():
@@ -171,4 +215,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--browser"]:
+        with chat_window() as args:
+            test_browser(*args)
+    else:
+        main()
