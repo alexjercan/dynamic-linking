@@ -13,6 +13,9 @@
 #define TABLE_GUTTER 3
 #define TAB_COLUMNS 4
 #define REPLACEMENT_CHAR 0xFFFD
+#define YAML_FENCE "---"
+#define YAML_END "..."
+#define UTF8_BOM "\xef\xbb\xbf"
 
 typedef struct { int cp; unsigned style; } Cell;
 typedef struct { size_t start, end; MD_ALIGN align; } Table_Cell;
@@ -350,6 +353,63 @@ int chat_markdown_layout(Aids_String_Slice text, int columns, Aids_Array *glyphs
         return -1;
     }
     return l.row ? l.row : 1;
+}
+
+static bool frontmatter_field(Aids_String_Slice line) {
+    if (line.str[0] == ' ' || line.str[0] == '\t') return false;
+    for (size_t i = 1; i < line.len; ++i) {
+        if (line.str[i] == ':' &&
+            (i + 1 == line.len || line.str[i + 1] == ' ' || line.str[i + 1] == '\t')) return true;
+    }
+    return false;
+}
+
+static Aids_String_Slice frontmatter(Aids_String_Slice *body) {
+    const Aids_String_Slice fence = aids_string_slice_from_cstr(YAML_FENCE);
+    const Aids_String_Slice end = aids_string_slice_from_cstr(YAML_END);
+    Aids_String_Slice rest = *body, line;
+    if (!aids_string_slice_tokenize(&rest, '\n', &line)) return (Aids_String_Slice){0};
+    aids_string_slice_trim_right(&line);
+    if (aids_string_slice_compare(&line, &fence)) return (Aids_String_Slice){0};
+    const unsigned char *start = rest.str;
+    bool field = false;
+    while (aids_string_slice_tokenize(&rest, '\n', &line)) {
+        aids_string_slice_trim_right(&line);
+        if (!aids_string_slice_compare(&line, &fence) || !aids_string_slice_compare(&line, &end)) {
+            if (!field) break;
+            *body = rest;
+            return aids_string_slice_from_parts(start, (unsigned long)(line.str - start));
+        }
+        // A leading thematic break is ordinary Markdown unless a mapping follows it.
+        if (!field && line.len && line.str[0] != '#') {
+            if (!frontmatter_field(line)) break;
+            field = true;
+        }
+    }
+    return (Aids_String_Slice){0};
+}
+
+int chat_markdown_file_layout(Aids_String_Slice text, int columns, Aids_Array *glyphs) {
+    Aids_String_Slice bom = aids_string_slice_from_cstr(UTF8_BOM);
+    if (aids_string_slice_starts_with(&text, bom)) aids_string_slice_skip(&text, bom.len);
+    Aids_String_Slice metadata = frontmatter(&text);
+    size_t start = glyphs->count;
+    int rows = chat_markdown_layout(text, columns, glyphs);
+    if (rows < 0 || !metadata.len) return rows;
+    if (columns < 1 || metadata.len > UINT_MAX) return -1;
+
+    // Keep literal YAML accessible after the rendered body, including in compact previews.
+    static const char title[] = "Frontmatter";
+    Layout l = {.out = glyphs, .columns = columns, .row = rows, .prefix = -1, .gap = true,
+                .style = MARKDOWN_DIM | MARKDOWN_STRONG, .text.item_size = sizeof(Cell)};
+    bool ok = !parse_text(MD_TEXT_NORMAL, title, sizeof title - 1, &l) && flush(&l, false);
+    l.style = 0;
+    l.code = true;
+    ok = ok && !parse_text(MD_TEXT_CODE, (const char *)metadata.str, (MD_SIZE)metadata.len, &l) && flush(&l, false);
+    aids_array_free(&l.text);
+    if (ok) return l.row;
+    glyphs->count = start;
+    return -1;
 }
 
 bool chat_markdown_selection(const Markdown_Glyph *glyphs, size_t count, Aids_String_Builder *text) {

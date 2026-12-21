@@ -986,6 +986,60 @@ static void test_file_loading(const char *directory) {
     chat_file_invalidate();
 }
 
+static void test_markdown_file_preview(void) {
+    g_autofree char *skill_text = NULL;
+    assert(g_file_get_contents("skills/project-todos/SKILL.md", &skill_text, NULL, NULL));
+    Chat_File skill = {.type = FILE_MARKDOWN, .text = skill_text};
+    int compact = file_text_layout(&skill, 260);
+    const Markdown_Glyph *glyphs = (const Markdown_Glyph *)skill.glyphs.items;
+    assert(compact > 0 && skill.glyphs.count > 0);
+    assert(glyphs[0].row == 0 && (glyphs[0].style & MARKDOWN_HEADING));
+    assert(has_glyph(&skill.glyphs, ':', MARKDOWN_CODE));
+    int expanded = file_text_layout(&skill, 920);
+    assert(expanded > 0 && expanded < compact);
+    aids_array_free(&skill.glyphs);
+
+    Chat_File sample = {.type = FILE_MARKDOWN,
+        .text = "\xef\xbb\xbf---\r\nname: theme\r\ndescription: **literal**\r\n---\r\n"
+                "# Text\r\n\r\n3. first\r\n4. second\r\n\r\n- `inline`\r\n\r\n"
+                "```sh\r\n  *raw*\r\n```\r\n"};
+    assert(file_text_layout(&sample, 260) > 0);
+    glyphs = (const Markdown_Glyph *)sample.glyphs.items;
+    assert(glyphs[0].codepoint == 'T' && (glyphs[0].style & MARKDOWN_HEADING));
+    assert(has_glyph(&sample.glyphs, '3', MARKDOWN_DIM) && has_glyph(&sample.glyphs, '4', MARKDOWN_DIM));
+    assert(has_glyph(&sample.glyphs, '-', MARKDOWN_DIM) && has_glyph(&sample.glyphs, 'i', MARKDOWN_CODE));
+    assert(has_glyph(&sample.glyphs, '*', MARKDOWN_CODE));
+    assert(has_glyph(&sample.glyphs, 0, MARKDOWN_CODE_ROW));
+    int metadata = -1;
+    bool literal = false;
+    for (size_t i = 0; i < sample.glyphs.count; ++i) {
+        Markdown_Glyph g = glyphs[i];
+        if (g.column == 0 && g.codepoint == 'n' && g.style & MARKDOWN_CODE) metadata = g.row;
+        if (metadata >= 0 && g.row == metadata + 1 && g.column == 13)
+            literal = g.codepoint == '*' && (g.style & MARKDOWN_CODE);
+    }
+    assert(metadata >= 0 && literal);
+    aids_array_free(&sample.glyphs);
+
+    g_autofree char *prompt_text = NULL;
+    assert(g_file_get_contents("prompts/planner.md", &prompt_text, NULL, NULL));
+    Chat_File prompt = {.type = FILE_MARKDOWN, .text = prompt_text};
+    Aids_Array chat = {.item_size = sizeof(Markdown_Glyph)};
+    int rows = file_text_layout(&prompt, 260);
+    assert(chat_markdown_layout(aids_string_slice_from_cstr(prompt_text), prompt.columns, &chat) == rows);
+    assert(chat.count == prompt.glyphs.count &&
+           !memcmp(chat.items, prompt.glyphs.items, chat.count * sizeof(Markdown_Glyph)));
+    assert(file_text_layout(&prompt, 920) <= rows);
+    aids_array_free(&chat);
+    aids_array_free(&prompt.glyphs);
+
+    Chat_File ordinary = {.type = FILE_MARKDOWN, .text = "---\nPlain heading\n---\n\nText."};
+    assert(file_text_layout(&ordinary, 260) > 0);
+    assert(has_glyph(&ordinary.glyphs, 0, MARKDOWN_RULE));
+    assert(has_glyph(&ordinary.glyphs, 'P', MARKDOWN_HEADING));
+    aids_array_free(&ordinary.glyphs);
+}
+
 static void test_chat_cell_spacing(void) {
     GlyphInfo glyph = {.value = 'M', .advanceX = 8};
     Rectangle rect = {.width = 7, .height = 12};
@@ -1200,6 +1254,7 @@ int main(int argc, char **argv) {
     test_peer_transcript();
     test_file_transcript();
     test_file_loading(argv[1]);
+    test_markdown_file_preview();
     test_compact_tool_group();
     test_tool_reports();
     test_auto_compact_threshold();

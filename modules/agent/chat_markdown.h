@@ -26,6 +26,7 @@ typedef struct {
 
 // Append a monospaced layout. Return the row count, or -1 on failure.
 int chat_markdown_layout(Aids_String_Slice text, int columns, Aids_Array *glyphs);
+int chat_markdown_file_layout(Aids_String_Slice text, int columns, Aids_Array *glyphs);
 bool chat_markdown_selection(const Markdown_Glyph *glyphs, size_t count, Aids_String_Builder *text);
 
 #endif

@@ -1334,7 +1334,7 @@ static int file_text_layout(Chat_File *file, int width) {
         file->glyphs.count = 0;
         file->glyphs.item_size = sizeof(Markdown_Glyph);
         file->text_rows = file->type == FILE_MARKDOWN ?
-            chat_markdown_layout(aids_string_slice_from_cstr(file->text), columns, &file->glyphs) : plain_file_layout(file, columns);
+            chat_markdown_file_layout(aids_string_slice_from_cstr(file->text), columns, &file->glyphs) : plain_file_layout(file, columns);
         file->columns = columns;
     }
     return file->text_rows;
@@ -1372,7 +1372,10 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
         if (g.row >= offset + visible) break;
         int x = (int)box.x + pad + g.column * cell, y = (int)box.y + pad + (g.row - offset) * line;
         if (y + line <= top || y >= bottom || x + cell > box.x + box.width - pad) continue;
-        if (g.style & MARKDOWN_CODE_ROW) continue;
+        if (g.style & MARKDOWN_CODE_ROW) {
+            DrawRectangle(x, y, (int)(box.x + box.width) - pad - x, line, clanker_gruber.surface);
+            continue;
+        }
         if (g.style & MARKDOWN_RULE) {
             DrawRectangle(x, y + line / 2, (int)(box.x + box.width) - pad - x, 1, clanker_gruber.border);
             continue;
@@ -1380,6 +1383,8 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
         Color ink = g.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? clanker_gruber.accent :
                     g.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? tool_accent :
                     g.style & MARKDOWN_DIM ? clanker_gruber.muted : clanker_gruber.text;
+        if (file->type == FILE_MARKDOWN && g.style & MARKDOWN_CODE)
+            DrawRectangle(x, y, cell, line, clanker_gruber.surface);
         DrawTextCodepoint(chat_fonts[size], g.codepoint, (Vector2){x, y}, size, ink);
         if (g.style & MARKDOWN_STRONG) DrawTextCodepoint(chat_fonts[size], g.codepoint, (Vector2){x + 1, y}, size, ink);
         if (g.style & MARKDOWN_LINK) DrawRectangle(x, y + size, cell, 1, ink);

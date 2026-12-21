@@ -94,8 +94,10 @@ Clanker keeps file references in chat history, not copies of the files. A
 preview shows the current file at that path. If the file is gone or no longer
 readable, the path remains available to copy. Supported previews include PNG,
 JPEG, WebP, GIF (first frame), UTF-8 text and logs, common source files with
-basic highlighting, and Markdown. Other file types show metadata and file
-actions. Text previews show at most 64 KiB. Images up to 16 MiB and 12 Mi pixels
+basic highlighting, and Markdown. Markdown previews display leading YAML
+frontmatter below the rendered body. Open the file to see its original
+source. Other file types show metadata and file actions. Text previews show
+at most 64 KiB. Images up to 16 MiB and 12 Mi pixels
 can be previewed, subject to a maximum dimension of 8192 pixels.
 
 ## Folders and agents
