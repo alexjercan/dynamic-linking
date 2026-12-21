@@ -10,7 +10,7 @@ from test_chat import (
     until,
 )
 from test_mcp import (
-    CREATE_AGENT, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
+    CREATE_AGENT, LIST_AGENTS, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
 )
 from test_reload import wait_for
 from test_workspace import CONFIGS, start, state_file
@@ -244,7 +244,10 @@ def test_todo_claim(work, display, state_home):
         first = request(build, CREATE, name=b"First", **config).id
         second = request(build, CREATE, name=b"Second", **config).id
         clients = [Mcp(build, 0, "pi"), Mcp(build, 1, "pi")]
-        client = clients[0]
+        # Provider processes may log their launches in either order.
+        agent_ids = [peer.tool(LIST_AGENTS, {})["self_id"] for peer in clients]
+        assert set(agent_ids) == {first, second}
+        client = clients[agent_ids.index(first)]
 
         def create(title, **fields):
             return client.tool(TODO_CREATE, {"title": title, **fields})["id"]
@@ -260,7 +263,7 @@ def test_todo_claim(work, display, state_home):
             })["result"], clients))
         winners = [i for i, result in enumerate(claims) if not result.get("isError")]
         assert len(winners) == 1
-        winner = (first, second)[winners[0]]
+        winner = agent_ids[winners[0]]
         assert task(contested)["assigned_to"] == winner and task(contested)["status"] == "in_progress"
         assert claims[winners[0]]["structuredContent"] == task(contested)
         client.tool(TODO_UPDATE, {"id": contested, "status": "completed"})
