@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,24 @@ from test_chat import chat_window, until
 
 # AppImage extract-and-run can unpack hundreds of MiB before the app starts.
 STARTUP_TIMEOUT = 60
+EXIT_TIMEOUT = 10
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+# The AppImage runtime starts Clanker as a child and does not pass on SIGTERM.
+# Stop the whole process group, so no Clanker writes state while the test folder is removed.
+def stop_group(app):
+    if group_alive(app.pid):
+        os.killpg(app.pid, signal.SIGTERM)
+    app.wait(timeout=EXIT_TIMEOUT)
+    until(lambda: not group_alive(app.pid), "packaged Clanker processes to exit", timeout=EXIT_TIMEOUT)
 
 
 def test_app(executable):
@@ -28,7 +47,7 @@ def test_app(executable):
         catalog = state_home / "clanker" / "namespaces.json"
         with log.open("wb") as output, subprocess.Popen(
             [executable], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
-            stdout=output, stderr=subprocess.STDOUT,
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
         ) as app:
             def ready():
                 assert app.poll() is None, "Clanker exited before the first frame"
@@ -48,9 +67,7 @@ def test_app(executable):
                 error.add_note(log.read_text(errors="replace"))
                 raise
             finally:
-                if app.poll() is None:
-                    app.terminate()
-                app.wait(timeout=5)
+                stop_group(app)
 
 
 def main():
