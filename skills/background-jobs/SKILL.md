@@ -1,31 +1,34 @@
 ---
 name: background-jobs
-description: Run long Clanker commands via background MCP tools without polling or leaking jobs.
+description: Reference for Clanker's per-agent background job MCP tools.
 ---
 
 # Background jobs
 
-Always use Clanker MCP `background_start` for builds, test suites,
-renders, CI watches, or any command expected to take more than ~10–15
-seconds. **Never** use shell `&`, `nohup`, or harness-native background
-bash commands for Clanker background work.
+Each Clanker agent has its own background job runner for executing
+long-running commands asynchronously in the agent's workspace without
+blocking the turn.
 
-Pass an argument array (`argv`) and let Clanker run it in the agent's
-workspace. If a check needs a full log, write it to a workspace file
-when you start the job.
+## MCP tools
 
-- **Do not poll:** After calling `background_start`, retain the job ID
-  and either continue independent work or end your turn. Never call
-  `background_output` in a retry/sleep loop. Clanker automatically wakes
-  you when the job finishes.
-- **Verify on wakeup:** After the completion notice, call
-  `background_output` to inspect the final status, exit code, and
-  relevant output before reporting success.
-- **Cancel stale jobs:** Before starting a replacement build or test,
-  cancel any superseded or stuck running job with `background_stop`.
-  Check `background_list` before finishing so no stray running jobs are
-  left behind.
-- **Delete finished jobs:** After you read a finished job with
-  `background_output` and no longer need it, remove it with
-  `background_delete`. Each agent keeps at most 16 jobs, so this frees a
-  history slot. A running job must be stopped and finished first.
+- `background_start`: Starts an executable using an `argv` array (no
+  shell wrapper) and optional `timeout_seconds`, returning a numeric
+  `job_id` immediately. If a full log is needed, redirect or write it to
+  a file from the command.
+- `background_list`: Lists the calling agent's background jobs with
+  their ID, command, state, and exit code.
+- `background_output`: Reads the current status, exit code, and recent
+  output for a `job_id`.
+- `background_stop`: Cancels a running background job.
+- `background_delete`: Removes a finished (exited or stopped) job from
+  the agent's job list. A running job must be stopped and finished
+  first.
+
+## Behavior
+
+- Clanker wakes the owning agent automatically when a job finishes, so
+  polling `background_output` in a loop is unnecessary.
+- While a job is active, the agent's LLM turn can remain idle while
+  Clanker holds off auto-dispatching new to-dos until the job completes.
+- Each agent retains at most 16 jobs in its history; `background_delete`
+  frees slots once output has been read.
