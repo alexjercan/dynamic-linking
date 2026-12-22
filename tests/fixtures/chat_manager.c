@@ -8,6 +8,14 @@ static void test_draw_rectangle(int x, int y, int width, int height, Color color
 #undef clanker_module
 #undef DrawRectangle
 
+#define FRAMES_PROBE "build/frames.probe"
+#define FRAMES_REPLY "build/frames.json"
+#define FRAMES_REPLY_TEMP FRAMES_REPLY ".tmp"
+#define FRAME_LOG 65536
+// Module update time of each frame since the last frames probe, without the injected stall.
+static int64_t frame_us[FRAME_LOG];
+static size_t frame_count;
+
 #define PAINT_LOG 4
 static uint32_t frame_paints[PAINT_LOG], click_paints[PAINT_LOG];
 static size_t frame_paint_count, click_paint_count;
@@ -132,6 +140,26 @@ static void probe_job_panel(void) {
     json_object_put(result);
 }
 
+static int compare_us(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void probe_frames(void) {
+    if (unlink(FRAMES_PROBE) != 0) return;
+    struct json_object *result = json_object_new_object();
+    qsort(frame_us, frame_count, sizeof *frame_us, compare_us);
+    probe_int(result, "frames", (int64_t)frame_count);
+    probe_int(result, "p99_us", frame_count ? frame_us[(frame_count * 99) / 100] : 0);
+    probe_int(result, "max_us", frame_count ? frame_us[frame_count - 1] : 0);
+    size_t slow = 0;
+    for (size_t i = 0; i < frame_count; ++i) slow += frame_us[i] > 50000;
+    probe_int(result, "over_50ms", (int64_t)slow);
+    frame_count = 0;
+    if (json_object_to_file(FRAMES_REPLY_TEMP, result) == 0) rename(FRAMES_REPLY_TEMP, FRAMES_REPLY);
+    json_object_put(result);
+}
+
 static void probe_composer(void) {
     if (unlink(COMPOSER_PROBE) != 0) return;
     struct json_object *result = json_object_new_object();
@@ -151,6 +179,10 @@ static void probe_composer(void) {
     max_update_us = sum_update_us = update_frames = 0;
     probe_int(result, "ui_persist_calls", ui_persist_calls);
     probe_int(result, "persist_calls", __atomic_load_n(&persist_calls, __ATOMIC_RELAXED));
+    Rectangle toggle = sidebar_toggle();
+    probe_int(result, "sidebar_open", sidebar_open);
+    probe_int(result, "toggle_x", (int)(toggle.x + toggle.width / 2));
+    probe_int(result, "toggle_y", (int)(toggle.y + toggle.height / 2));
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
     probe_int(result, "send_y", cy);
     probe_int(result, "field_x", chat_margin + chat_width / 2);
@@ -242,8 +274,10 @@ static void test_update(float delta_seconds) {
         if (spent > max_update_us) max_update_us = spent;
         sum_update_us += spent;
         ++update_frames;
+        if (frame_count < FRAME_LOG) frame_us[frame_count++] = spent;
         probe_job_panel();
         probe_composer();
+        probe_frames();
     }
 }
 

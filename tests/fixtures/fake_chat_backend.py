@@ -28,6 +28,10 @@ AUTHORIZATION = "Authorization"
 MCP_EXTENSION = Path(__file__).resolve().parents[1] / "modules/agent/agent-mcp.ts"
 AGY_POLICY = MCP_EXTENSION.parent / "agy-policy/linux"
 MCP_HOLD = "Hold for MCP steering"
+# Pi streams a long reply: STREAM_DELTAS text deltas, STREAM_DELAY seconds apart.
+STREAM_PROMPT = "Stream a long reply"
+STREAM_DELTAS = 4000
+STREAM_DELAY = 0.03
 MCP_EXIT = "Exit for MCP revocation"
 MCP_RELEASE = BUILD / "mcp-release"
 RELOAD_HOLD_SECONDS = 45
@@ -321,6 +325,16 @@ for line in sys.stdin:
             send(type="message_end", message={"role": "assistant", "content": [
                 {"type": "text", "text": "Before the tool."},
             ]})
+        if request["message"] == STREAM_PROMPT:
+            send(type="message_start", message={"role": "assistant"})
+            streamed = ""
+            for i in range(STREAM_DELTAS):
+                delta = f"Streamed line {i}: " + "word " * 12 + "\n"
+                streamed += delta
+                send(type="message_update", assistantMessageEvent={"type": "text_delta", "contentIndex": 0,
+                                                                    "delta": delta})
+                time.sleep(STREAM_DELAY)
+            send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": streamed}]})
         if request["message"] == "Present deliverable":
             send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": "Before file"}]})
             send(type="tool_execution_start", toolCallId="pi-prepare", toolName="bash", args={"command": "Prepare artifact"})
