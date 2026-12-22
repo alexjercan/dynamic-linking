@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from test_chat import ADD_FOLDER, CANCEL, CREATE, GET, PROMPT, chat_window, request, until
 from test_mcp import BACKGROUND_LIST, BACKGROUND_OUTPUT, BACKGROUND_START, CREATE_AGENT, Mcp, PI
@@ -71,6 +72,19 @@ def test_panel(work, display, state_home):
         first = p["rows"][0]
         assert "time.sleep(60)" in first["command"] and first["status"] == "Running"
         panel(lambda p: p["rows"][0]["duration"] > first["duration"], "running duration updates")
+
+        # A truncated command shows its tooltip directly above the hovered row, inside the panel.
+        xdo("mousemove", "--window", window, str(p["command_x"] + 40), str(first["y"]))
+        tip = panel(lambda p: p["tip_height"] > 0, "command tooltip")
+        gap = tip["rows"][0]["top"] - (tip["tip_y"] + tip["tip_height"])
+        assert gap == 4, (gap, tip)
+        assert tip["panel_x"] <= tip["tip_x"] and tip["tip_x"] + tip["tip_width"] <= tip["panel_right"], tip
+        if folder := os.environ.get("CLANKER_PANEL_SCREENSHOTS"):
+            xdo("sleep", "0.5")  # Let Xvfb present a frame after the hover.
+            subprocess.run(["import", "-window", window, str(Path(folder) / "job-tooltip.png")],
+                           env=env, check=True, timeout=5)
+        xdo("mousemove", "--window", window, "190", "40")
+        panel(lambda p: p["tip_height"] == 0, "tooltip hides when the pointer leaves")
 
         click(190, first["y"])
         panel(lambda p: p["rows"][0]["expanded"] and p["rows"][0]["details"].endswith("initial output \u03a9"),

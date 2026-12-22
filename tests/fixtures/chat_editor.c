@@ -1051,9 +1051,13 @@ static void test_file_loading(const char *directory) {
 }
 
 static void test_markdown_file_preview(void) {
-    g_autofree char *skill_text = NULL;
-    assert(g_file_get_contents("skills/project-todos/SKILL.md", &skill_text, NULL, NULL));
-    Chat_File skill = {.type = FILE_MARKDOWN, .text = skill_text};
+    // Front matter, a heading and wrapped prose with inline code, like a skill file.
+    Chat_File skill = {.type = FILE_MARKDOWN,
+        .text = "---\nname: preview\ndescription: Markdown preview sample.\n---\n\n"
+                "# Preview sample\n\n"
+                "Read the shared tree with `todo_list` before you start work. Claim one leaf with "
+                "`todo_claim: id` and record blockers. Mark the task completed only after you verify it "
+                "and attach the proof that shows the result.\n"};
     int compact = file_text_layout(&skill, 260);
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)skill.glyphs.items;
     assert(compact > 0 && skill.glyphs.count > 0);

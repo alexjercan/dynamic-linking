@@ -111,6 +111,14 @@ static void probe_job_panel(void) {
     double started = GetTime();
     measure_job_panel(&jobs, bottom, workspace_bottom);
     probe_int(result, "measure_us", (int64_t)((GetTime() - started) * 1e6));
+    probe_int(result, "tip_x", (int)text_tooltip.x);
+    probe_int(result, "tip_y", (int)text_tooltip.y);
+    probe_int(result, "tip_width", (int)text_tooltip.width);
+    probe_int(result, "tip_height", (int)text_tooltip.height);
+    probe_int(result, "panel_x", chat_margin);
+    probe_int(result, "panel_right", chat_margin + chat_width);
+    probe_int(result, "command_x", chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT * 3 / 2 +
+                                   JOB_ID_CELLS * text_width("M", SMALL_TEXT_SIZE));
     if (jobs.count) {
         probe_int(result, "header_y", bottom - jobs.body_height - jobs.header_height / 2);
         probe_int(result, "body_height", jobs.body_height);
@@ -126,6 +134,7 @@ static void probe_job_panel(void) {
             probe_int(row, "height", r->height);
             probe_int(row, "full_height", r->full_height);
             int y = bottom - jobs.body_height + r->top - jobs.prefs->scroll;
+            probe_int(row, "top", y);
             probe_int(row, "y", y + jobs.header_height / 2);
             probe_int(row, "detail_y", y + jobs.header_height);
             probe_int(row, "scroll", r->details ? r->details->scroll : 0);

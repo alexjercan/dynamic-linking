@@ -4041,7 +4041,12 @@ typedef struct {
     const Todo *task;
     const Agent_Summary *assignee;
     int y;
+    // Zero right means a sidebar tip: right-aligned at the sidebar, top edge at y.
+    // Otherwise the bottom edge sits TOOLTIP_GAP above y, near anchor and within [left, right].
+    int left, right, anchor;
 } Agent_Tooltip;
+
+#define TOOLTIP_GAP 4
 
 static Rectangle sidebar_dots(int right, int cy) {
     return (Rectangle){right - SIDEBAR_DOTS_INSET - SIDEBAR_DOTS_WIDTH, cy - SIDEBAR_DOTS_HEIGHT / 2,
@@ -4484,6 +4489,9 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     return tip;
 }
 
+// Bounds of the last text tooltip, for tests.
+static Rectangle text_tooltip;
+
 static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
     const Agent_Summary *agent = tip.agent;
     if (!agent) {
@@ -4494,9 +4502,10 @@ static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
             tip.text = task_text;
         }
         int size = SMALL_TEXT_SIZE, padding = 8, step = size + 4;
-        int right = GetScreenWidth() - sidebar_width;
+        bool sidebar = !tip.right;
+        int left = sidebar ? 0 : tip.left, right = sidebar ? GetScreenWidth() - sidebar_width : tip.right;
         int cell = editing.cell_width;
-        int width = clamp(text_width(tip.text, size) + 2 * padding, 1, right);
+        int width = clamp(text_width(tip.text, size) + 2 * padding, 1, clamp(right - left, 1, INT_MAX));
         int columns = clamp((width - 2 * padding) / cell, 1, INT_MAX);
         size_t length = strlen(tip.text), pos = 0;
         int lines = 0;
@@ -4505,7 +4514,10 @@ static void draw_agent_tooltip(Agent_Tooltip tip, int bottom) {
             if (pos < length && tip.text[pos] == '\n') ++pos;
             ++lines;
         }
-        int height = 2 * padding + lines * step, x = right - width, y = clamp(tip.y, 0, clamp(bottom - height, 0, bottom));
+        int height = 2 * padding + lines * step;
+        int x = sidebar ? right - width : clamp(tip.anchor, left, right - width);
+        int y = clamp(sidebar ? tip.y : tip.y - TOOLTIP_GAP - height, 0, clamp(bottom - height, 0, bottom));
+        text_tooltip = (Rectangle){x, y, width, height};
         DrawRectangle(x, y, width, height, clanker_gruber.surface);
         DrawRectangleLinesEx((Rectangle){x, y, width, height}, 1, clanker_gruber.border);
         for (pos = 0, y += padding; pos < length; y += step) {
@@ -5262,7 +5274,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     }
 
     const char *tip = NULL;
-    int tip_y = header_y;
+    int tip_y = header_y, tip_x = x;
     bool scrolling = panel->content_height > panel->body_height;
     BeginScissorMode(x, body_top, width, panel->body_height);
     DrawRectangleRec(body, clanker_gruber.bg);
@@ -5311,7 +5323,8 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
         fitted_label(j.command, at, cy, right - at, SMALL_TEXT_SIZE, clanker_gruber.text);
         if (row_hover && mouse.x >= at && mouse.x <= right && text_width(j.command, SMALL_TEXT_SIZE) > right - at) {
             tip = j.command;
-            tip_y = y - ui(JOB_DETAILS_HEIGHT);
+            tip_y = y;
+            tip_x = at;
         }
         if (click(action_hit)) {
             if (stop) {
@@ -5348,7 +5361,8 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     }
     EndScissorMode();
     DrawRectangleLinesEx(body, 1, tool_rule);
-    if (tip && !chat_modal_open()) draw_agent_tooltip((Agent_Tooltip){.text = tip, .y = tip_y}, bottom);
+    if (tip && !chat_modal_open())
+        draw_agent_tooltip((Agent_Tooltip){.text = tip, .y = tip_y, .left = x, .right = x + width, .anchor = tip_x}, bottom);
 }
 
 static Rectangle job_confirmation_bounds(int bottom) {
@@ -5624,6 +5638,7 @@ static void paint(float delta_seconds, bool take_drop) {
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
     editing.animation_step = delta_seconds * CONTROL_FADE_RATE;
     editing.over_field = over_message = over_control = false;
+    text_tooltip = (Rectangle){0};
     layout_chat();
     bool editor_was_open = agent_editor.open, settings_was_open = settings_view.open, picker_was_open = folder_picker.path != NULL;
     // Consume this frame's drop even if it missed the composer.
