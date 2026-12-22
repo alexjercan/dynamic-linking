@@ -28,8 +28,8 @@ VIDEO_CFLAGS = $(shell pkg-config --cflags mpv)
 VIDEO_LIBS = $(shell pkg-config --libs mpv)
 AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
 AGENT_PROTOCOL_SRC = $(addprefix modules/agent/,agent_protocol.c agent_protocol_launch.c agent_protocol_claude.c agent_protocol_pi.c agent_protocol_codex.c agent_protocol_acp.c)
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_content.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_review.c modules/agent/agent_browser.c modules/agent/agent_todo.c modules/agent/state_writer.c $(AGENT_PLATFORM_SRC)
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_content.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_review.h modules/agent/agent_review_page.h modules/agent/agent_browser.h modules/agent/agent_todo.h modules/agent/state_writer.h modules/agent/platform.h
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_content.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_browser.c modules/agent/agent_todo.c modules/agent/state_writer.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_content.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_browser.h modules/agent/agent_todo.h modules/agent/state_writer.h modules/agent/platform.h
 AGENT_CONTENT = $(wildcard skills/*/SKILL.md prompts/*.md)
 PI_EXTENSION = modules/agent/agent-mcp.ts
 AGY_POLICY_LINUX = modules/agent/agy-policy/linux/.agents/hooks.json
@@ -69,7 +69,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness
 
 .PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor
 all: build/clanker

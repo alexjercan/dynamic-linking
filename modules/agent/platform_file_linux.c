@@ -125,15 +125,6 @@ ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size) { ret
 
 bool platform_file_seek(Platform_File *file, uint64_t offset) { return lseek(file->fd, (off_t)offset, SEEK_SET) >= 0; }
 
-bool platform_file_inside(Platform_File *file, const char *root) {
-    char descriptor[sizeof OPEN_FD_PATH + 16], path[PATH_MAX];
-    snprintf(descriptor, sizeof descriptor, OPEN_FD_PATH, file->fd);
-    ssize_t size = readlink(descriptor, path, sizeof path);
-    size_t length = strlen(root);
-    return size > 0 && (size_t)size < sizeof path && (size_t)size > length &&
-           !memcmp(path, root, length) && (root[length - 1] == '/' || path[length] == '/');
-}
-
 void platform_file_close(Platform_File *file) {
     if (!file) return;
     close(file->fd);

@@ -85,8 +85,6 @@ typedef struct {
 } Platform_File_Info;
 /* Reject special files without activating them. */
 Platform_File *platform_file_open(const char *path, Platform_File_Info *info);
-/* Confirm that the already-open file is inside a canonical workspace root. */
-bool platform_file_inside(Platform_File *file, const char *root);
 ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size);
 /* Set the absolute offset of the next read. */
 bool platform_file_seek(Platform_File *file, uint64_t offset);

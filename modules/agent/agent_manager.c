@@ -6,7 +6,6 @@
 #include "agent_protocol.h"
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
-#include "agent_review.h"
 #include "agent_browser.h"
 #include "agent_todo.h"
 #include "agent_workspace.h"
@@ -76,13 +75,12 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_NOTIFICATION, ROW_REVIEW, ROW_TODO_IN } History_Kind;
+               ROW_NOTIFICATION, ROW_TODO_IN } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
     [ROW_ATTACH] = AGENT_TRANSCRIPT_ATTACH,
     [ROW_PREVIEW] = AGENT_TRANSCRIPT_PREVIEW,
-    [ROW_REVIEW] = AGENT_TRANSCRIPT_REVIEW,
 };
 
 typedef struct {
@@ -153,7 +151,6 @@ struct Agent_Manager {
     const char *resources;
     Child *retired;
     Agent_Mcp_Http *mcp;
-    Agent_Reviews *reviews;
     Agent_Workspace workspace;
     Agent_Prompt_Preset presets[AGENT_PRESET_LIMIT];
     size_t preset_count;
@@ -1555,19 +1552,6 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
     return error;
 }
 
-const char *agent_mcp_open_file(Agent_Manager *manager, uint32_t caller, const char *path, uint32_t *id, bool *opened) {
-    Agent *agent = find_agent(&manager->agents, caller);
-    if (!agent) return UNKNOWN_AGENT;
-    const char *error = agent_review_open(&manager->reviews, manager->cwd, caller, agent->info.name, path, id, opened);
-    if (error) return error;
-    bool live = agent->info.busy && agent->info.busy != AGENT_COMPACTING;
-    bool recorded = live ? add_text_row(&agent->live, ROW_REVIEW, path) :
-                    append_record(&agent->transcript, AGENT_TRANSCRIPT_REVIEW, aids_string_slice_from_cstr(path));
-    if (!recorded) return HISTORY_ERROR;
-    if (live) agent->turn_has_reply = true;
-    return NULL;
-}
-
 const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agent_Request *r,
                              uint32_t *id) {
     if (!find_agent(&manager->agents, sender)) return UNKNOWN_AGENT;
@@ -2122,7 +2106,6 @@ static void free_manager(Agent_Manager *manager) {
     for (size_t i = 0; i < count; ++i) free_agent(items[i]);
     aids_array_free(&manager->agents);
     todo_clear(&manager->todos);
-    agent_reviews_close(manager->reviews);
     agent_workspace_close(manager->workspace);
     free(manager);
 }
@@ -2200,7 +2183,6 @@ static void agent_manager_tick(Agent_Manager *manager) {
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
     agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
-    agent_reviews_tick(manager->reviews, now, deliver_review_comment, manager);
     items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
         background_tick(&items[i]->background, now);
@@ -2384,23 +2366,6 @@ const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *spac
     Agent_Manager *manager = folder ? folder->manager : NULL;
     *count = manager ? manager->preset_count : 0;
     return manager ? manager->presets : NULL;
-}
-
-const char *agent_namespaces_open_review(Agent_Namespaces *spaces, uint32_t ns, uint32_t worker, const char *path) {
-    Namespace *folder = namespace_at(spaces, ns);
-    Agent *agent = namespace_agent(spaces, ns, worker);
-    if (!agent) return UNKNOWN_AGENT;
-    uint32_t id;
-    bool opened;
-    const char *error = agent_review_open(&folder->manager->reviews, folder->path, worker, agent->info.name, path, &id, &opened);
-    return error ? error : opened ? NULL : "Could not open the review in the default browser.";
-}
-
-void agent_namespaces_suspend_reviews(Agent_Namespaces *spaces) {
-    for (uint32_t id = 1; spaces && id <= spaces->folders.count; ++id) {
-        Agent_Manager *manager = namespace_at(spaces, id)->manager;
-        if (manager) agent_reviews_suspend(manager->reviews);
-    }
 }
 
 const Background_Pool *agent_namespaces_background(const Agent_Namespaces *spaces, uint32_t ns, uint32_t agent) {

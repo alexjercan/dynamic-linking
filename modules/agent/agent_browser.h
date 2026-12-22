@@ -19,6 +19,11 @@
 #define AGENT_BROWSER_FRAME_HEADER 4u
 #define AGENT_BROWSER_TOKEN_LENGTH 48u
 
+/* Delivery state of one review comment, as the extension shows it. */
+typedef enum {
+    REVIEW_WAITING, REVIEW_QUESTION, REVIEW_SENDING, REVIEW_SENT, REVIEW_FAILED,
+} Review_Delivery;
+
 typedef struct Agent_Browser Agent_Browser;
 typedef struct Agent_Namespaces Agent_Namespaces;
 

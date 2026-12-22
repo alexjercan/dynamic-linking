@@ -18,7 +18,6 @@ registration. The loader does not register Agents or start its listener.
 | `ask_user` | `questions`: a batch of one to three questions | A `question_id` and `waiting_for_user`. The user's answer starts a new turn, not an MCP response. |
 | `attach_files` | `paths`: one to 16 file paths | `presented`; adds compact, expandable attachments to the caller's chat. |
 | `preview_file` | `path`: one file path | `presented`; adds an inline preview to the caller's chat. |
-| `open_file` | `path`: workspace-relative HTML file | Opens a browser review and returns its `review_id`. |
 | `background_start` | `argv`: executable and arguments, optional `timeout_seconds` | A `job_id` and start status. Returns without waiting for the command. |
 | `background_list` | None | Your agent's jobs and their status. |
 | `background_output` | `job_id` | Your job's status and retained combined output, with a truncation flag. |
@@ -34,39 +33,6 @@ registration. The loader does not register Agents or start its listener.
 Use a registry ID, not a name, as the destination. IDs stay stable across
 successful reloads and name changes. They are not settings in the editor.
 
-### Browser reviews
-
-Call `open_file({"path":"artifacts/checkout.html"})` once for a review. Clanker
-opens a tab in the default browser and adds **Open review** to the agent chat.
-If the browser cannot open, the tool returns the review ID with
-`browser_launch_failed`. Use the transcript entry to try again. Turn on
-**Comment** and click an element or select text. The composer opens beside
-the target and takes focus. Enter sends the comment and its target to the
-agent that opened the review, even if a different agent is selected in
-Clanker. Shift+Enter adds a line. Esc closes the composer and discards the
-draft. Turn off **Comment** to use the page normally, including its script
-controls and videos. While **Comment** is on, a click selects its target and
-the page does not act on it. A video target includes the current playback time.
-Comments wait when the agent cannot accept them. The tab shows delivery status.
-
-The same tab refreshes when the HTML or a loaded local asset changes. Send or
-dismiss the current comment to refresh a preview while composing. A refresh
-reloads the page, so its scripts start again. Markdown and source files still
-use Clanker's inline preview. Closing the workspace ends its browser reviews.
-
-Page scripts run. Use workspace-local assets with relative URLs. The review
-serves CSS, JavaScript, images, fonts, MP4, and WebM. It blocks root-relative
-(`/file.css`) and remote assets, `fetch`, `eval`, nested frames, pop-ups, and
-links to other documents.
-
-The page runs in a sandboxed frame on its own loopback origin, with a token
-that only reads workspace assets. It cannot read the review tab, use its
-comment endpoint, or select a worker. A small script in the page reports the
-element under the pointer. The review tab treats that report as untrusted, and
-only the user can send a comment. Targets describe the live page, so an element
-that a script created may not appear in the HTML source.
-
-Run `python3 tests/test_reviews.py --browser` to check this flow in Chromium.
 `harness` is `codex`, `pi`, `claude`, or `agy`. For Pi, supply `provider`
 separately or qualify `model_id` as `provider/model`. The list returns
 qualified Pi model IDs. Codex, Claude, and AGY use their native model IDs and

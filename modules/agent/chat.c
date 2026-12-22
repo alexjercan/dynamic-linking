@@ -166,7 +166,7 @@ typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
     struct json_object *payload;
     int y, height, markdown_rows;
-    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES, TRANSCRIPT_REVIEW } kind;
+    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES } kind;
     union {
         Tool_Group group;
         struct { size_t header; Tool_Display display; } call;
@@ -509,7 +509,6 @@ static void *reload_state(uint32_t *version) {
     flush_draft();
     // The writer thread runs code from this module, so it must finish before the module unloads.
     state_writer_stop();
-    agent_namespaces_suspend_reviews(manager);
     *version = AGENT_MANAGER_STATE_VERSION;
     return manager;
 }
@@ -857,7 +856,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
-    bool user, queued, files, inline_preview, peer, peer_out, background, review;
+    bool user, queued, files, inline_preview, peer, peer_out, background;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -868,13 +867,11 @@ static Chat_Message next_message(const char **cursor) {
     result.queued = strncmp(start, AGENT_TRANSCRIPT_QUEUED, sizeof AGENT_TRANSCRIPT_QUEUED - 1) == 0;
     result.inline_preview = strncmp(start, AGENT_TRANSCRIPT_PREVIEW, sizeof AGENT_TRANSCRIPT_PREVIEW - 1) == 0;
     result.files = result.inline_preview || strncmp(start, AGENT_TRANSCRIPT_ATTACH, sizeof AGENT_TRANSCRIPT_ATTACH - 1) == 0;
-    result.review = strncmp(start, AGENT_TRANSCRIPT_REVIEW, sizeof AGENT_TRANSCRIPT_REVIEW - 1) == 0;
     result.peer_out = strncmp(start, AGENT_TRANSCRIPT_PEER_OUT, sizeof AGENT_TRANSCRIPT_PEER_OUT - 1) == 0;
     result.peer = result.peer_out || strncmp(start, AGENT_TRANSCRIPT_PEER_IN, sizeof AGENT_TRANSCRIPT_PEER_IN - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
     else if (result.peer) start += result.peer_out ? sizeof AGENT_TRANSCRIPT_PEER_OUT - 1 : sizeof AGENT_TRANSCRIPT_PEER_IN - 1;
     else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
-    else if (result.review) start += sizeof AGENT_TRANSCRIPT_REVIEW - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
     else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
     else if (strncmp(start, AGENT_TRANSCRIPT_BACKGROUND, sizeof AGENT_TRANSCRIPT_BACKGROUND - 1) == 0) {
@@ -2228,13 +2225,6 @@ static bool measure_transcript(const char *text, int top, int bottom) {
             previous_tool = true;
             continue;
         }
-        if (message.review) {
-            row.kind = TRANSCRIPT_REVIEW;
-            row.height = ui(TOOL_ROW_HEIGHT);
-            if (!append_transcript_row(&row)) goto failed;
-            previous_tool = true;
-            continue;
-        }
         if (message.files) {
             row.kind = TRANSCRIPT_FILES;
             if (previous_tool) row.y += ui(BUBBLE_GAP);
@@ -2411,25 +2401,6 @@ static void draw_transcript(int top, int bottom) {
                 transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
             if (message.peer) draw_peer_row(message, row, y, top, bottom, first_tool, last_tool);
             else layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
-        } else if (row->kind == TRANSCRIPT_REVIEW) {
-            Rectangle box = {chat_margin, y, chat_width, row->height};
-            bool hover = tool_row_hover(box, top, bottom);
-            over_control |= hover;
-            DrawRectangleRec(box, hover ? clanker_gruber.hover : clanker_gruber.surface);
-            const char *title = "Open review";
-            int x = chat_margin + TOOL_ROW_PAD, cy = y + row->height / 2;
-            int title_width = text_width(title, SMALL_TEXT_SIZE);
-            fitted_label(title, x, cy, chat_width - 2 * TOOL_ROW_PAD, SMALL_TEXT_SIZE, clanker_gruber.accent);
-            int path_x = x + title_width + 2 * TOOL_ROW_PAD;
-            fitted_label(TextFormat("%.*s", (int)message.text.len, message.text.str), path_x, cy,
-                         chat_margin + chat_width - path_x - TOOL_ROW_PAD, SMALL_TEXT_SIZE, clanker_gruber.muted);
-            if (click(hover)) {
-                char *path;
-                if (aids_string_slice_to_cstr(&message.text, &path) == AIDS_OK) {
-                    notice = agent_namespaces_open_review(manager, view.namespace_id, view.id, path);
-                    free(path);
-                } else notice = "Could not read the review path.";
-            }
         } else if (row->kind == TRANSCRIPT_FILES) {
             if (!enlarged_file[0] && y + row->height > top)
                 layout_file_row(row->payload, message.inline_preview, row->byte, y, top, bottom, true);

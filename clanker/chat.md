@@ -78,15 +78,8 @@ Agents keep their own copies of any prompt they have already saved.
 
 ## File attachments and previews
 
-For HTML, ask the agent to open the file for browser review. Click
-**Open review** in its chat to reopen the tab. Turn on **Comment**, then hover
-to see which element a click will target. Click an element or select text to
-open a comment beside it. Press Enter to send, Shift+Enter to add a line, or
-Esc to discard. Turn off **Comment** to use the page's controls and videos.
-
-The tab refreshes after an HTML or linked asset save. Finish or dismiss the
-comment to refresh while composing. See [Browser reviews](agent-mcp.md#browser-reviews).
-To comment on any page in Chromium or Firefox, use the [Clanker Review extension](browser-extension.md).
+To comment on an HTML file or any other page in Chromium or Firefox, use the
+[Clanker Review extension](browser-extension.md).
 
 Agents can use `attach_files` to show compact file chips or `preview_file` to
 show one file inline. Hover over a chip to see its full path. Click it to open

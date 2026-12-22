@@ -45,7 +45,6 @@
 #define MCP_ASK AGENT_MCP_ASK_TOOL
 #define MCP_ATTACH AGENT_MCP_ATTACH_TOOL
 #define MCP_PREVIEW AGENT_MCP_PREVIEW_TOOL
-#define MCP_OPEN_FILE AGENT_MCP_OPEN_FILE_TOOL
 #define MCP_BG_START AGENT_MCP_BACKGROUND_START_TOOL
 #define MCP_BG_LIST AGENT_MCP_BACKGROUND_LIST_TOOL
 #define MCP_BG_STOP AGENT_MCP_BACKGROUND_STOP_TOOL
@@ -55,8 +54,6 @@
 #define ARG_PATHS "paths"
 #define ARG_PATH "path"
 #define OUT_PRESENTED "presented"
-#define OUT_REVIEW_ID "review_id"
-#define OUT_BROWSER_FAILED "browser_launch_failed"
 #define ARG_QUESTIONS "questions"
 #define ARG_QUESTION "question"
 #define ARG_OPTIONS "options"
@@ -182,9 +179,6 @@ static const Tool_Spec tools[] = {
     { MCP_ATTACH, "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",
       FIELDS(REQUIRED(ARG_PATHS, FIELD_PATHS)), NULL },
     { MCP_PREVIEW, "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
-      FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
-    { MCP_OPEN_FILE, "Open a workspace-relative HTML file for interactive review in the user's browser. "
-      "Open it once. The tab refreshes on save, and the user's feedback returns to the opening agent.",
       FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
     { MCP_BG_START, "Start an executable in your workspace and return a job ID immediately. "
       "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
@@ -747,15 +741,6 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         data = json_object_new_object();
         put_id(data, ARG_AGENT_ID, r.id);
         put_string(data, OUT_STATE, OUT_EDITED);
-    } else if (!strcmp(name, MCP_OPEN_FILE)) {
-        const char *path = string(get(args, ARG_PATH), PATH_MAX - 1);
-        if (count != 1 || !path || !*path) goto invalid;
-        uint32_t review = 0;
-        bool opened = false;
-        error = agent_mcp_open_file(manager, caller, path, &review, &opened);
-        data = json_object_new_object();
-        put_id(data, OUT_REVIEW_ID, review);
-        if (!error && !opened) put_string(data, OUT_STATE, OUT_BROWSER_FAILED);
     } else if (strcmp(name, MCP_ATTACH) == 0 || strcmp(name, MCP_PREVIEW) == 0) {
         bool preview = strcmp(name, MCP_PREVIEW) == 0;
         Json *files = get(args, preview ? ARG_PATH : ARG_PATHS);

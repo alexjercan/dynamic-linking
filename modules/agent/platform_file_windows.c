@@ -263,19 +263,6 @@ bool platform_file_seek(Platform_File *file, uint64_t offset) {
     return false;
 }
 
-bool platform_file_inside(Platform_File *file, const char *root) {
-    wchar_t path[32768];
-    DWORD size = GetFinalPathNameByHandleW(file->handle, path, sizeof path / sizeof *path, FILE_NAME_NORMALIZED);
-    wchar_t *directory = disk_path_utf8(root);
-    if (!directory) return false;
-    size_t length = wcslen(directory);
-    bool inside = size < sizeof path / sizeof *path && size > length &&
-                  !wcsncmp(path, directory, length) &&
-                  (directory[length - 1] == L'\\' || path[length] == L'\\');
-    free(directory);
-    return inside;
-}
-
 void platform_file_close(Platform_File *file) {
     if (file) { file_close(file->handle); free(file); }
 }
