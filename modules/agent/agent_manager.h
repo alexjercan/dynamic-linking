@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 32u
+#define AGENT_MANAGER_STATE_VERSION 33u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -32,6 +32,8 @@
 #define AGENT_STATUS_READY "Ready"
 #define AGENT_STATUS_WORKING "Working"
 #define AGENT_STATUS_COMPACTING "Compacting"
+#define AGENT_STATUS_WAITING "Waiting"
+#define AGENT_STATUS_IDLE "Idle"
 #define AGENT_COMPACT_COMMAND "/compact"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
 #define AGENT_STATUS_REDIRECTING "Redirecting..."
@@ -192,6 +194,7 @@ typedef struct {
     char thinking[AGENT_THINKING_CAP];
     uint32_t waiting, parent_id; // Zero parent_id means no recorded parent.
     uint32_t compact_threshold, collapsed, auto_claim_todos;
+    uint32_t background_active; // Running or finishing background jobs.
 } Agent_Summary;
 
 typedef struct {

@@ -491,6 +491,8 @@ def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
     assert result["state"] == "running"
     until(lambda: str(work) in output(job)["output"], "working directory and live output")
     assert "['', 'spaces and ; literal']" in output(job)["output"]
+    idle = request(path, GET, pi_id).agent(pi_id)
+    assert not idle.busy and idle.background_active == 1, "idle agent reports its running job"
     assert claude.tool(BACKGROUND_LIST, {}) == {"jobs": []}
     claude.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
     claude.tool(BACKGROUND_STOP, {"job_id": job}, error=True)
@@ -505,6 +507,7 @@ def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
     assert notice(job, "exited") not in request(path, GET, pi_id).transcript
     assert request(path, CANCEL, pi_id).ok
     transcript = woke(job, "exited (exit code 7)")
+    assert request(path, GET, pi_id).agent(pi_id).background_active == 0
     assert b"Background job [Failed]" in transcript and b'"output":"Exit code 7"' in transcript
     assert b"private command output" not in transcript
     claude.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)

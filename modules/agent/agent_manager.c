@@ -1235,13 +1235,19 @@ static void deliver_background_notice(Agent *a) {
     if (a->failed) stop_agent(a);
 }
 
+static uint32_t active_background_jobs(const Agent *a, int64_t now) {
+    uint32_t active = 0;
+    for (const Background_Job *job = background_first(&a->background); job; job = background_next(job))
+        if (background_job_view(job, now).state <= BACKGROUND_FINISHING) ++active;
+    return active;
+}
+
 static void dispatch_todo(Agent *a, int64_t now) {
     // Assigned work always starts. Auto-claim only adds unassigned work.
     if (a->todo_dispatch_failed || a->history_failed || a->failed ||
         !a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
         a->opening_prompt || a->messages.count || a->pending_at != a->pending.items.count) return;
-    for (const Background_Job *job = background_first(&a->background); job; job = background_next(job))
-        if (background_job_view(job, now).state <= BACKGROUND_FINISHING) return;
+    if (active_background_jobs(a, now)) return;
 
     uint32_t id = todo_claim_candidate(&a->manager->todos, a->info.id, a->info.auto_claim_todos);
     if (!id) return;
@@ -2200,6 +2206,7 @@ static void agent_manager_tick(Agent_Manager *manager) {
     items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
         background_tick(&items[i]->background, now);
+        items[i]->info.background_active = active_background_jobs(items[i], now);
         auto_compact_agent(items[i]);
         deliver_message(items[i]);
         // Wake only at an idle boundary. Do not interrupt a turn or a user question.

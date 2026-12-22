@@ -55,7 +55,7 @@ class Summary(Structure):
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
                 ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32),
-                ("collapsed", c_uint32), ("auto_claim_todos", c_uint32)]
+                ("collapsed", c_uint32), ("auto_claim_todos", c_uint32), ("background_active", c_uint32)]
 
 
 class Reply(Structure):

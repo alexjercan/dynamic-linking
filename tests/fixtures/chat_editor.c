@@ -371,6 +371,29 @@ static void test_transcript_scroll(void) {
     assert(!transcript_scroll.detached && !transcript_resume_button(area).width);
 }
 
+static bool same_color(Color a, Color b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static void test_agent_activity(void) {
+    Agent_Summary agent = {.running = 1};
+    Activity activity = agent_activity(&agent);
+    assert(!strcmp(activity.label, AGENT_STATUS_IDLE) && same_color(activity.color, green_color));
+    agent.background_active = 2;
+    activity = agent_activity(&agent);
+    assert(!strcmp(activity.label, AGENT_STATUS_WAITING) && same_color(activity.color, clanker_gruber.accent));
+    agent.busy = AGENT_ACTIVE;
+    assert(!strcmp(agent_activity(&agent).label, AGENT_STATUS_WORKING));
+    agent.busy = AGENT_COMPACTING;
+    assert(!strcmp(agent_activity(&agent).label, AGENT_STATUS_COMPACTING));
+    agent.busy = AGENT_IDLE;
+    agent.waiting = 1;
+    assert(!strcmp(agent_activity(&agent).label, AGENT_STATUS_QUESTION));
+    agent.waiting = 0;
+    agent.running = 0;
+    assert(!strcmp(agent_activity(&agent).label, AGENT_STATUS_STOPPED));
+}
+
 static void test_auto_compact_threshold(void) {
     open_editor(0, NULL);
     assert(strcmp(agent_editor.compact_threshold, "250K") == 0);
@@ -1300,6 +1323,7 @@ int main(int argc, char **argv) {
     test_compact_tool_group();
     test_tool_reports();
     test_auto_compact_threshold();
+    test_agent_activity();
     test_settings_health();
     test_agy_health(argv[1]);
     test_model_settings();

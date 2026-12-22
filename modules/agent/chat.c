@@ -3512,7 +3512,8 @@ static Activity agent_activity(const Agent_Summary *agent) {
     if (!agent->running) return (Activity){AGENT_STATUS_STOPPED, clanker_gruber.muted};
     if (agent->busy == AGENT_COMPACTING) return (Activity){AGENT_STATUS_COMPACTING, clanker_gruber.accent};
     if (agent->busy) return (Activity){AGENT_STATUS_WORKING, clanker_gruber.accent};
-    return (Activity){"Idle", green_color};
+    if (agent->background_active) return (Activity){AGENT_STATUS_WAITING, clanker_gruber.accent};
+    return (Activity){AGENT_STATUS_IDLE, green_color};
 }
 
 static void open_settings(void) {
