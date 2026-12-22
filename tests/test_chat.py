@@ -501,7 +501,7 @@ def test_chat(work, display, state_home):
 def prepare_chat_workspace(work):
     copy_loader(work)
     shutil.copytree(ROOT / AGENT_MODULE, work / AGENT_MODULE)
-    for folder in ("skills", "prompts"):
+    for folder in ("assets/skills", "assets/prompts"):
         shutil.copytree(ROOT / folder, work / folder)
     (work / CHAT_FIXTURE).parent.mkdir(parents=True)
     shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)

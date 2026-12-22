@@ -194,7 +194,7 @@ def test_prompts(work, display, state_home):
              combined(PLANNER_UPDATED, "Reopened workspace request"), kind="turn/start")
 
         for index, name in enumerate(("planner", "worker", "reviewer")):
-            template = (Path(__file__).resolve().parents[1] / "prompts" / f"{name}.md").read_text(
+            template = (Path(__file__).resolve().parents[1] / "assets" / "prompts" / f"{name}.md").read_text(
                 encoding="utf-8"
             ).strip()
             click(929, 271)  # Edit the last agent in the project.

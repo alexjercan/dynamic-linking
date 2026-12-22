@@ -29,7 +29,7 @@ def test_skills(work, display, state_home):
     skill = ("---\nname: background-jobs\ndescription: Check long-running commands with custom proof.\n---\n"
              "\nFirst custom playbook.\n")
     override.write_text(skill)
-    packaged = work / "skills"
+    packaged = work / "assets" / "skills"
     shutil.rmtree(packaged)
     for root, names in ((packaged, PACKAGED_SKILLS), (config / "clanker" / "skills", USER_SKILLS)):
         for name in names:

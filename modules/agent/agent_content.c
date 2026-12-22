@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define CONFIG_APPLICATION "clanker"
+#define ASSETS_DIRECTORY "assets" // Shipped files only. User copies have no assets/ prefix.
 #define SKILLS_DIRECTORY "skills"
 #define PROMPTS_DIRECTORY "prompts"
 #define CUSTOM_PROMPTS_DIRECTORY "custom"
@@ -76,7 +77,7 @@ bool agent_content_read(const char *resources, const char *id, bool skill, Agent
     g_autoptr(GError) error = NULL;
     g_autoptr(GFileInputStream) stream = open_content(override, &error);
     if (!stream && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
-        g_autofree char *packaged = g_build_filename(resources, relative, NULL);
+        g_autofree char *packaged = g_build_filename(resources, ASSETS_DIRECTORY, relative, NULL);
         stream = open_content(packaged, NULL);
     }
     if (!stream) return false;
@@ -162,7 +163,7 @@ static const char *find_skills(const char *root, Agent_Skill *skills, size_t *co
 const char *agent_skills_load(const char *resources, Agent_Skill *skills, size_t *count) {
     agent_skills_clear(skills, count);
     g_autofree char *user = g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, SKILLS_DIRECTORY, NULL);
-    g_autofree char *packaged = g_build_filename(resources, SKILLS_DIRECTORY, NULL);
+    g_autofree char *packaged = g_build_filename(resources, ASSETS_DIRECTORY, SKILLS_DIRECTORY, NULL);
     const char *problem = find_skills(user, skills, count);
     const char *packaged_problem = find_skills(packaged, skills, count);
     if (!problem) problem = packaged_problem;

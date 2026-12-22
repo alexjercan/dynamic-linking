@@ -1090,7 +1090,7 @@ static void test_markdown_file_preview(void) {
     aids_array_free(&sample.glyphs);
 
     g_autofree char *prompt_text = NULL;
-    assert(g_file_get_contents("prompts/planner.md", &prompt_text, NULL, NULL));
+    assert(g_file_get_contents("assets/prompts/planner.md", &prompt_text, NULL, NULL));
     Chat_File prompt = {.type = FILE_MARKDOWN, .text = prompt_text};
     Aids_Array chat = {.item_size = sizeof(Markdown_Glyph)};
     int rows = file_text_layout(&prompt, 260);

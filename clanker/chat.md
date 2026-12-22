@@ -60,9 +60,10 @@ that names the missing skill. Remove it in Edit Agent.
 
 ### Edit the shipped files
 
-The app ships skills in `share/clanker/skills/<id>/SKILL.md` and the
-Planner, Worker, and Reviewer templates in `share/clanker/prompts/*.md`.
-To customize a file per user, copy it into the same relative path under
+The app ships skills in `share/clanker/assets/skills/<id>/SKILL.md` and the
+Planner, Worker, and Reviewer templates in `share/clanker/assets/prompts/*.md`.
+The repository keeps them in `assets/skills/` and `assets/prompts/`.
+To customize a file per user, copy it without the `assets/` prefix under
 `$XDG_CONFIG_HOME/clanker` (normally `~/.config/clanker` on Linux or
 `%LOCALAPPDATA%\clanker` on Windows). Keep the skill folder name and the
 frontmatter `name` unchanged. Use a single-line `description` and write

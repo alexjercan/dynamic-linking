@@ -26,8 +26,6 @@ llvmPackages.stdenv.mkDerivation {
       ../../Makefile
       ../../assets
       ../../modules/agent
-      ../../prompts
-      ../../skills
       ../../src
       ../../vendor/aids.h
       ./main.c
