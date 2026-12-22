@@ -513,6 +513,14 @@ done:
     return ok;
 }
 
+bool platform_state_remove(Platform_State *state, const char *name) {
+    wchar_t *path = state_name(state->path, name);
+    bool ok = path && (DeleteFileW(path) || GetLastError() == ERROR_FILE_NOT_FOUND);
+    if (path && !ok) errno = file_error(GetLastError());
+    free(path);
+    return ok;
+}
+
 void platform_state_close(Platform_State *state) {
     if (!state) return;
     file_close(state->lock);

@@ -435,6 +435,11 @@ bool platform_state_replace(Platform_State *state, const char *name, const char 
     return false;
 }
 
+bool platform_state_remove(Platform_State *state, const char *name) {
+    if (unlinkat(state->directory, name, 0) != 0 && errno != ENOENT) return false;
+    return fsync(state->directory) == 0;
+}
+
 void platform_state_close(Platform_State *state) {
     if (!state) return;
     if (state->lock >= 0) close(state->lock);

@@ -103,6 +103,8 @@ bool platform_state_path(Platform_State *state, const char *name, char *out, siz
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit);
 bool platform_state_replace(Platform_State *state, const char *name, const char *temporary,
                             const char *data, size_t size);
+/* Delete a file in the state directory. A missing file is success. */
+bool platform_state_remove(Platform_State *state, const char *name);
 void platform_state_close(Platform_State *state);
 
 #define PLATFORM_LOOPBACK_HOST "127.0.0.1"

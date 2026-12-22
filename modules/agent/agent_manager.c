@@ -132,6 +132,15 @@ typedef struct {
 #define STATE_PROMPT_APPLIED "appliedRevision"
 #define STATE_PROMPT_PRESETS "promptPresets"
 #define STATE_SKILLS "skills"
+/* Per-agent files in the workspace state folder. The draft is composer text. The
+ * unsent file holds a first prompt queued while the CLI starts, until the CLI
+ * accepts it or the chat takes it back. Neither file is sent automatically. */
+#define AGENT_FILE_DRAFT ".draft"
+#define AGENT_FILE_UNSENT ".unsent"
+#define AGENT_FILE_TEMP ".tmp"
+#define AGENT_FILE_FORMAT "agent-%" PRIu32 "%s%s"
+#define AGENT_FILE_CAP 64
+#define AGENT_FILE_LIMIT (16u << 20)
 
 
 struct Agent_Manager {
@@ -192,6 +201,32 @@ typedef struct {
 
 static void status(Agent *a, const char *text) {
     snprintf(a->status, sizeof a->status, "%s", text);
+}
+
+static void agent_file_name(char name[AGENT_FILE_CAP], uint32_t id, const char *kind, const char *suffix) {
+    snprintf(name, AGENT_FILE_CAP, AGENT_FILE_FORMAT, id, kind, suffix);
+}
+
+/* Empty text removes the file. */
+static bool agent_file_write(Agent_Manager *manager, uint32_t id, const char *kind, const char *text, size_t size) {
+    char name[AGENT_FILE_CAP], temp[AGENT_FILE_CAP];
+    agent_file_name(name, id, kind, "");
+    agent_file_name(temp, id, kind, AGENT_FILE_TEMP);
+    if (size > AGENT_FILE_LIMIT) { errno = EFBIG; return false; }
+    return size ? platform_state_replace(manager->workspace.state, name, temp, text, size)
+                : platform_state_remove(manager->workspace.state, name);
+}
+
+/* A missing file returns success with NULL text. */
+static bool agent_file_read(Agent_Manager *manager, uint32_t id, const char *kind, char **text, size_t *size) {
+    char name[AGENT_FILE_CAP];
+    agent_file_name(name, id, kind, "");
+    return platform_state_read(manager->workspace.state, name, text, size, AGENT_FILE_LIMIT);
+}
+
+static void agent_file_remove(Agent_Manager *manager, uint32_t id, const char *kind) {
+    if (!agent_file_write(manager, id, kind, NULL, 0))
+        aids_log(AIDS_ERROR, "Agents: Could not remove %s file of agent #%" PRIu32 ": %s", kind, id, strerror(errno));
 }
 
 static bool prompt_fits(const char *text) {
@@ -473,11 +508,12 @@ static void ready(void *context) {
     a->starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
     if (a->opening_prompt) {
+        bool from_user = !a->question_reply;
         const char *error = submit_prompt(a, a->opening_prompt, false, ROW_USER);
         if (error) {
             return_opening_prompt(a);
             if (error != a->status) status(a, error);
-        }
+        } else if (from_user) agent_file_remove(a->manager, a->info.id, AGENT_FILE_UNSENT);
         free(a->opening_prompt);
         a->opening_prompt = NULL;
     }
@@ -1398,6 +1434,8 @@ static Agent *first_child(const Agent_Manager *manager, uint32_t parent_id) {
 static void remove_agent_tree(Agent_Manager *manager, Agent *root) {
     Agent *child;
     while ((child = first_child(manager, root->info.id))) remove_agent_tree(manager, child);
+    agent_file_remove(manager, root->info.id, AGENT_FILE_DRAFT);
+    agent_file_remove(manager, root->info.id, AGENT_FILE_UNSENT);
     remove_agent(manager, root);
 }
 
@@ -1779,7 +1817,12 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else if (!a->info.running && !start_agent(a)) error = a->status;
         else if (a->starting) {
             if (a->opening_prompt) error = "Wait for the provider session to open";
-            else if (!(a->opening_prompt = strdup(r->prompt))) error = PROMPT_ALLOCATION_FAILED;
+            else if (!agent_file_write(a->manager, a->info.id, AGENT_FILE_UNSENT, r->prompt, strlen(r->prompt)))
+                error = "Could not save the pending prompt";
+            else if (!(a->opening_prompt = strdup(r->prompt))) {
+                agent_file_remove(a->manager, a->info.id, AGENT_FILE_UNSENT);
+                error = PROMPT_ALLOCATION_FAILED;
+            }
         } else if (a->info.busy == AGENT_IDLE) {
             a->protocol.io = protocol_io(a);
             error = submit_prompt(a, r->prompt, false, ROW_USER);
@@ -2104,6 +2147,17 @@ static Agent_Manager *agent_manager_create(const char *cwd, const char *resource
         aids_log(AIDS_ERROR, "Agents: Could not decode workspace state");
         goto failed;
     }
+    Agent **loaded_agents = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        // A prompt queued before shutdown goes back to the composer. It is never resent automatically.
+        Agent *a = loaded_agents[i];
+        size_t size;
+        if (!agent_file_read(manager, a->info.id, AGENT_FILE_UNSENT, &a->unsent_prompt, &size)) {
+            aids_log(AIDS_ERROR, "Agents: Could not read the unsent prompt of agent #%" PRIu32 ": %s",
+                     a->info.id, strerror(errno));
+            goto failed;
+        }
+    }
     manager->mcp = agent_mcp_http_open();
     if (!manager->mcp) {
         aids_log(AIDS_ERROR, "Agents: Could not start the loopback MCP listener: %s", strerror(errno));
@@ -2180,6 +2234,7 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
         reply->unsent_size = history->items.count - start;
         free(a->unsent_prompt);
         a->unsent_prompt = NULL;
+        agent_file_remove(manager, a->info.id, AGENT_FILE_UNSENT);
     }
     return true;
 
@@ -2259,6 +2314,24 @@ Review_Delivery agent_namespaces_deliver(Agent_Namespaces *spaces, uint32_t ns, 
                                          bool started) {
     Namespace *folder = namespace_at(spaces, ns);
     return folder && folder->manager ? deliver_review_comment(folder->manager, agent, prompt, started) : REVIEW_FAILED;
+}
+
+static Agent_Manager *draft_manager(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
+    Namespace *folder = namespace_at(spaces, ns);
+    return folder && folder->manager && find_agent(&folder->manager->agents, id) ? folder->manager : NULL;
+}
+
+bool agent_namespaces_draft_load(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, char **text, size_t *size) {
+    *text = NULL;
+    *size = 0;
+    Agent_Manager *manager = draft_manager(spaces, ns, id);
+    return manager && agent_file_read(manager, id, AGENT_FILE_DRAFT, text, size);
+}
+
+bool agent_namespaces_draft_save(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *text, size_t size) {
+    Agent_Manager *manager = draft_manager(spaces, ns, id);
+    // A deleted agent or closed folder has no draft to keep.
+    return !manager || agent_file_write(manager, id, AGENT_FILE_DRAFT, text, size);
 }
 
 bool agent_namespaces_capture(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *temp,

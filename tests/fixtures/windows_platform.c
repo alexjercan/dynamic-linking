@@ -314,6 +314,8 @@ static void test_files(void) {
     assert(state && platform_state_read(state, STATE_NAME, &data, &length, 1024));
     assert(length == 7 && !memcmp(data, "{\"x\":1}", 7));
     free(data);
+    assert(platform_state_remove(state, STATE_NAME) && platform_state_remove(state, STATE_NAME));
+    assert(platform_state_read(state, STATE_NAME, &data, &length, 1024) && !data);
     platform_state_close(state);
 }
 

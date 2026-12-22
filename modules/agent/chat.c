@@ -126,6 +126,9 @@ enum {
 #define MAX_UI_SCALE 1.4f
 #define REFRESH_SECONDS 0.25
 #define UNSENT_SEPARATOR "\n\n"
+#define DRAFT_SAVE_SECONDS 0.5
+#define DRAFT_SAVE_FAILED "Could not save the draft."
+#define DRAFT_LOAD_FAILED "Could not load the saved draft."
 #define OPENING_STATUS_FORMAT "Waiting for %s"
 #define CONTROL_FADE_RATE 12.0f
 #define PROVIDER_ERROR_HTTP_PREFIX "HTTP "
@@ -195,6 +198,7 @@ static char voice_notice[AGENT_STATUS_CAP];
 
 static Aids_String_Builder draft;
 static void free_composer_layouts(void);
+static bool flush_draft(void);
 
 static Editor draft_edit = {.focused = true};
 static Editor question_edit;
@@ -452,6 +456,7 @@ static void trim_transcript_rows(size_t count) {
 void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
+    flush_draft();
     chat_settings_shutdown(&settings);
     close_enlarged_file();
     chat_file_clear();
@@ -492,6 +497,7 @@ bool clanker_chat_start_standalone(const char *resources) {
 }
 
 static void *reload_state(uint32_t *version) {
+    flush_draft();
     agent_namespaces_suspend_reviews(manager);
     *version = AGENT_MANAGER_STATE_VERSION;
     return manager;
@@ -515,6 +521,64 @@ static bool is_action(const Agent_Request *request) {
 
 static bool closes_editor(enum Agent_Command command) {
     return command == AGENT_CREATE || command == AGENT_EDIT || command == AGENT_DELETE;
+}
+
+/* The composer draft belongs to one agent and is saved in its workspace state folder. */
+typedef struct {
+    uint32_t ns, id;
+    uint64_t revision;
+    bool dirty;
+    double save_at;
+} Draft_Store;
+static Draft_Store draft_store;
+
+static bool flush_draft(void) {
+    if (!draft_store.dirty) return true;
+    if (!manager || !draft_store.id) {
+        draft_store.dirty = false;
+        return true;
+    }
+    Aids_String_Slice text = builder_slice(&draft);
+    if (!agent_namespaces_draft_save(manager, draft_store.ns, draft_store.id, (const char *)text.str, text.len)) {
+        notice = DRAFT_SAVE_FAILED;
+        draft_store.save_at = GetTime() + DRAFT_SAVE_SECONDS;
+        return false;
+    }
+    draft_store.dirty = false;
+    return true;
+}
+
+/* Save shortly after the text stops changing. */
+static void track_draft(double now) {
+    if (editing.revision != draft_store.revision) {
+        draft_store.revision = editing.revision;
+        draft_store.dirty = true;
+        draft_store.save_at = now + DRAFT_SAVE_SECONDS;
+    }
+    if (draft_store.dirty && now >= draft_store.save_at) flush_draft();
+}
+
+static void save_draft_now(void) {
+    draft_store.revision = editing.revision;
+    draft_store.dirty = true;
+    flush_draft();
+}
+
+/* Replace the composer with the saved draft of the shown agent. */
+static void load_draft(uint32_t ns, uint32_t id) {
+    draft_store = (Draft_Store){.ns = ns, .id = id};
+    editor_clear_text(&editing, &draft);
+    char *text = NULL;
+    size_t size = 0;
+    if (manager && id && !agent_namespaces_draft_load(manager, ns, id, &text, &size)) notice = DRAFT_LOAD_FAILED;
+    if (text) {
+        draft_edit.caret = draft_edit.anchor = 0;
+        if (!editor_replace_selection(&editing, &draft_edit, (Text_Buffer){.grow = &draft},
+                                      aids_string_slice_from_parts((const unsigned char *)text, size)))
+            notice = DRAFT_LOAD_FAILED;
+        free(text);
+    }
+    draft_store.revision = editing.revision;
 }
 
 /* Put a prompt that startup could not submit back before any newer draft text. */
@@ -549,12 +613,13 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         close_enlarged_file();
         chat_file_invalidate();
         follow_transcript();
-        editor_clear_text(&editing, &draft);
+        flush_draft();
     }
     if (switched || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
+    if (switched) load_draft(reply->namespace_id, reply->id);
     if (reply->ok && closes_editor(request->command)) {
         agent_editor.open = false;
         draft_edit.focused = true;
@@ -562,8 +627,12 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
     }
     if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
         editor_clear_text(&editing, &draft);
+        save_draft_now();
     }
-    if (unsent.len) restore_unsent(unsent);
+    if (unsent.len) {
+        restore_unsent(unsent);
+        save_draft_now();
+    }
     if (reply->ok && request->command == AGENT_ADD_FOLDER) close_folder_picker();
     if (is_action(request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
@@ -5381,6 +5450,7 @@ static void update(float delta_seconds) {
         if (!manager) registry_notice = "Could not initialize the agent registry. See the terminal.";
     }
     if (manager) agent_namespaces_tick(manager);
+    track_draft(GetTime());
     chat_settings_poll(&settings);
     poll_voice();
     if (!load_chat_fonts()) return;

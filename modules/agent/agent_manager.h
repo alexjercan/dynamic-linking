@@ -245,6 +245,10 @@ uint32_t agent_namespaces_skills(const Agent_Namespaces *, uint32_t ns, uint32_t
 const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *, uint32_t ns, size_t *count);
 /* Replace history with the committed delta and live text. False means a
  * snapshot allocation failed; the command may already have run. */
+/* Composer draft of one agent, kept in its workspace state folder. Missing drafts load as NULL. */
+bool agent_namespaces_draft_load(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, char **text, size_t *size);
+/* Empty text removes the draft. Unknown agents and closed folders succeed without writing. */
+bool agent_namespaces_draft_save(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *text, size_t size);
 bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *request,
                               Agent_Reply *reply, Aids_String_Builder *history);
 
