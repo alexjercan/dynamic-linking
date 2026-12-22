@@ -4,6 +4,7 @@
 #undef clanker_module
 
 #include <errno.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #define TEST_REQUEST "build/chat-test.request"
@@ -27,6 +28,28 @@ static void stall_frame(void) {
     long ms = 0;
     if (fscanf(input, "%ld", &ms) == 1 && ms > 0) WaitTime(ms / 1000.0);
     fclose(input);
+}
+
+/* Count state file writes. Writes on the UI thread stall frames. */
+static pthread_t ui_thread;
+static bool ui_thread_known;
+static int64_t ui_persist_calls, persist_calls;
+
+static void count_persist(void) {
+    __atomic_add_fetch(&persist_calls, 1, __ATOMIC_RELAXED);
+    if (ui_thread_known && pthread_equal(pthread_self(), ui_thread)) ++ui_persist_calls;
+}
+
+bool __real_platform_state_replace(Platform_State *, const char *, const char *, const char *, size_t);
+bool __wrap_platform_state_replace(Platform_State *state, const char *name, const char *temp, const char *data, size_t size) {
+    count_persist();
+    return __real_platform_state_replace(state, name, temp, data, size);
+}
+
+bool __real_platform_state_remove(Platform_State *, const char *);
+bool __wrap_platform_state_remove(Platform_State *state, const char *name) {
+    count_persist();
+    return __real_platform_state_remove(state, name);
 }
 
 bool __real_platform_process_stop(Platform_Process *, bool);
@@ -100,6 +123,8 @@ static void probe_composer(void) {
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
     probe_int(result, "left_clicks", left_clicks);
+    probe_int(result, "ui_persist_calls", ui_persist_calls);
+    probe_int(result, "persist_calls", __atomic_load_n(&persist_calls, __ATOMIC_RELAXED));
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
     probe_int(result, "send_y", cy);
     probe_int(result, "field_x", chat_margin + chat_width / 2);
@@ -160,6 +185,10 @@ static void pump_test_request(void) {
 }
 
 static void test_update(float delta_seconds) {
+    if (!ui_thread_known) {
+        ui_thread = pthread_self();
+        ui_thread_known = true;
+    }
     stall_frame();
     agents_module()->update(delta_seconds);
     if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) ++left_clicks;

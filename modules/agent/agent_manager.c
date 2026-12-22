@@ -10,6 +10,7 @@
 #include "agent_browser.h"
 #include "agent_todo.h"
 #include "agent_workspace.h"
+#include "state_writer.h"
 #include "chat_tool.h"
 #include "platform.h"
 
@@ -213,15 +214,15 @@ static bool agent_file_write(Agent_Manager *manager, uint32_t id, const char *ki
     agent_file_name(name, id, kind, "");
     agent_file_name(temp, id, kind, AGENT_FILE_TEMP);
     if (size > AGENT_FILE_LIMIT) { errno = EFBIG; return false; }
-    return size ? platform_state_replace(manager->workspace.state, name, temp, text, size)
-                : platform_state_remove(manager->workspace.state, name);
+    return size ? state_writer_replace(manager->workspace.state, name, temp, text, size)
+                : state_writer_remove(manager->workspace.state, name);
 }
 
 /* A missing file returns success with NULL text. */
 static bool agent_file_read(Agent_Manager *manager, uint32_t id, const char *kind, char **text, size_t *size) {
     char name[AGENT_FILE_CAP];
     agent_file_name(name, id, kind, "");
-    return platform_state_read(manager->workspace.state, name, text, size, AGENT_FILE_LIMIT);
+    return state_writer_read(manager->workspace.state, name, text, size, AGENT_FILE_LIMIT);
 }
 
 static void agent_file_remove(Agent_Manager *manager, uint32_t id, const char *kind) {

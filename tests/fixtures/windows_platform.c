@@ -5,6 +5,7 @@
 #define AIDS_IMPLEMENTATION
 #include "../../vendor/aids.h"
 #include "../../modules/agent/platform.h"
+#include "../../modules/agent/state_writer.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -316,6 +317,20 @@ static void test_files(void) {
     free(data);
     assert(platform_state_remove(state, STATE_NAME) && platform_state_remove(state, STATE_NAME));
     assert(platform_state_read(state, STATE_NAME, &data, &length, 1024) && !data);
+    assert(state_writer_replace(state, STATE_NAME, STATE_TEMP, "{\"y\":1}", 7));
+    assert(state_writer_replace(state, STATE_NAME, STATE_TEMP, "{\"y\":2}", 7));
+    assert(state_writer_read(state, STATE_NAME, &data, &length, 1024));
+    assert(length == 7 && !memcmp(data, "{\"y\":2}", 7));
+    free(data);
+    state_writer_flush(state);
+    assert(platform_state_read(state, STATE_NAME, &data, &length, 1024));
+    assert(length == 7 && !memcmp(data, "{\"y\":2}", 7));
+    free(data);
+    assert(state_writer_remove(state, STATE_NAME));
+    state_writer_stop();
+    assert(platform_state_read(state, STATE_NAME, &data, &length, 1024) && !data);
+    char failed[64];
+    assert(!state_writer_take_error(failed, sizeof failed));
     platform_state_close(state);
 }
 

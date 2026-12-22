@@ -1,4 +1,5 @@
 #include "agent_workspace.h"
+#include "state_writer.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -45,8 +46,8 @@ bool agent_workspace_read(Agent_Workspace workspace, struct json_object **state)
     *state = NULL;
     char *text;
     size_t size;
-    if (!platform_state_read(workspace.state, workspace.catalog ? CATALOG_STATE : WORKSPACE_STATE,
-                             &text, &size, INT_MAX - 1)) return false;
+    if (!(workspace.catalog ? platform_state_read(workspace.state, CATALOG_STATE, &text, &size, INT_MAX - 1)
+                            : state_writer_read(workspace.state, WORKSPACE_STATE, &text, &size, INT_MAX - 1))) return false;
     if (!text) return true;
     struct json_tokener *parser = json_tokener_new();
     if (!parser) { free(text); return false; }
@@ -69,8 +70,13 @@ bool agent_workspace_write(Agent_Workspace workspace, struct json_object *state)
     const char *text = json_object_to_json_string_length(state, JSON_C_TO_STRING_PLAIN, &size);
     if (!text) { errno = ENOMEM; return false; }
     if (size >= INT_MAX) { errno = EFBIG; return false; }
-    return platform_state_replace(workspace.state, workspace.catalog ? CATALOG_STATE : WORKSPACE_STATE,
-                                  workspace.catalog ? CATALOG_TEMP : WORKSPACE_TEMP, text, size);
+    // The catalog lock is held only for one short transaction, so its write stays synchronous.
+    if (workspace.catalog) return platform_state_replace(workspace.state, CATALOG_STATE, CATALOG_TEMP, text, size);
+    return state_writer_replace(workspace.state, WORKSPACE_STATE, WORKSPACE_TEMP, text, size);
 }
 
-void agent_workspace_close(Agent_Workspace workspace) { platform_state_close(workspace.state); }
+void agent_workspace_close(Agent_Workspace workspace) {
+    // Keep the lock until queued writes are on disk.
+    if (workspace.state) state_writer_flush(workspace.state);
+    platform_state_close(workspace.state);
+}

@@ -17,6 +17,7 @@ def main():
             "x86_64-w64-mingw32-gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-municode",
             "tests/fixtures/windows_platform.c", "modules/agent/platform_process_windows.c",
             "modules/agent/platform_socket_windows.c", "modules/agent/platform_file_windows.c",
+            "modules/agent/state_writer.c", "-pthread", "-static",
             "-o", executable, "-lbcrypt", "-lws2_32", "-lshell32", "-lole32", "-luuid", "-ladvapi32",
         ], cwd=ROOT, check=True, timeout=60)
         subprocess.run([

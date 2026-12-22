@@ -151,13 +151,13 @@ def register_chat(app, work, source, compiler_prefix=()):
     runtime = [AGENT_MODULE / name for name in (
         "agent_manager.c", "agent_content.c", "agent_protocol.c", "agent_protocol_launch.c", "agent_protocol_claude.c",
         "agent_protocol_pi.c", "agent_protocol_codex.c", "agent_protocol_acp.c",
-        "agent_mcp.c", "agent_mcp_http.c", "agent_background.c", "agent_review.c", "agent_browser.c", "agent_todo.c",
+        "agent_mcp.c", "agent_mcp_http.c", "agent_background.c", "agent_review.c", "agent_browser.c", "agent_todo.c", "state_writer.c",
         "agent_workspace.c", "platform_process_linux.c", "platform_file_linux.c", "platform_socket_linux.c",
         "voice_capture.c", "voice_transcribe.c", "connection_probe.c", "model_catalog.c", "chat_editor.c", "chat_input.c", "chat_settings.c",
         "chat_markdown.c", "chat_tool.c", "chat_file.c", "chat_video.c",
     )]
     watch = (*runtime, STATE_VERSION, *(AGENT_MODULE / name for name in (
-        "agent_protocol.h", "agent_protocol_internal.h", "agent_mcp.h", "agent_mcp_http.h", "agent_background.h", "agent_review.h", "agent_review_page.h", "agent_browser.h", "agent_todo.h", "agent-mcp.ts", "voice_capture.h",
+        "agent_protocol.h", "agent_protocol_internal.h", "agent_mcp.h", "agent_mcp_http.h", "agent_background.h", "agent_review.h", "agent_review_page.h", "agent_browser.h", "agent_todo.h", "state_writer.h", "agent-mcp.ts", "voice_capture.h",
         "agent_workspace.h", "agent_content.h", "platform.h", "voice_recorder.h", "voice_transcribe.h", "connections.h", "model_catalog.h", "chat.h",
         "chat_editor.h", "chat_input.h", "chat_settings.h", "chat_markdown.h", "chat_tool.h", "chat_file.h", "chat_video.h",
     )), "src/module.h", "src/command.h", "src/ui.h", "vendor/aids.h")
@@ -165,7 +165,7 @@ def register_chat(app, work, source, compiler_prefix=()):
         watch += (AGENT_MODULE / "chat.c",)
     flags = package_flags(work, "raylib", "glfw3", "json-c", "libcurl", "libcrypto", "libllhttp", "md4c", "stb", "libwebp", "gio-2.0", "mpv") + ["-lm"]
     if source == CHAT_FIXTURE:
-        flags += ["-Wl,--wrap=platform_process_stop"]
+        flags += ["-Wl,--wrap=platform_process_stop", "-Wl,--wrap=platform_state_replace", "-Wl,--wrap=platform_state_remove"]
     command = ("register", source, *watch, "--", *compiler_prefix, "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
                "-fPIC", "-shared", "-Wl,-z,defs", "{source}", *runtime, "-o", "{output}", "-pthread", *flags)
     send(app, " ".join(map(str, command)) + "\n")

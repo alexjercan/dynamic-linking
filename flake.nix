@@ -73,8 +73,12 @@
             buildInputs = clankerLibraries;
           });
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          windows = pkgs.mkShell (headlessGraphics // {
-            packages = [pkgs.pkgsCross.mingw-ucrt-x86_64.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3 pkgs.pkg-config pkgs.xorg-server pkgs.xdotool];
+          windows = let
+            mingw = pkgs.pkgsCross.mingw-ucrt-x86_64;
+          in pkgs.mkShell (headlessGraphics // {
+            packages = [mingw.stdenv.cc pkgs.wineWow64Packages.stable pkgs.python3 pkgs.pkg-config pkgs.xorg-server pkgs.xdotool];
+            NIX_CFLAGS_COMPILE_x86_64_w64_mingw32 = "-isystem ${mingw.windows.pthreads}/include";
+            NIX_LDFLAGS_x86_64_w64_mingw32 = "-L${mingw.windows.pthreads}/lib";
           });
         };
       };

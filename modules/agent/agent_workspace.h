@@ -16,6 +16,7 @@ bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd);
 /* Lock the shared sidebar catalog for a short read/update transaction. */
 bool agent_namespace_catalog_open(Agent_Workspace *workspace);
 bool agent_workspace_read(Agent_Workspace workspace, struct json_object **state);
+/* Workspace state is queued for the background writer; the catalog is written at once. */
 bool agent_workspace_write(Agent_Workspace workspace, struct json_object *state);
 void agent_workspace_close(Agent_Workspace workspace);
 

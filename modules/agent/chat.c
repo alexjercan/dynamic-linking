@@ -8,6 +8,7 @@
 #include "agent_todo.h"
 #include "chat.h"
 #include "chat_editor.h"
+#include "state_writer.h"
 #include "chat_settings.h"
 #include "chat_file.h"
 #include "chat_markdown.h"
@@ -469,6 +470,7 @@ void clanker_chat_shutdown(void) {
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
     for (size_t i = 0; i < COUNT_OF(skill_content); ++i) agent_content_clear(&skill_content[i]);
     agent_namespaces_destroy(manager);
+    state_writer_stop();
     aids_string_builder_free(&history_delta);
     aids_string_builder_free(&transcript);
     aids_string_builder_free(&draft);
@@ -500,6 +502,8 @@ bool clanker_chat_start_standalone(const char *resources) {
 static void *reload_state(uint32_t *version) {
     chat_input_release();
     flush_draft();
+    // The writer thread runs code from this module, so it must finish before the module unloads.
+    state_writer_stop();
     agent_namespaces_suspend_reviews(manager);
     *version = AGENT_MANAGER_STATE_VERSION;
     return manager;
@@ -533,6 +537,16 @@ typedef struct {
     double save_at;
 } Draft_Store;
 static Draft_Store draft_store;
+
+static void report_write_error(void) {
+    static char text[AGENT_STATUS_CAP];
+    char name[64];
+    int error = state_writer_take_error(name, sizeof name);
+    if (!error) return;
+    snprintf(text, sizeof text, "Could not save %s: %s", name, strerror(error));
+    aids_log(AIDS_ERROR, "Agents: %s", text);
+    notice = text;
+}
 
 static bool flush_draft(void) {
     if (!draft_store.dirty) return true;
@@ -5454,6 +5468,7 @@ static void update(float delta_seconds) {
     }
     if (manager) agent_namespaces_tick(manager);
     track_draft(GetTime());
+    report_write_error();
     chat_settings_poll(&settings);
     poll_voice();
     if (!load_chat_fonts()) return;
