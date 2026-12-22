@@ -183,6 +183,7 @@ typedef struct {
     uint32_t skills;
     uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
+    char *unsent_prompt; // User prompt that startup could not submit; returned to the composer.
     int64_t last_output;
     Aids_String_Builder line;    // Partial CLI output line.
     Aids_String_Builder pending; // Queued CLI input; bytes before pending_at are sent.
@@ -456,18 +457,29 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
 
 static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin);
 
+/* Keep a user prompt that startup did not submit so the chat can restore it.
+ * Question replies are not composer text, so they are dropped. */
+static void return_opening_prompt(Agent *a) {
+    if (!a->question_reply && a->opening_prompt) {
+        free(a->unsent_prompt);
+        a->unsent_prompt = a->opening_prompt;
+        a->opening_prompt = NULL;
+    }
+    a->question_reply = false;
+}
+
 static void ready(void *context) {
     Agent *a = context;
     a->starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
     if (a->opening_prompt) {
         const char *error = submit_prompt(a, a->opening_prompt, false, ROW_USER);
-        free(a->opening_prompt);
-        a->opening_prompt = NULL;
         if (error) {
-            a->question_reply = false;
+            return_opening_prompt(a);
             if (error != a->status) status(a, error);
         }
+        free(a->opening_prompt);
+        a->opening_prompt = NULL;
     }
 }
 
@@ -882,9 +894,10 @@ static void stop_agent(Agent *a) {
         a->child = NULL;
     }
     free(a->redirect);
+    a->redirect = NULL;
+    return_opening_prompt(a);
     free(a->opening_prompt);
-    a->redirect = a->opening_prompt = NULL;
-    a->question_reply = false;
+    a->opening_prompt = NULL;
     a->info.running = 0;
     context_usage(a, 0, 0);
     a->failed = false;
@@ -899,6 +912,7 @@ static void free_agent(Agent *a) {
     background_free(&a->background);
     free(a->redirect);
     free(a->opening_prompt);
+    free(a->unsent_prompt);
     aids_string_builder_free(&a->line);
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
@@ -2159,6 +2173,14 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
         redact_history(a, history, start);
     }
     reply->live_size = history->items.count - committed_size;
+    reply->opening_queued = a->opening_prompt != NULL;
+    if (request->take_unsent && a->unsent_prompt) {
+        size_t start = history->items.count;
+        if (!append_slice(history, aids_string_slice_from_cstr(a->unsent_prompt))) goto failed;
+        reply->unsent_size = history->items.count - start;
+        free(a->unsent_prompt);
+        a->unsent_prompt = NULL;
+    }
     return true;
 
 failed:

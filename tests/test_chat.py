@@ -47,7 +47,7 @@ class Request(Structure):
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
                 ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p),
-                ("skills", c_uint32), ("set_skills", c_uint32)]
+                ("skills", c_uint32), ("set_skills", c_uint32), ("take_unsent", c_uint32)]
 
 
 class Summary(Structure):
@@ -62,7 +62,8 @@ class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
                  *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question),
-                 ("namespace_id", c_uint32), ("history_revision", c_uint64)]
+                 ("namespace_id", c_uint32), ("history_revision", c_uint64),
+                 ("opening_queued", c_uint32), ("unsent_size", c_uint64)]
 
 
     def agent(self, id):
@@ -89,8 +90,10 @@ def request(path, command, id=0, **kwargs):
     data = response.read_bytes()
     response.unlink()
     reply = Reply.from_buffer_copy(data)
-    reply.transcript = data[sizeof(Reply):]
-    assert len(reply.transcript) == reply.history_end - reply.history_at + reply.live_size
+    body = data[sizeof(Reply):]
+    assert len(body) == reply.history_end - reply.history_at + reply.live_size + reply.unsent_size
+    reply.transcript = body[:len(body) - reply.unsent_size]
+    reply.unsent = body[len(reply.transcript):]
     return reply
 
 

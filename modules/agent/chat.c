@@ -125,6 +125,8 @@ enum {
 #define MIN_UI_SCALE 0.8f
 #define MAX_UI_SCALE 1.4f
 #define REFRESH_SECONDS 0.25
+#define UNSENT_SEPARATOR "\n\n"
+#define OPENING_STATUS_FORMAT "Waiting for %s"
 #define CONTROL_FADE_RATE 12.0f
 #define PROVIDER_ERROR_HTTP_PREFIX "HTTP "
 #define PROVIDER_ERROR_BODY_PREFIX ": "
@@ -515,7 +517,20 @@ static bool closes_editor(enum Agent_Command command) {
     return command == AGENT_CREATE || command == AGENT_EDIT || command == AGENT_DELETE;
 }
 
-static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, double now) {
+/* Put a prompt that startup could not submit back before any newer draft text. */
+static void restore_unsent(Aids_String_Slice unsent) {
+    Text_Buffer field = {.grow = &draft};
+    bool ok = true;
+    if (builder_slice(&draft).len) {
+        draft_edit.caret = draft_edit.anchor = 0;
+        ok = editor_replace_selection(&editing, &draft_edit, field, aids_string_slice_from_cstr(UNSENT_SEPARATOR));
+    }
+    draft_edit.caret = draft_edit.anchor = 0;
+    if (ok && editor_replace_selection(&editing, &draft_edit, field, unsent)) draft_edit.focused = true;
+    else notice = "Could not restore the unsent prompt.";
+}
+
+static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, Aids_String_Slice unsent, double now) {
     bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
     if (switched || strcmp(reply->status, view.status) != 0) provider_error_expanded = false;
     if (voice_active(&voice) && (switched || reply->question.id != view.question.id)) {
@@ -548,6 +563,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
     if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
         editor_clear_text(&editing, &draft);
     }
+    if (unsent.len) restore_unsent(unsent);
     if (reply->ok && request->command == AGENT_ADD_FOLDER) close_folder_picker();
     if (is_action(request) && !reply->ok) {
         snprintf(action_status, sizeof action_status, "%s",
@@ -588,15 +604,23 @@ static void refresh_registry(Agent_Request request, double now) {
     request.history_namespace = view.namespace_id;
     request.history_at = view.history_end;
     request.history_revision = view.history_revision;
+    request.take_unsent = 1;
     next_refresh = now + REFRESH_SECONDS;
     if (!agent_namespaces_request(manager, &request, &reply, &history_delta)) {
         registry_notice = "Could not read agent history.";
-    } else if (!update_transcript(&reply)) {
-        registry_notice = "Could not allocate chat transcript.";
     } else {
-        registry_notice = NULL;
-        accept_reply(&request, &reply, now);
-        return;
+        // The manager hands back the unsent prompt once, after the transcript bytes.
+        history_delta.items.count -= reply.unsent_size;
+        Aids_String_Slice unsent = aids_string_slice_from_parts(
+            history_delta.items.items + history_delta.items.count, reply.unsent_size);
+        if (!update_transcript(&reply)) {
+            registry_notice = "Could not allocate chat transcript.";
+            if (unsent.len) notice = "Could not restore the unsent prompt.";
+        } else {
+            registry_notice = NULL;
+            accept_reply(&request, &reply, unsent, now);
+            return;
+        }
     }
     if (is_action(&request)) {
         // The command already ran. Do not retry it on snapshot failure.
@@ -2301,9 +2325,20 @@ static void draw_transcript(int top, int bottom) {
     }
 }
 
+static const char *opening_status(void) {
+    static char text[AGENT_STATUS_CAP];
+    if (!view.opening_queued) return NULL;
+    const Agent_Summary *agent = selected_agent();
+    size_t harness = harness_index(agent->provider);
+    snprintf(text, sizeof text, OPENING_STATUS_FORMAT,
+             harness < COUNT_OF(harnesses) ? harnesses[harness].label : agent->provider);
+    return text;
+}
+
 static const char *status_message(void) {
     if (notice) return notice;
     if (registry_notice) return registry_notice;
+    if (view.opening_queued) return opening_status();
     if (view.status[0] && strcmp(view.status, AGENT_STATUS_READY) && strcmp(view.status, AGENT_STATUS_STARTING) &&
         strcmp(view.status, AGENT_STATUS_WORKING) && strcmp(view.status, AGENT_STATUS_STOPPED) &&
         strcmp(view.status, AGENT_STATUS_REDIRECTING) && strcmp(view.status, AGENT_STATUS_CANCELLING)) {
@@ -4788,6 +4823,12 @@ static int draw_question(int bottom, bool enabled) {
     return top - COMPOSER_GAP;
 }
 
+/* A starting CLI accepts one opening prompt. The manager holds it until the session is ready. */
+static bool composer_can_send(const Agent_Summary *agent, Aids_String_Slice prompt) {
+    return !voice_active(&voice) && !view.opening_queued &&
+           (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
+}
+
 static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent_Summary *agent,
                           bool draft_enabled, bool modal, bool was_focused) {
     Rectangle box = {chat_margin, layout->rect.y, chat_width, layout->rect.height};
@@ -4804,8 +4845,7 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     Aids_String_Slice prompt = builder_slice(&draft);
     aids_string_slice_trim(&prompt);
     bool controls = !modal && manager && draft_enabled;
-    bool can_send = controls && !voice_active(&voice) && strcmp(view.status, AGENT_STATUS_STARTING) &&
-                    (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
+    bool can_send = controls && composer_can_send(agent, prompt);
     bool can_cancel = controls && agent->running &&
                       (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
     Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - COMPOSER_BUTTON_SIZE / 2,

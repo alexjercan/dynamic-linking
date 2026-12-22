@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 30u
+#define AGENT_MANAGER_STATE_VERSION 31u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -170,6 +170,7 @@ typedef struct {
     uint32_t auto_claim_todos; // CREATE/EDIT: whether to pick up project work when idle.
     const char *initial_prompt; // NULL preserves instructions on edit. Empty clears them.
     uint32_t skills, set_skills; // CREATE/EDIT: set_skills replaces the attached catalog entries.
+    uint32_t take_unsent; // Move a prompt that startup could not submit into the reply.
 } Agent_Request;
 
 extern const Agent_Content_Entry agent_skills[AGENT_SKILL_COUNT];
@@ -202,6 +203,9 @@ typedef struct {
     Agent_Question question;
     uint32_t namespace_id;
     uint64_t history_revision;
+    uint32_t opening_queued; // A first prompt waits for the provider session to open.
+    // With take_unsent: bytes after the live bytes hold a prompt that startup could not submit.
+    uint64_t unsent_size;
 } Agent_Reply;
 
 typedef struct Agent_Manager Agent_Manager;

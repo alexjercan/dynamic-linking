@@ -110,5 +110,5 @@ bool test_voice_active(void) {
 }
 
 void test_voice_change_agent(void) {
-    accept_reply(&(Agent_Request){.command = AGENT_GET}, &(Agent_Reply){.id = 2, .ok = true}, 0);
+    accept_reply(&(Agent_Request){.command = AGENT_GET}, &(Agent_Reply){.id = 2, .ok = true}, (Aids_String_Slice){0}, 0);
 }

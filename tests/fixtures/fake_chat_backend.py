@@ -31,6 +31,10 @@ MCP_HOLD = "Hold for MCP steering"
 MCP_EXIT = "Exit for MCP revocation"
 MCP_RELEASE = BUILD / "mcp-release"
 RELOAD_HOLD_SECONDS = 45
+# A new Copilot session waits for release while the hold file exists, then fails if asked.
+OPEN_HOLD = BUILD / "copilot-open-hold"
+OPEN_RELEASE = BUILD / "copilot-open-release"
+OPEN_FAIL = BUILD / "copilot-open-fail"
 SESSIONS = BUILD / "fake-provider-sessions"
 SESSIONS.mkdir(exist_ok=True)
 session = None
@@ -447,6 +451,12 @@ for line in sys.stdin:
                 if name == "copilot":
                     result["agentCapabilities"] = {"loadSession": True}
             case "session/new" | "session/resume" | "session/load":
+                if name == "copilot" and request["method"] == "session/new" and OPEN_HOLD.exists():
+                    wait_for_file(OPEN_RELEASE, timeout=30)
+                    OPEN_RELEASE.unlink()
+                    if OPEN_FAIL.exists():
+                        OPEN_FAIL.unlink()
+                        sys.exit(1)
                 assert Path(params["cwd"]) == Path.cwd()
                 server, = params["mcpServers"]
                 assert server.keys() == {"name", "type", "url", "headers"}

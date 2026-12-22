@@ -13,6 +13,9 @@
 #define JOB_REPLY "build/job-panel.json"
 #define JOB_REPLY_TEMP JOB_REPLY ".tmp"
 #define JOB_FAIL_STOP "build/job-panel.fail-stop"
+#define COMPOSER_PROBE "build/composer.probe"
+#define COMPOSER_REPLY "build/composer.json"
+#define COMPOSER_REPLY_TEMP COMPOSER_REPLY ".tmp"
 
 bool __real_platform_process_stop(Platform_Process *, bool);
 bool __wrap_platform_process_stop(Platform_Process *process, bool force) {
@@ -76,6 +79,23 @@ static void probe_job_panel(void) {
     json_object_put(result);
 }
 
+static void probe_composer(void) {
+    if (unlink(COMPOSER_PROBE) != 0) return;
+    struct json_object *result = json_object_new_object();
+    const char *status = chat_status();
+    int cy = (int)composer_layout.rect.y + FIELD_HEIGHT / 2;
+    probe_int(result, "agent", view.id);
+    probe_int(result, "opening_queued", view.opening_queued);
+    probe_int(result, "focused", draft_edit.focused);
+    probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
+    probe_int(result, "send_y", cy);
+    probe_int(result, "field_x", chat_margin + chat_width / 2);
+    json_object_object_add(result, "draft", json_object_new_string(builder_text(&draft)));
+    json_object_object_add(result, "status", json_object_new_string(status ? status : ""));
+    if (json_object_to_file(COMPOSER_REPLY_TEMP, result) == 0) rename(COMPOSER_REPLY_TEMP, COMPOSER_REPLY);
+    json_object_put(result);
+}
+
 static void test_error(const char *message) {
     fprintf(stderr, "Chat test adapter: %s\n", message);
 }
@@ -131,6 +151,7 @@ static void test_update(float delta_seconds) {
     if (manager) {
         pump_test_request();
         probe_job_panel();
+        probe_composer();
     }
 }
 

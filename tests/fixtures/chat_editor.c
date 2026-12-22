@@ -143,6 +143,47 @@ static void test_composer_actions(void) {
     assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, "/compactness"));
 }
 
+static void test_opening_prompt(void) {
+    Agent_Reply saved = view;
+    view = (Agent_Reply){.id = 3, .count = 1, .agents = {{.id = 3, .running = 1, .provider = AGENT_PROVIDER_COPILOT}}};
+    strcpy(view.status, AGENT_STATUS_STARTING);
+    Aids_String_Slice text = aids_string_slice_from_cstr("First message");
+    // Send and Enter both work while the CLI starts, until one prompt is queued.
+    assert(composer_can_send(selected_agent(), text) && !status_message());
+    set_editor_text(&draft, "First message");
+    key = KEY_ENTER;
+    composer_action(composer_can_send(selected_agent(), text), false, true, false, false);
+    assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, "First message"));
+    queued.command = 0;
+    key = 0;
+    composer_action(composer_can_send(selected_agent(), text), false, false, true, false);
+    assert(queued.command == AGENT_PROMPT);
+    queued.command = 0;
+    Agent_Reply waiting = view;
+    waiting.ok = waiting.opening_queued = 1;
+    accept_reply(&(Agent_Request){.command = AGENT_PROMPT, .id = 3}, &waiting, (Aids_String_Slice){0}, 0);
+    assert(!*builder_text(&draft) && !composer_can_send(selected_agent(), text));
+    assert(!strcmp(status_message(), "Waiting for GitHub Copilot"));
+    key = KEY_ENTER;
+    composer_action(composer_can_send(selected_agent(), text), false, true, true, false);
+    assert(queued.command == 0);
+    key = 0;
+
+    // Startup failure returns the prompt to an empty composer and keeps the error visible.
+    Agent_Reply failed = {.id = 3, .count = 1, .agents = {{.id = 3, .provider = AGENT_PROVIDER_COPILOT}}};
+    strcpy(failed.status, "CLI exited; check the terminal");
+    Agent_Request get = {.command = AGENT_GET, .id = AGENT_SELECTED_ID};
+    accept_reply(&get, &failed, text, 0);
+    assert(!strcmp(builder_text(&draft), "First message") && !strcmp(status_message(), failed.status));
+    assert(composer_can_send(selected_agent(), text));
+    // Newer draft text stays after the restored prompt.
+    set_editor_text(&draft, "Newer draft");
+    accept_reply(&get, &failed, text, 0);
+    assert(!strcmp(builder_text(&draft), "First message" UNSENT_SEPARATOR "Newer draft"));
+    editor_clear_text(&editing, &draft);
+    view = saved;
+}
+
 static void test_question_keys(void) {
     queued.command = 0;
     notice = NULL;
@@ -232,12 +273,12 @@ static void test_delete_reply(void) {
     Agent_Request request = {.command = AGENT_DELETE, .id = 19};
     Agent_Reply reply = view;
     strcpy(reply.status, "Wait for the agent to stop before deleting it.");
-    accept_reply(&request, &reply, 0);
+    accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
     assert(agent_editor.open && agent_editor.confirm_delete && strcmp(notice, reply.status) == 0);
 
     reply.ok = true;
     reply.count = 1;
-    accept_reply(&request, &reply, 0);
+    accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
     assert(!agent_editor.open && view.id == 1 && !agent_summary(19));
     assert(strcmp(builder_text(&draft), "Keep the selected agent's draft") == 0);
     open_editor(0, agent_summary(1));
@@ -254,7 +295,7 @@ static void test_namespace_switch(void) {
     Agent_Reply reply = view;
     reply.namespace_id = 2;
     Agent_Request request = {.command = AGENT_GET, .id = 1, .namespace_id = 2};
-    accept_reply(&request, &reply, 0);
+    accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
     sync_question_draft();
     assert(!*builder_text(&draft) && !*builder_text(&question_answers[0].text));
     assert(!question_answers[0].choices && view.namespace_id == 2);
@@ -323,7 +364,7 @@ static void test_transcript_scroll(void) {
     set_transcript_offset(120, 800);
     Agent_Reply sent = view;
     sent.ok = true;
-    accept_reply(&(Agent_Request){.command = AGENT_PROMPT}, &sent, 0);
+    accept_reply(&(Agent_Request){.command = AGENT_PROMPT}, &sent, (Aids_String_Slice){0}, 0);
     update_transcript_scroll(area, gutter, track, 1000, true);
     assert(transcript_scroll.offset == 120 && transcript_scroll.detached);
     update_transcript_scroll(area, gutter, track, 100, true);
@@ -547,13 +588,13 @@ static void test_provider_errors(void) {
     strcpy(reply.status, "HTTP 503");
     provider_error_expanded = true;
     Agent_Request get = {.command = AGENT_GET, .id = AGENT_SELECTED_ID};
-    accept_reply(&get, &reply, 0);
+    accept_reply(&get, &reply, (Aids_String_Slice){0}, 0);
     assert(!provider_error_expanded);
     provider_error_expanded = true;
-    accept_reply(&get, &reply, 0);
+    accept_reply(&get, &reply, (Aids_String_Slice){0}, 0);
     assert(provider_error_expanded);
     ++reply.id;
-    accept_reply(&get, &reply, 0);
+    accept_reply(&get, &reply, (Aids_String_Slice){0}, 0);
     assert(!provider_error_expanded);
     view = previous;
 }
@@ -1242,6 +1283,7 @@ int main(int argc, char **argv) {
     test_read_only_editor();
     test_dropped_file_paths();
     test_composer_actions();
+    test_opening_prompt();
     test_question_keys();
     test_delete_reply();
     test_namespace_switch();

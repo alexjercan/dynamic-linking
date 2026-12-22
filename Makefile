@@ -66,7 +66,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills test_opening_prompt
 
 .PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker
