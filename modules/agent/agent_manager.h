@@ -6,10 +6,11 @@
 
 #include "../../vendor/aids.h"
 #include "agent_content.h"
+#include "agent_review.h"
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 29u
+#define AGENT_MANAGER_STATE_VERSION 30u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -228,6 +229,12 @@ const Background_Pool *agent_namespaces_background(const Agent_Namespaces *, uin
 const char *agent_namespaces_background_action(Agent_Namespaces *, uint32_t ns, uint32_t agent,
                                                uint32_t job, bool stop);
 Agent_Namespace_View agent_namespaces_view(const Agent_Namespaces *spaces, uint32_t id);
+/* Deliver a user review prompt with the same rules as browser review comments.
+ * Poll with started set after REVIEW_SENDING. Keep prompt at the same address until it settles. */
+Review_Delivery agent_namespaces_deliver(Agent_Namespaces *, uint32_t ns, uint32_t agent, const char *prompt, bool started);
+/* Save a review attachment in the workspace state directory and return its absolute path. */
+bool agent_namespaces_capture(Agent_Namespaces *, uint32_t ns, const char *name, const char *temp,
+                              const void *data, size_t size, char *path, size_t capacity);
 const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint32_t id, size_t index);
 const char *agent_namespaces_initial_prompt(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 uint32_t agent_namespaces_skills(const Agent_Namespaces *, uint32_t ns, uint32_t agent);

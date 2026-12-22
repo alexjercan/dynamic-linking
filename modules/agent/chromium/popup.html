@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Review with Clanker</title>
+<style>
+    :root { color-scheme: dark; font: 13px/1.4 system-ui, sans-serif; }
+    body { margin: 0; width: 300px; background: #181818; color: #e4e4e4; }
+    header { padding: 10px 12px; border-bottom: 1px solid #333; }
+    h1 { margin: 0; font-size: 14px; color: #ffdd33; }
+    #pin { margin-top: 6px; display: flex; gap: 8px; align-items: center; }
+    #pin[hidden] { display: none; }
+    #status { padding: 10px 12px; color: #a0a0a0; }
+    #status.error { color: #f43841; }
+    section { padding: 6px 0; border-bottom: 1px solid #2a2a2a; }
+    h2 { margin: 0; padding: 4px 12px; font-size: 12px; font-weight: 600; color: #a0a0a0; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    .agent { display: flex; width: 100%; justify-content: space-between; padding: 6px 12px; border: 0;
+             background: none; text-align: left; }
+    .agent:hover, .agent:focus-visible { background: #333; outline: none; }
+    .agent.pinned { color: #ffdd33; }
+    .agent small { color: #808080; }
+    #stop, #retry { padding: 2px 8px; border: 1px solid #555; border-radius: 3px; background: #282828; }
+</style>
+</head>
+<body>
+<header>
+    <h1>Review with Clanker</h1>
+    <div id="pin" hidden><span id="pinned"></span><button id="stop" type="button">Stop</button></div>
+</header>
+<div id="status">Loading agents...</div>
+<div id="workspaces"></div>
+<script src="protocol.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

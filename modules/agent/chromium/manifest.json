@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Clanker Review",
+  "version": "0.1.0",
+  "description": "Point at an element or select text on a page and send feedback to a Clanker agent.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoXp9z9t7r621ciXhTcL/oJdrJu7oofmQDpUrtqrs2/khZkWf7+WA5yw/Rri+kcK51B/cs5otc6j5vS3YW6USXx7zF3eKV92cOd7e7gBElJ1QzV6zUubOMA1x6x93cN3pP49XVjEjIE+A3XZZ0oomUA4ihOD8WLDjvc1kFDPIafQQZ1jAgle+TGOQQ0PUVv6HVYjXqFxiH2kCLet25FUYRWs4HvLuD0febwYHyCwWsh2jxirvkP99GhinqnfzIPHAUPZZFA77VN9GitP6/rtsKuaIc9FDc19W6Hu8+8cxVXEmNpGYlwmY/ysEEHfQ9arwkRFDDV4WkkcvD3nxY6P2XwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Review with Clanker",
+    "default_popup": "popup.html"
+  }
+}

@@ -69,6 +69,9 @@ static inline size_t platform_path_parent_length(const char *path, size_t length
 
 bool platform_desktop_open(const char *absolute_path);
 bool platform_desktop_open_uri(const char *uri);
+/* Register a Chromium native messaging host manifest for the current user.
+ * Returns the number of browsers that received it. */
+int platform_browser_host_install(const char *name, const char *manifest, size_t size);
 
 typedef struct Platform_File Platform_File;
 typedef struct {
@@ -87,8 +90,11 @@ void platform_file_close(Platform_File *file);
 bool platform_file_same(Platform_File_Info a, Platform_File_Info b);
 
 typedef struct Platform_State Platform_State;
-/* Own a private state directory and its exclusive lock. key may be NULL. */
+/* Own a private state directory and its exclusive lock. key may be NULL.
+ * A NULL lock opens the directory to read files another process owns. */
 Platform_State *platform_state_open(const char *app, const char *key, const char *lock);
+/* Write the absolute UTF-8 path of a file in the state directory. */
+bool platform_state_path(Platform_State *state, const char *name, char *out, size_t capacity);
 /* Missing files return success with NULL data. Otherwise the caller frees data. */
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit);
 bool platform_state_replace(Platform_State *state, const char *name, const char *temporary,

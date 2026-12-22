@@ -1,0 +1,269 @@
+// Drive the Clanker Review extension in headless Chromium. The Python test owns Clanker and answers each
+// "STEP name" line on stdout with a line on stdin before the driver continues.
+import assert from 'node:assert/strict';
+import {createInterface} from 'node:readline';
+import {inflateSync} from 'node:zlib';
+
+const [port, pageUrl, extensionId] = process.argv.slice(2);
+const lines = createInterface({input: process.stdin})[Symbol.asyncIterator]();
+async function step(name, detail = '') {
+    console.log(`STEP ${name} ${detail}`.trim());
+    const {value, done} = await lines.next();
+    assert(!done, 'The test stopped answering');
+    return value;
+}
+
+async function targets() {
+    return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+}
+async function find(test) {
+    for (let i = 0; i < 80; ++i) {
+        const target = (await targets()).find(test);
+        if (target) return target;
+        await new Promise(resolve => setTimeout(resolve, 125));
+    }
+    assert.fail('Target did not appear');
+}
+
+async function session(target) {
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+        socket.onopen = resolve;
+        socket.onerror = reject;
+    });
+    const pending = new Map();
+    let next = 0;
+    socket.onmessage = ({data}) => {
+        const message = JSON.parse(data);
+        const task = pending.get(message.id);
+        if (!task) return;
+        pending.delete(message.id);
+        if (message.error) task.reject(new Error(JSON.stringify(message.error)));
+        else task.resolve(message.result);
+    };
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+        const id = ++next;
+        pending.set(id, {resolve, reject});
+        socket.send(JSON.stringify({id, method, params}));
+    });
+    const evaluate = async expression => {
+        const response = await cdp('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
+        if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? 'evaluate failed');
+        return response.result.value;
+    };
+    return {cdp, evaluate, close: () => socket.close()};
+}
+
+async function until(check, label) {
+    for (let i = 0; i < 160; ++i) {
+        const value = await check();
+        if (value) return value;
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const status = await text('#status').catch(() => 'none');
+    assert.fail(`Timed out: ${label} (composer status: ${status})`);
+}
+
+const worker = await session(await find(t => t.type === 'service_worker' && t.url.includes(extensionId)));
+const page = await session(await find(t => t.type === 'page' && t.url === pageUrl));
+await page.cdp('Page.enable');
+await page.cdp('DOM.enable');
+
+// The review UI lives in a closed shadow root. DevTools can still read it.
+async function shadow(selector) {
+    const {root} = await page.cdp('DOM.getDocument', {depth: -1, pierce: true});
+    const host = (function search(node) {
+        if (node.nodeName === 'CLANKER-REVIEW') return node;
+        for (const child of node.children ?? []) {
+            const found = search(child);
+            if (found) return found;
+        }
+        return null;
+    })(root);
+    if (!host?.shadowRoots?.length) return null;
+    const {nodeId} = await page.cdp('DOM.querySelector', {nodeId: host.shadowRoots[0].nodeId, selector});
+    return nodeId || null;
+}
+async function visible(selector) {
+    const node = await shadow(selector);
+    if (!node) return false;
+    try {
+        const {model} = await page.cdp('DOM.getBoxModel', {nodeId: node});
+        return model.width > 0 && model.height > 0 ? model : false;
+    } catch {
+        return false;
+    }
+}
+async function attribute(selector, name) {
+    const node = await shadow(selector);
+    const {attributes} = await page.cdp('DOM.getAttributes', {nodeId: node});
+    const at = attributes.indexOf(name);
+    return at < 0 ? null : attributes[at + 1];
+}
+async function text(selector) {
+    const node = await shadow(selector);
+    const {object} = await page.cdp('DOM.resolveNode', {nodeId: node});
+    const {result} = await page.cdp('Runtime.callFunctionOn', {
+        objectId: object.objectId, functionDeclaration: 'function () { return this.value ?? this.textContent; }', returnByValue: true,
+    });
+    return result.value;
+}
+async function rect(selector) {
+    return page.evaluate(`(() => {
+        const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return {x: r.x, y: r.y, width: r.width, height: r.height};
+    })()`);
+}
+const center = r => ({x: r.x + r.width / 2, y: r.y + r.height / 2});
+async function mouse(type, point, buttons = 0, clickCount = 1) {
+    await page.cdp('Input.dispatchMouseEvent', {type, ...point, buttons, clickCount,
+        button: type === 'mouseMoved' && !buttons ? 'none' : 'left'});
+}
+async function click(point) {
+    await mouse('mouseMoved', point);
+    await mouse('mousePressed', point, 1);
+    await mouse('mouseReleased', point);
+}
+async function key(name, code, modifiers = 0) {
+    const text = name === 'Enter' ? '\r' : '';
+    await page.cdp('Input.dispatchKeyEvent', {type: 'keyDown', key: name, code: name, text, windowsVirtualKeyCode: code, modifiers});
+    await page.cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code, modifiers});
+}
+const ENTER = 13, ESCAPE = 27, SHIFT = 8;
+const typeText = value => page.cdp('Input.insertText', {text: value});
+
+// Decode an RGBA or RGB PNG without filters other than those zlib output uses.
+function png(dataUrl) {
+    const bytes = Buffer.from(dataUrl.split(',')[1], 'base64');
+    const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20), type = bytes[25];
+    const channels = type === 6 ? 4 : 3;
+    const chunks = [];
+    for (let at = 8; at < bytes.length;) {
+        const length = bytes.readUInt32BE(at), kind = bytes.toString('ascii', at + 4, at + 8);
+        if (kind === 'IDAT') chunks.push(bytes.subarray(at + 8, at + 8 + length));
+        at += 12 + length;
+    }
+    const raw = inflateSync(Buffer.concat(chunks));
+    const stride = width * channels, pixels = Buffer.alloc(height * stride);
+    for (let y = 0; y < height; ++y) {
+        const filter = raw[y * (stride + 1)];
+        for (let x = 0; x < stride; ++x) {
+            const value = raw[y * (stride + 1) + 1 + x];
+            const left = x >= channels ? pixels[y * stride + x - channels] : 0;
+            const up = y ? pixels[(y - 1) * stride + x] : 0;
+            const corner = y && x >= channels ? pixels[(y - 1) * stride + x - channels] : 0;
+            const paeth = (() => {
+                const p = left + up - corner, a = Math.abs(p - left), b = Math.abs(p - up), c = Math.abs(p - corner);
+                return a <= b && a <= c ? left : b <= c ? up : corner;
+            })();
+            const predictor = [0, left, up, (left + up) >> 1, paeth][filter];
+            pixels[y * stride + x] = (value + predictor) & 255;
+        }
+    }
+    return {width, height, at: (x, y) => [...pixels.subarray(y * stride + x * channels, y * stride + x * channels + 3)]};
+}
+
+// Pin the first agent to the page tab, as the popup does.
+// DevTools can attach before the service worker script has run.
+await until(() => worker.evaluate("typeof listAgents === 'function'"), 'service worker script');
+const workspaces = await worker.evaluate('listAgents()');
+const agents = workspaces.flatMap(workspace => workspace.agents.map(agent => ({workspace, agent})));
+const first = agents.find(({agent}) => agent.name === 'First');
+assert(first && agents.some(({agent}) => agent.name === 'Second'), JSON.stringify(workspaces));
+const tabId = await worker.evaluate(`chrome.tabs.query({}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(pageUrl)}).id)`);
+await worker.evaluate(`pin(${tabId}, ${JSON.stringify({
+    workspace: {id: first.workspace.id, path: first.workspace.path},
+    agent: {id: first.agent.id, name: first.agent.name},
+})})`);
+await until(() => visible('#badge'), 'review badge');
+assert.equal(await text('#agent'), 'First');
+
+// Hover outlines the element under the pointer.
+const red = await rect('#red');
+await mouse('mouseMoved', center(red));
+const outline = await until(() => visible('#outline'), 'hover outline');
+assert(Math.abs(outline.border[0] - red.x) <= 1 && Math.abs(outline.border[1] - red.y) <= 1, JSON.stringify(outline.border));
+
+// Clicking an element opens the composer with a screenshot of exactly that element.
+await mouse('mousePressed', center(red), 1);
+await mouse('mouseReleased', center(red));
+await until(() => visible('#composer'), 'element composer');
+assert.equal(await page.evaluate('window.clicks'), 0, 'the page must not see review clicks');
+assert.equal(await text('#target'), '#red');
+await until(() => visible('#thumb'), 'screenshot thumbnail');
+const shot = png(await attribute('#thumb', 'src'));
+const scale = await page.evaluate('devicePixelRatio');
+assert.equal(shot.width, Math.round(red.width * scale));
+assert.equal(shot.height, Math.round(red.height * scale));
+for (const [x, y] of [[1, 1], [shot.width - 2, 1], [1, shot.height - 2], [shot.width - 2, shot.height - 2]])
+    assert.deepEqual(shot.at(x, y), [255, 0, 0], `crop pixel ${x},${y}`);
+
+// Shift+Enter adds a line. Before sending, the user switches agents in Clanker.
+await typeText('Make this box blue');
+await key('Enter', ENTER, SHIFT);
+await typeText('and round its corners');
+assert.equal(await text('#prompt'), 'Make this box blue\nand round its corners');
+await step('switch-agent');
+await key('Enter', ENTER);
+await until(async () => !(await visible('#composer')), 'composer closes after sending');
+await step('element-sent');
+
+// Esc discards a draft.
+const blue = await rect('#blue');
+await click(center(blue));
+await until(() => visible('#composer'), 'second composer');
+await typeText('Discarded draft');
+await key('Escape', ESCAPE);
+await until(async () => !(await visible('#composer')), 'Esc closes the composer');
+
+// Removing the screenshot sends the element without it.
+await click(center(blue));
+await until(() => visible('#thumb'), 'blue thumbnail');
+const remove = await visible('#remove');
+await click({x: (remove.border[0] + remove.border[2]) / 2, y: (remove.border[1] + remove.border[5]) / 2});
+await until(async () => !(await visible('#thumb')), 'thumbnail removed');
+await typeText('No screenshot here');
+await key('Enter', ENTER);
+await until(async () => !(await visible('#composer')), 'composer closes without screenshot');
+await step('no-screenshot-sent');
+
+// Dragging across text sends the selection with nearby context and no screenshot.
+const words = await page.evaluate(`(() => {
+    const node = document.querySelector('#copy').firstChild;
+    const range = document.createRange();
+    const start = node.textContent.indexOf('quick brown');
+    range.setStart(node, start);
+    range.setEnd(node, start + 'quick brown'.length);
+    const r = range.getBoundingClientRect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height};
+})()`);
+const from = {x: words.x + 1, y: words.y + words.height / 2}, to = {x: words.x + words.width - 1, y: from.y};
+await mouse('mouseMoved', from);
+await mouse('mousePressed', from, 1);
+await mouse('mouseMoved', to, 1);
+await mouse('mouseReleased', to);
+await until(() => visible('#composer'), 'text composer');
+assert.equal(await text('#target'), '"quick brown"');
+assert.equal(await visible('#thumb'), false);
+await typeText('Use a calmer tone');
+await key('Enter', ENTER);
+await until(async () => !(await visible('#composer')), 'text composer closes');
+await step('text-sent');
+
+// With Clanker stopped, the draft stays open with an error. It sends once Clanker is back.
+await step('stop-clanker');
+await click(center(red));
+await until(() => visible('#composer'), 'composer while Clanker is stopped');
+await typeText('Sent after reconnecting');
+await key('Enter', ENTER);
+await until(async () => /not running/.test(await text('#status')), 'disconnected error');
+assert.equal(await text('#prompt'), 'Sent after reconnecting');
+await step('start-clanker');
+await key('Enter', ENTER);
+await until(async () => !(await visible('#composer')), 'composer closes after reconnecting');
+await step('reconnected-sent');
+
+worker.close();
+page.close();
+console.log('DONE');
+process.exit(0);

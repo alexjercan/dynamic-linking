@@ -17,6 +17,13 @@
 #define STATE_HOME_ENV "XDG_STATE_HOME"
 #define HOME_ENV "HOME"
 #define DEFAULT_STATE_HOME ".local/state"
+#define CONFIG_HOME_ENV "XDG_CONFIG_HOME"
+#define DEFAULT_CONFIG_HOME ".config"
+#define CHROMIUM_CONFIG "chromium"
+#define CHROME_CONFIG "google-chrome"
+#define NATIVE_HOSTS_DIRECTORY "NativeMessagingHosts"
+#define HOST_MANIFEST_SUFFIX ".json"
+#define HOST_MANIFEST_TEMP ".json.tmp"
 #define OPEN_FD_PATH "/proc/self/fd/%d"
 #define DESKTOP_TMPDIR_ENV "TMPDIR"
 #define DESKTOP_SHORT_TMPDIR "/tmp"
@@ -196,6 +203,7 @@ Platform_State *platform_state_open(const char *app, const char *key, const char
     state->lock = -1;
     if (state->directory >= 0) {
         struct stat info;
+        if (!lock) return state;
         state->lock = openat(state->directory, lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
         if (state->lock >= 0 && private_fd(state->lock, S_IFREG, &info) && flock(state->lock, LOCK_EX | LOCK_NB) == 0)
             return state;
@@ -204,6 +212,74 @@ Platform_State *platform_state_open(const char *app, const char *key, const char
     platform_state_close(state);
     errno = error;
     return NULL;
+}
+
+static int open_config_home(void) {
+    const char *path = getenv(CONFIG_HOME_ENV);
+    bool use_home = !path || !platform_path_is_absolute(path);
+    if (use_home) path = getenv(HOME_ENV);
+    if (!path || !platform_path_is_absolute(path)) { errno = EINVAL; return -1; }
+    int fd = open_tree(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC), path);
+    return use_home ? open_tree(fd, DEFAULT_CONFIG_HOME) : fd;
+}
+
+static bool write_public(int directory, const char *name, const char *temp, const char *data, size_t size) {
+    if (unlinkat(directory, temp, 0) != 0 && errno != ENOENT) return false;
+    int fd = openat(directory, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) return false;
+    int error = 0;
+    for (size_t at = 0; at < size;) {
+        ssize_t count = write(fd, data + at, size - at);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { error = count == 0 ? EIO : errno; break; }
+        at += (size_t)count;
+    }
+    if (close(fd) != 0 && !error) error = errno;
+    if (!error && renameat(directory, temp, directory, name) != 0) error = errno;
+    if (!error) return true;
+    unlinkat(directory, temp, 0);
+    errno = error;
+    return false;
+}
+
+// Register only with browsers that already have a profile directory.
+int platform_browser_host_install(const char *name, const char *manifest, size_t size) {
+    static const char *const browsers[] = {CHROMIUM_CONFIG, CHROME_CONFIG};
+    char file[NAME_MAX + 1], temp[NAME_MAX + 1];
+    int file_length = snprintf(file, sizeof file, "%s" HOST_MANIFEST_SUFFIX, name);
+    int temp_length = snprintf(temp, sizeof temp, "%s" HOST_MANIFEST_TEMP, name);
+    if (file_length < 0 || (size_t)file_length >= sizeof file || temp_length < 0 || (size_t)temp_length >= sizeof temp) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int config = open_config_home();
+    if (config < 0) return -1;
+    int installed = 0, error = 0;
+    for (size_t i = 0; i < sizeof browsers / sizeof *browsers; ++i) {
+        int browser = openat(config, browsers[i], O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (browser < 0) {
+            if (errno != ENOENT) error = errno;
+            continue;
+        }
+        int hosts = descend(browser, NATIVE_HOSTS_DIRECTORY, false);
+        if (hosts >= 0 && write_public(hosts, file, temp, manifest, size)) ++installed;
+        else error = errno;
+        if (hosts >= 0) close(hosts);
+    }
+    close(config);
+    if (error && !installed) { errno = error; return -1; }
+    return installed;
+}
+
+bool platform_state_path(Platform_State *state, const char *name, char *out, size_t capacity) {
+    char descriptor[sizeof OPEN_FD_PATH + 16], path[PATH_MAX];
+    snprintf(descriptor, sizeof descriptor, OPEN_FD_PATH, state->directory);
+    ssize_t size = readlink(descriptor, path, sizeof path - 1);
+    if (size <= 0) return false;
+    path[size] = '\0';
+    int length = snprintf(out, capacity, "%s/%s", path, name);
+    if (length < 0 || (size_t)length >= capacity) { errno = ENAMETOOLONG; return false; }
+    return true;
 }
 
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit) {

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Browser review fixture</title>
+<style>
+    body { margin: 0; font: 16px/1.5 sans-serif; background: #fff; }
+    #red { position: absolute; left: 40px; top: 60px; width: 120px; height: 80px; background: #f00; }
+    #blue { position: absolute; left: 220px; top: 60px; width: 100px; height: 60px; background: #00f; }
+    #copy { position: absolute; left: 40px; top: 200px; width: 500px; margin: 0; }
+</style>
+</head>
+<body>
+<div id="red" aria-label="Red card"></div>
+<div id="blue"></div>
+<p id="copy">The quick brown fox jumps over the lazy dog.</p>
+<script>
+    window.clicks = 0;
+    document.addEventListener('click', () => ++window.clicks);
+    document.getElementById('red').addEventListener('click', () => ++window.clicks);
+</script>
+</body>
+</html>

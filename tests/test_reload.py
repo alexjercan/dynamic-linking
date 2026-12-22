@@ -11,6 +11,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
+# Clanker registers its browser host in Chromium profiles under the config home. Keep tests out of the real one.
+CONFIG_HOME = tempfile.TemporaryDirectory(prefix="clanker-config-")
+os.environ["XDG_CONFIG_HOME"] = CONFIG_HOME.name
 
 
 def copy_loader(work):

@@ -19,18 +19,23 @@ MARKDOWN_CFLAGS = $(shell pkg-config --cflags md4c)
 MARKDOWN_LIBS = $(shell pkg-config --libs md4c)
 FILE_CFLAGS = $(shell pkg-config --cflags stb libwebp gio-2.0)
 FILE_LIBS = $(shell pkg-config --libs libwebp gio-2.0)
+GIO_CFLAGS = $(shell pkg-config --cflags gio-2.0)
+GIO_LIBS = $(shell pkg-config --libs gio-2.0)
 VIDEO_CFLAGS = $(shell pkg-config --cflags mpv)
 VIDEO_LIBS = $(shell pkg-config --libs mpv)
 AGENT_PLATFORM_SRC = modules/agent/platform_process_linux.c modules/agent/platform_file_linux.c modules/agent/platform_socket_linux.c
 AGENT_PROTOCOL_SRC = $(addprefix modules/agent/,agent_protocol.c agent_protocol_launch.c agent_protocol_claude.c agent_protocol_pi.c agent_protocol_codex.c agent_protocol_acp.c)
-AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_content.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_review.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
-AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_content.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_review.h modules/agent/agent_review_page.h modules/agent/agent_todo.h modules/agent/platform.h
+AGENT_SRC = modules/agent/agent_manager.c modules/agent/agent_content.c $(AGENT_PROTOCOL_SRC) modules/agent/agent_mcp.c modules/agent/agent_mcp_http.c modules/agent/agent_workspace.c modules/agent/agent_background.c modules/agent/agent_review.c modules/agent/agent_browser.c modules/agent/agent_todo.c $(AGENT_PLATFORM_SRC)
+AGENT_HDR = modules/agent/agent_manager.h modules/agent/agent_content.h modules/agent/agent_protocol.h modules/agent/agent_protocol_internal.h modules/agent/agent_mcp.h modules/agent/agent_mcp_http.h modules/agent/agent_workspace.h modules/agent/agent_background.h modules/agent/agent_review.h modules/agent/agent_review_page.h modules/agent/agent_browser.h modules/agent/agent_todo.h modules/agent/platform.h
 AGENT_CONTENT = $(wildcard skills/*/SKILL.md prompts/*.md)
 PI_EXTENSION = modules/agent/agent-mcp.ts
 AGY_POLICY_LINUX = modules/agent/agy-policy/linux/.agents/hooks.json
 AGY_POLICY_WINDOWS_DIR = modules/agent/agy-policy/windows/.agents
 AGY_POLICY_WINDOWS = $(addprefix $(AGY_POLICY_WINDOWS_DIR)/,hooks.json deny.json)
 LOADER_HDR = src/module.h src/command.h src/ui.h
+BROWSER_HOST = build/clanker-browser-host
+BROWSER_HOST_SRC = modules/agent/browser_host_linux.c modules/agent/platform_file_linux.c
+BROWSER_EXTENSION = $(wildcard modules/agent/chromium/*)
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
@@ -59,7 +64,7 @@ LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_
 .PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker
 
-run: all
+run: all $(BROWSER_HOST)
 	printf '%s\n' 'register $(STATUS_MODULE) $(LOADER_HDR)' \
 	              '$(CHAT_REGISTER)' | ./build/clanker
 
@@ -82,11 +87,15 @@ build/test-voice.so: tests/fixtures/voice.c $(CHAT_MODULE) $(CHAT_WATCH) Makefil
 	mkdir -p build
 	$(CC) $(CHAT_FLAGS) $(LDFLAGS) $< $(CHAT_SRC) -o $@ $(CHAT_LIBS)
 
+$(BROWSER_HOST): $(BROWSER_HOST_SRC) modules/agent/agent_browser.h modules/agent/platform.h vendor/aids.h Makefile
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(JSON_CFLAGS) $(GIO_CFLAGS) $(LDFLAGS) $(BROWSER_HOST_SRC) -o $@ $(JSON_LIBS) $(GIO_LIBS)
+
 build/agents.so: $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
 	$(CC) $(CHAT_FLAGS) $(LDFLAGS) $(CHAT_MODULE) $(CHAT_SRC) -o $@ $(CHAT_LIBS)
 
-clanker-app: build/clanker-app
+clanker-app: build/clanker-app $(BROWSER_HOST)
 
 build/clanker-app: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
@@ -99,6 +108,8 @@ clanker-appimage:
 install-clanker: clanker-app
 	install -Dm755 build/clanker-app '$(DESTDIR)$(PREFIX)/bin/clanker'
 	install -Dm755 build/agents.so '$(DESTDIR)$(PREFIX)/lib/agents.so'
+	install -Dm755 $(BROWSER_HOST) '$(DESTDIR)$(PREFIX)/share/clanker/$(BROWSER_HOST)'
+	@set -e; for file in $(BROWSER_EXTENSION); do install -Dm644 "$$file" '$(DESTDIR)$(PREFIX)/share/clanker/'"$$file"; done
 	install -Dm644 assets/Iosevka-Term.ttf '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-Term.ttf'
 	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
 	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'

@@ -1,0 +1,28 @@
+#ifndef CLANKER_AGENT_BROWSER_H
+#define CLANKER_AGENT_BROWSER_H
+
+#include <stdint.h>
+
+/* Native messaging host name and the fixed ID of the Clanker Review extension. */
+#define AGENT_BROWSER_HOST_NAME "com.clanker.review"
+#define AGENT_BROWSER_EXTENSION_ORIGIN "chrome-extension://jmonmdfmfkbjgekejhagfofcmlocpjdg/"
+/* The host reads the bridge address from this file in the Clanker state directory. */
+#define AGENT_BROWSER_STATE_APP "clanker"
+#define AGENT_BROWSER_STATE "browser.json"
+#define AGENT_BROWSER_KEY_PORT "port"
+#define AGENT_BROWSER_KEY_TOKEN "token"
+#define AGENT_BROWSER_KEY_TYPE "type"
+#define AGENT_BROWSER_HELLO "hello"
+/* Messages carry a little-endian 32-bit length and UTF-8 JSON, as in Chromium native messaging. */
+#define AGENT_BROWSER_FRAME_HEADER 4u
+#define AGENT_BROWSER_TOKEN_LENGTH 48u
+
+typedef struct Agent_Browser Agent_Browser;
+typedef struct Agent_Namespaces Agent_Namespaces;
+
+/* Listen on loopback, publish the address, and register the native host. */
+Agent_Browser *agent_browser_open(const char *resources);
+void agent_browser_tick(Agent_Browser *, Agent_Namespaces *, int64_t now_ms);
+void agent_browser_close(Agent_Browser *);
+
+#endif

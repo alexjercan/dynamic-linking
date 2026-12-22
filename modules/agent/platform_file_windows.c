@@ -402,6 +402,11 @@ Platform_State *platform_state_open(const char *app, const char *key, const char
         state->directory = private_directory(state, folder, &security);
         if (state->directory == INVALID_HANDLE_VALUE) goto failed;
     }
+    if (!lock) {
+        free(base);
+        CoTaskMemFree(local);
+        return state;
+    }
     lock_path = state_name(state->path, lock);
     if (!lock_path) goto failed;
     BY_HANDLE_FILE_INFORMATION attrs;
@@ -417,6 +422,23 @@ failed:
     CoTaskMemFree(local);
     platform_state_close(state);
     return NULL;
+}
+
+bool platform_state_path(Platform_State *state, const char *name, char *out, size_t capacity) {
+    wchar_t *path = state_name(state->path, name);
+    if (!path) return false;
+    bool ok = starts(path, EXTENDED_PREFIX) && drive(path + 4) ? utf8_path(path + 4, out, capacity) : utf8_path(path, out, capacity);
+    free(path);
+    return ok;
+}
+
+// Chromium reads native host registrations from the registry. Clanker does not install them on Windows yet.
+int platform_browser_host_install(const char *name, const char *manifest, size_t size) {
+    (void)name;
+    (void)manifest;
+    (void)size;
+    errno = ENOSYS;
+    return -1;
 }
 
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit) {

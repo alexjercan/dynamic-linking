@@ -7,6 +7,7 @@
 #include "agent_mcp.h"
 #include "agent_mcp_http.h"
 #include "agent_review.h"
+#include "agent_browser.h"
 #include "agent_todo.h"
 #include "agent_workspace.h"
 #include "chat_tool.h"
@@ -2225,10 +2226,25 @@ struct Agent_Namespaces {
     Aids_Array folders;
     char resources[PATH_MAX];
     uint32_t launch, active;
+    Agent_Browser *browser;
 };
 
 static Namespace *namespace_at(const Agent_Namespaces *spaces, uint32_t id) {
     return spaces && id && id <= spaces->folders.count ? (Namespace *)spaces->folders.items + id - 1 : NULL;
+}
+
+Review_Delivery agent_namespaces_deliver(Agent_Namespaces *spaces, uint32_t ns, uint32_t agent, const char *prompt,
+                                         bool started) {
+    Namespace *folder = namespace_at(spaces, ns);
+    return folder && folder->manager ? deliver_review_comment(folder->manager, agent, prompt, started) : REVIEW_FAILED;
+}
+
+bool agent_namespaces_capture(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *temp,
+                              const void *data, size_t size, char *path, size_t capacity) {
+    Namespace *folder = namespace_at(spaces, ns);
+    Platform_State *state = folder && folder->manager ? folder->manager->workspace.state : NULL;
+    return state && platform_state_replace(state, name, temp, data, size) &&
+           platform_state_path(state, name, path, capacity);
 }
 
 const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *spaces, uint32_t ns) {
@@ -2427,6 +2443,8 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
     if (active && namespace_at(spaces, active)->manager) spaces->active = active;
     else if (active && !namespace_at(spaces, active)->closed && namespace_at(spaces, spaces->launch)->manager)
         spaces->active = spaces->launch;
+    // Browser review is optional. agent_browser_open logs why it is unavailable.
+    spaces->browser = agent_browser_open(spaces->resources);
     return spaces;
 
 failed:
@@ -2436,6 +2454,7 @@ failed:
 
 void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     if (!spaces) return;
+    agent_browser_close(spaces->browser);
     bool children = false;
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         children |= agent_manager_stop(namespace_at(spaces, id)->manager);
@@ -2454,6 +2473,7 @@ void agent_namespaces_tick(Agent_Namespaces *spaces) {
         Agent_Manager *manager = namespace_at(spaces, id)->manager;
         if (manager) agent_manager_tick(manager);
     }
+    agent_browser_tick(spaces->browser, spaces, now_ms());
 }
 
 size_t agent_namespaces_count(const Agent_Namespaces *spaces) {

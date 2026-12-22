@@ -16,7 +16,8 @@ nix run .#clanker
 ```
 
 The package includes `bin/clanker`, `lib/agents.so`, the Iosevka Term font and
-license, and the Pi MCP extension. Nix supplies Raylib and the other shared
+license, the Pi MCP extension, and the [Clanker Review extension](browser-extension.md)
+with its native host. Nix supplies Raylib and the other shared
 libraries. The executable finds resources relative to its install location.
 The working directory is still the initial workspace, not a resource path.
 
