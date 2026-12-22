@@ -84,6 +84,10 @@
 #define QUESTION_BUTTON_WIDTH 74
 #define QUESTION_TEXT_ROWS 4
 #define SIDEBAR_ROW_GAP 3
+#define SIDEBAR_DRAG_THRESHOLD 6.0f // Pointer travel in px that turns a held press into a drag.
+#define SIDEBAR_DRAG_LINE 2
+#define SIDEBAR_DRAG_SCROLL_SECONDS 0.08
+#define SIDEBAR_SLOT_LIMIT 256
 #define MENU_WIDTH 31
 #define MENU_HEIGHT 28
 #define TOOLTIP_WIDTH 320
@@ -4146,6 +4150,163 @@ static void namespace_header_click(uint32_t ns, Agent_Namespace_View folder, boo
     } else if (queue_action(AGENT_TOGGLE_FOLDER, 0)) queued.namespace_id = ns;
 }
 
+typedef enum { DRAG_NONE, DRAG_PENDING, DRAG_ACTIVE } Sidebar_Drag_Phase;
+
+/* A press on a project or agent row waits for release (click) or SIDEBAR_DRAG_THRESHOLD of travel (drag). */
+typedef struct {
+    Sidebar_Drag_Phase phase;
+    uint32_t ns, agent, parent; // Zero agent drags the project ns.
+    Vector2 start;
+    double scrolled_at;
+    // Drop target of the last drawn frame, for tests.
+    bool valid, noop;
+    uint32_t before;
+    int line_y;
+} Sidebar_Drag;
+
+static Sidebar_Drag sidebar_drag;
+static bool sidebar_drag_took_escape; // Esc of this frame cancelled a drag.
+
+typedef enum { SLOT_FOLDER, SLOT_AGENT } Sidebar_Slot_Kind;
+
+typedef struct {
+    Sidebar_Slot_Kind kind;
+    int y, depth;
+    uint32_t ns, agent, parent;
+} Sidebar_Slot;
+
+static Sidebar_Slot sidebar_slots[SIDEBAR_SLOT_LIMIT];
+static int sidebar_slot_count;
+
+static void sidebar_slot(Sidebar_Slot slot) {
+    if (sidebar_slot_count < SIDEBAR_SLOT_LIMIT) sidebar_slots[sidebar_slot_count++] = slot;
+}
+
+static bool escape_for_chat(void) {
+    return !sidebar_drag_took_escape && sidebar_drag.phase != DRAG_ACTIVE && ui_key_pressed(KEY_ESCAPE);
+}
+
+static void sidebar_row_click(uint32_t ns, uint32_t agent) {
+    if (!agent) {
+        namespace_header_click(ns, agent_namespaces_view(manager, ns), false, false);
+    } else if (!(ns == view.namespace_id && agent == view.id)) {
+        if (queue_action(AGENT_GET, agent)) queued.namespace_id = ns;
+    }
+}
+
+// The row action runs on release. A tap that is already released when it is delivered acts at once.
+static void sidebar_row_press(uint32_t ns, uint32_t agent, uint32_t parent) {
+    sidebar_drag = (Sidebar_Drag){.phase = DRAG_PENDING, .ns = ns, .agent = agent, .parent = parent,
+                                  .start = ui_mouse_position()};
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !action_pending()) {
+        sidebar_drag.phase = DRAG_NONE;
+        sidebar_row_click(ns, agent);
+    }
+}
+
+static void sidebar_drag_begin_frame(bool enabled) {
+    if (chat_input_suppressed() || sidebar_drag.phase != DRAG_PENDING) return;
+    if (!enabled) { sidebar_drag.phase = DRAG_NONE; return; }
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        if (action_pending()) return;
+        sidebar_drag.phase = DRAG_NONE;
+        sidebar_row_click(sidebar_drag.ns, sidebar_drag.agent);
+    } else if (hypotf(GetMousePosition().x - sidebar_drag.start.x, GetMousePosition().y - sidebar_drag.start.y) >=
+               SIDEBAR_DRAG_THRESHOLD) {
+        sidebar_drag.phase = DRAG_ACTIVE;
+        sidebar_drag.scrolled_at = GetTime();
+    }
+}
+
+// Find where the dragged row would land among the visible rows of its sibling group.
+static void sidebar_drop_target(float y, int list_top, int list_bottom, int stride, bool more_below) {
+    Sidebar_Drag *drag = &sidebar_drag;
+    drag->valid = drag->noop = false;
+    drag->before = 0;
+    uint32_t dragged = drag->agent ? drag->agent : drag->ns, ids[SIDEBAR_SLOT_LIMIT];
+    int group_top = 0, group_bottom = 0, source = -1, members = 0, target = -1, member_depth = 0;
+    bool in_group = false;
+    for (int i = 0; i < sidebar_slot_count; ++i) {
+        const Sidebar_Slot *slot = &sidebar_slots[i];
+        bool member = drag->agent ? slot->kind == SLOT_AGENT && slot->ns == drag->ns && slot->parent == drag->parent :
+                                    slot->kind == SLOT_FOLDER;
+        if (member) {
+            uint32_t id = drag->agent ? slot->agent : slot->ns;
+            if (id == dragged) source = members;
+            if (target < 0 && y < slot->y + SIDEBAR_ROW_HEIGHT / 2) {
+                target = members;
+                drag->line_y = slot->y - (SIDEBAR_ROW_GAP + SIDEBAR_DRAG_LINE) / 2;
+            }
+            if (!members) group_top = slot->y;
+            ids[members++] = id;
+            in_group = true;
+            member_depth = slot->depth;
+        } else if (drag->agent) {
+            // Subagents belong to the block of the sibling above them.
+            in_group = in_group && slot->kind == SLOT_AGENT && slot->ns == drag->ns && slot->depth > member_depth;
+        }
+        if (in_group) group_bottom = slot->y + SIDEBAR_ROW_HEIGHT;
+    }
+    if (!members) return;
+    if (drag->agent ? y < group_top - stride / 2 || y > group_bottom + stride / 2 : y < list_top || y > list_bottom)
+        return;
+    if (target < 0) {
+        // Rows below the view may hold more of the group. Auto-scroll shows them first.
+        if (more_below) return;
+        target = members;
+        drag->line_y = group_bottom + (SIDEBAR_ROW_GAP - SIDEBAR_DRAG_LINE) / 2;
+    }
+    drag->valid = true;
+    drag->before = target < members ? ids[target] : 0;
+    drag->noop = source >= 0 && (target == source || target == source + 1);
+}
+
+static void sidebar_drag_end_frame(bool enabled, Rectangle panel, int left, int width, int list_top, int list_bottom,
+                                   int stride, int total, int rows) {
+    Sidebar_Drag *drag = &sidebar_drag;
+    if (drag->phase != DRAG_ACTIVE) return;
+    if (!enabled) { drag->phase = DRAG_NONE; return; }
+    Vector2 mouse = GetMousePosition();
+    bool inside = CheckCollisionPointRec(mouse, panel);
+    if (inside) sidebar_drop_target(mouse.y, list_top, list_bottom, stride, sidebar_top + rows < total);
+    else drag->valid = false;
+    // Dim the dragged row and the workers that move with it.
+    int source_depth = -1;
+    for (int i = 0; i < sidebar_slot_count; ++i) {
+        const Sidebar_Slot *slot = &sidebar_slots[i];
+        bool source = drag->agent ? slot->kind == SLOT_AGENT && slot->agent == drag->agent && slot->ns == drag->ns :
+                                    slot->kind == SLOT_FOLDER && slot->ns == drag->ns;
+        if (source) source_depth = slot->depth;
+        else if (source_depth >= 0 && !(drag->agent && slot->kind == SLOT_AGENT && slot->ns == drag->ns &&
+                                        slot->depth > source_depth)) source_depth = -1;
+        if (source_depth >= 0) DrawRectangle(left, slot->y, width, SIDEBAR_ROW_HEIGHT, Fade(clanker_gruber.panel, 0.6f));
+    }
+    if (drag->valid && !drag->noop)
+        DrawRectangle(left, drag->line_y, width, SIDEBAR_DRAG_LINE, clanker_gruber.accent);
+    if (chat_input_suppressed()) return;
+    if (ui_key_pressed(KEY_ESCAPE)) {
+        drag->phase = DRAG_NONE;
+        sidebar_drag_took_escape = true;
+        return;
+    }
+    double now = GetTime();
+    if (inside && now - drag->scrolled_at >= SIDEBAR_DRAG_SCROLL_SECONDS) {
+        int edge = stride / 2;
+        if (mouse.y < list_top + edge && sidebar_top > 0) { --sidebar_top; drag->scrolled_at = now; }
+        else if (mouse.y > list_bottom - edge && sidebar_top < total - rows) { ++sidebar_top; drag->scrolled_at = now; }
+    }
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) return;
+    drag->phase = DRAG_NONE;
+    if (!drag->valid || drag->noop) return;
+    if (drag->agent && queue_action(AGENT_MOVE_AGENT, drag->agent)) {
+        queued.namespace_id = drag->ns;
+        queued.before = drag->before;
+    } else if (!drag->agent && queue_action(AGENT_MOVE_FOLDER, 0)) {
+        queued.namespace_id = drag->ns;
+        queued.before = drag->before;
+    }
+}
+
 static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t id, Agent_Namespace_View folder,
                                            bool enabled, bool interactive) {
     Rectangle row = {left, y, width, SIDEBAR_ROW_HEIGHT};
@@ -4172,7 +4333,11 @@ static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t 
     label("+", (int)plus.x + ((int)plus.width - text_width("+", LABEL_SIZE)) / 2, cy, LABEL_SIZE,
           !folder.available ? clanker_gruber.disabled : add_hover ? clanker_gruber.accent : clanker_gruber.muted);
     draw_sidebar_dots(dots, dot_hover || project_editor.id == id);
-    if (enabled && click(hover)) namespace_header_click(id, folder, dot_hover, add_hover);
+    sidebar_slot((Sidebar_Slot){.kind = SLOT_FOLDER, .y = y, .ns = id});
+    if (enabled && click(hover)) {
+        if (dot_hover || add_hover) namespace_header_click(id, folder, dot_hover, add_hover);
+        else sidebar_row_press(id, 0, 0);
+    }
     return hover && !dot_hover ? (Agent_Tooltip){.text = add_hover && folder.available ? "New Agent" : folder.path, .y = y} :
                    (Agent_Tooltip){0};
 }
@@ -4244,13 +4409,13 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
                  selected ? clanker_gruber.accent : clanker_gruber.text);
     fitted_label(model, model_x, cy, model_width, model_size, clanker_gruber.muted);
     draw_sidebar_dots(dots, dot_hover);
+    sidebar_slot((Sidebar_Slot){.kind = SLOT_AGENT, .y = y, .depth = entry.depth, .ns = ns, .agent = agent->id,
+                                .parent = agent->parent_id});
     if (enabled && click(hover)) {
         if (dot_hover) open_editor(ns, agent);
         else if (arrow_hover) {
             if (queue_action(AGENT_TOGGLE_TREE, agent->id)) queued.namespace_id = ns;
-        } else if (!selected) {
-            if (queue_action(AGENT_GET, agent->id)) queued.namespace_id = ns;
-        }
+        } else sidebar_row_press(ns, agent->id, agent->parent_id);
     }
     return hover && !dot_hover && !arrow_hover ? (Agent_Tooltip){.agent = agent, .y = y} : (Agent_Tooltip){0};
 }
@@ -4393,13 +4558,14 @@ static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int 
 
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     Agent_Tooltip tip = {0};
-    if (!sidebar_open) return tip;
+    if (!sidebar_open) { sidebar_drag.phase = DRAG_NONE; return tip; }
     int x = GetScreenWidth() - sidebar_width, left = x + SIDEBAR_PADDING;
     int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
     size_t namespaces = agent_namespaces_count(manager);
     int total = 0, max_depth = 0;
-    for (uint32_t id = 1; id <= namespaces; ++id) {
+    for (size_t index = 0; index < namespaces; ++index) {
+        uint32_t id = agent_namespaces_at(manager, index);
         Agent_Namespace_View folder = agent_namespaces_view(manager, id);
         if (folder.closed) continue;
         Sidebar_Agent_Tree tree = sidebar_agent_tree(id, folder);
@@ -4413,12 +4579,14 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     DrawRectangleRec(panel, clanker_gruber.panel);
     label("Projects", left, SIDEBAR_PADDING + MENU_HEIGHT / 2, SIDEBAR_TITLE_SIZE, clanker_gruber.text);
     bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
+    sidebar_drag_begin_frame(manager && interactive && !voice_active(&voice));
+    sidebar_slot_count = 0;
     int add_y = list_y + rows * stride + SETTINGS_GAP;
     if (action_button((Rectangle){left, add_y, width, SETTINGS_BUTTON_HEIGHT},
                       "+ Add Project", enabled, BUTTON_NORMAL)) open_folder_picker(aids_string_slice_from_cstr(GetWorkingDirectory()));
     if (action_button((Rectangle){left, add_y + SETTINGS_BUTTON_HEIGHT + SETTINGS_GAP, width, SETTINGS_BUTTON_HEIGHT},
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
-    if (!rows) return tip;
+    if (!rows) { sidebar_drag.phase = DRAG_NONE; return tip; }
     Vector2 mouse = ui_mouse_position();
     float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? ui_mouse_wheel() : 0;
     if (wheel) sidebar_top += wheel > 0 ? -1 : 1;
@@ -4434,7 +4602,8 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     int step = narrow ? SIDEBAR_TREE_STEP_NARROW : SIDEBAR_TREE_STEP;
     if (max_depth) step = clamp((width - SIDEBAR_FOLDER_INDENT - SIDEBAR_TREE_MIN_CONTENT) / max_depth, 1, step);
     int first = sidebar_top, end = first + rows, item = 0;
-    for (uint32_t ns = 1; ns <= namespaces && item < end; ++ns) {
+    for (size_t index = 0; index < namespaces && item < end; ++index) {
+        uint32_t ns = agent_namespaces_at(manager, index);
         Agent_Namespace_View folder = agent_namespaces_view(manager, ns);
         if (folder.closed) continue;
         if (item >= first) {
@@ -4463,6 +4632,8 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
             if (task_tip.task) tip = task_tip;
         }
     }
+    sidebar_drag_end_frame(manager && interactive && !voice_active(&voice), panel, left, width, list_y,
+                           list_y + rows * stride - SIDEBAR_ROW_GAP, stride, total, rows);
     return tip;
 }
 
@@ -4781,7 +4952,7 @@ static const char *compaction_instructions(void) {
 }
 
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
-    if (can_cancel && (cancel_clicked || ui_key_pressed(KEY_ESCAPE))) {
+    if (can_cancel && (cancel_clicked || escape_for_chat())) {
         queue_action(AGENT_CANCEL, view.id);
     } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_enter_pressed()))) {
         const char *instructions = compaction_instructions();
@@ -4830,7 +5001,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool can_send = ready && !voice_active(&voice) && question_complete();
     bool enter = !editor_shift_down() && ui_enter_pressed();
     bool tab = ui_key_pressed(KEY_TAB);
-    dismiss = ready && (dismiss || ui_key_pressed(KEY_ESCAPE));
+    dismiss = ready && (dismiss || escape_for_chat());
     send = !has_next && can_send && (send || enter);
     if (dismiss || send) {
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
@@ -5616,6 +5787,7 @@ static void paint(float delta_seconds, bool take_drop) {
     editing.animation_step = delta_seconds * CONTROL_FADE_RATE;
     editing.over_field = over_message = over_control = false;
     text_tooltip = (Rectangle){0};
+    sidebar_drag_took_escape = false;
     layout_chat();
     bool editor_was_open = agent_editor.open, settings_was_open = settings_view.open, picker_was_open = folder_picker.path != NULL;
     // Consume this frame's drop even if it missed the composer.

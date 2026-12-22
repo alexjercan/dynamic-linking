@@ -1736,6 +1736,36 @@ const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
     return delete_agent_with_tasks(manager, a);
 }
 
+static size_t agent_index(const Aids_Array *agents, uint32_t id) {
+    Agent *const *items = (Agent *const *)agents->items;
+    for (size_t i = 0; i < agents->count; ++i) if (items[i]->info.id == id) return i;
+    return agents->count;
+}
+
+static bool save_state(Agent_Manager *manager);
+
+// Sibling order is array order within one parent_id. Children follow their parent in the tree walk.
+static const char *move_agent(Agent_Manager *manager, uint32_t id, uint32_t before) {
+    Aids_Array *agents = &manager->agents;
+    Agent **items = (Agent **)agents->items;
+    size_t from = agent_index(agents, id);
+    if (id == AGENT_SELECTED_ID || from == agents->count) return UNKNOWN_AGENT;
+    if (before == id) return NULL;
+    size_t target = agents->count;
+    if (before) {
+        target = agent_index(agents, before);
+        if (target == agents->count) return UNKNOWN_AGENT;
+        if (items[target]->info.parent_id != items[from]->info.parent_id)
+            return "Agents can move only among siblings.";
+    }
+    Agent *moved = items[from];
+    memmove(items + from, items + from + 1, (agents->count - from - 1) * sizeof *items);
+    if (target > from) --target;
+    memmove(items + target + 1, items + target, (agents->count - 1 - target) * sizeof *items);
+    items[target] = moved;
+    return save_state(manager) ? NULL : "Could not save the agent order.";
+}
+
 static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply *reply) {
     Aids_Array *agents = &manager->agents;
     uint32_t *selected = &manager->selected, *last_id = &manager->last_id;
@@ -1773,6 +1803,10 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         }
     } else if (r->command == AGENT_EDIT) {
         error = edit_agent(a, r);
+    } else if (r->command == AGENT_MOVE_AGENT) {
+        error = move_agent(manager, r->id, r->before);
+        id = *selected;
+        a = find_agent(agents, id);
     } else if (r->command == AGENT_DELETE) {
         if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
         else {
@@ -2296,6 +2330,7 @@ struct Agent_Namespaces {
     Aids_Array closing; // Agent_Manager * of closed folders whose children still shut down.
     char resources[PATH_MAX];
     uint32_t launch, active;
+    uint32_t order[NAMESPACE_LIMIT]; // Folder IDs in sidebar order. IDs stay stable while the process runs.
     Agent_Browser *browser;
 };
 
@@ -2392,6 +2427,7 @@ static uint32_t namespace_append(Agent_Namespaces *spaces, const char *path, boo
         free(folder.path);
         return 0;
     }
+    spaces->order[spaces->folders.count - 1] = (uint32_t)spaces->folders.count;
     return (uint32_t)spaces->folders.count;
 }
 
@@ -2588,6 +2624,59 @@ size_t agent_namespaces_count(const Agent_Namespaces *spaces) {
     return spaces ? spaces->folders.count : 0;
 }
 
+uint32_t agent_namespaces_at(const Agent_Namespaces *spaces, size_t index) {
+    return spaces && index < spaces->folders.count ? spaces->order[index] : 0;
+}
+
+static size_t namespace_position(const Agent_Namespaces *spaces, uint32_t id) {
+    size_t i = 0;
+    while (i < spaces->folders.count && spaces->order[i] != id) ++i;
+    return i;
+}
+
+// Rewrite the shared catalog in sidebar order. Entries of other folders keep their order at the end.
+static bool catalog_reorder(const Agent_Namespaces *spaces) {
+    Agent_Workspace store;
+    Json *document, *folders, *sorted = NULL;
+    bool ok = catalog_read(&store, &document, &folders) && (sorted = json_object_new_array());
+    for (size_t i = 0; ok && i < spaces->folders.count; ++i) {
+        Json *entry = catalog_find(folders, namespace_at(spaces, spaces->order[i])->path);
+        ok = entry && json_object_array_add(sorted, json_object_get(entry)) == 0;
+    }
+    for (size_t i = 0; ok && i < json_object_array_length(folders); ++i) {
+        Json *entry = json_object_array_get_idx(folders, i);
+        const char *path;
+        size_t length;
+        if (read_string(json_field(entry, NAMESPACE_PATH), &path, &length) && namespace_find(spaces, path)) continue;
+        ok = json_object_array_add(sorted, json_object_get(entry)) == 0;
+    }
+    if (ok) {
+        ok = put(document, NAMESPACE_FOLDERS, sorted) && agent_workspace_write(store, document);
+        sorted = NULL;
+    }
+    json_object_put(sorted);
+    json_object_put(document);
+    agent_workspace_close(store);
+    return ok;
+}
+
+static const char *namespace_move(Agent_Namespaces *spaces, uint32_t id, uint32_t before) {
+    size_t count = spaces->folders.count, from = namespace_position(spaces, id);
+    if (from == count) return "Folder is not open.";
+    if (before == id) return NULL;
+    size_t target = before ? namespace_position(spaces, before) : count;
+    if (before && target == count) return "Folder is not open.";
+    uint32_t saved[NAMESPACE_LIMIT];
+    memcpy(saved, spaces->order, count * sizeof *saved);
+    memmove(spaces->order + from, spaces->order + from + 1, (count - from - 1) * sizeof *saved);
+    if (target > from) --target;
+    memmove(spaces->order + target + 1, spaces->order + target, (count - 1 - target) * sizeof *saved);
+    spaces->order[target] = id;
+    if (catalog_reorder(spaces)) return NULL;
+    memcpy(spaces->order, saved, count * sizeof *saved);
+    return "Could not save the folder order.";
+}
+
 static size_t namespace_running(const Namespace *folder) {
     size_t count = 0;
     if (folder->manager) {
@@ -2710,6 +2799,9 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     } else if (request->command == AGENT_CLOSE_FOLDER || request->command == AGENT_STOP_CLOSE_FOLDER) {
         error = namespace_close(spaces, folder, id, request->command == AGENT_STOP_CLOSE_FOLDER);
         snapshot = true;
+    } else if (request->command == AGENT_MOVE_FOLDER) {
+        error = folder && !folder->closed ? namespace_move(spaces, id, request->before) : "Folder is not open.";
+        snapshot = true;
     } else if (request->command == AGENT_TOGGLE_FOLDER) {
         if (!folder || folder->closed) error = "Folder is not open.";
         else if (!catalog_update(folder->path, false, NAMESPACE_EXPANDED, json_object_new_boolean(!folder->expanded)))
@@ -2721,7 +2813,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
             error = "Folder is unavailable.";
         snapshot = true;
     } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
-                                        request->command == AGENT_TOGGLE_TREE)) {
+                                        request->command == AGENT_TOGGLE_TREE || request->command == AGENT_MOVE_AGENT)) {
         Agent_Reply action = {0};
         handle(folder->manager, &scoped, &action);
         if (!action.ok) { memcpy(error_text, action.status, sizeof error_text); error = error_text; }
@@ -2734,7 +2826,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     if (snapshot) {
         id = spaces->active;
         folder = namespace_at(spaces, id);
-        scoped.command = request->command == AGENT_TOGGLE_TREE ? AGENT_LIST : AGENT_GET;
+        scoped.command = request->command == AGENT_TOGGLE_TREE || request->command == AGENT_MOVE_AGENT ? AGENT_LIST : AGENT_GET;
         scoped.id = AGENT_SELECTED_ID;
     }
     if (id != request->history_namespace) scoped.history_id = AGENT_SELECTED_ID;

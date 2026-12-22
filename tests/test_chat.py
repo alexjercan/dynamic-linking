@@ -15,7 +15,8 @@ from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 
 (LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT,
- ADD_FOLDER, TOGGLE_FOLDER, TOGGLE_TREE, CLOSE_FOLDER, STOP_CLOSE_FOLDER) = range(1, 16)
+ ADD_FOLDER, TOGGLE_FOLDER, TOGGLE_TREE, CLOSE_FOLDER, STOP_CLOSE_FOLDER,
+ MOVE_FOLDER, MOVE_AGENT) = range(1, 18)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -47,7 +48,7 @@ class Request(Structure):
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
                 ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p),
-                ("skills", c_void_p), ("take_unsent", c_uint32)]
+                ("skills", c_void_p), ("take_unsent", c_uint32), ("before", c_uint32)]
 
 
 class Summary(Structure):

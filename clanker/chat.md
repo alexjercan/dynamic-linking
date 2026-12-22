@@ -134,6 +134,15 @@ changing the selected conversation. Folding a row or folder does not
 stop any agent or reset its children's expansion states. Expansion states
 are saved with the workspace.
 
+To reorder the sidebar, hold a folder header or an agent row and drag it.
+A drag starts after the pointer moves 6 px. A shorter press is a normal click,
+which acts on release. An accent line shows where the row will land. Agents
+move only among siblings: rows in the same folder with the same parent. A
+parent takes its workers with it. Drag near the top or bottom of the list to
+scroll it. Press Esc, or release outside a valid position, to cancel. Clanker
+saves the folder order in the shared folder catalog and the agent order in
+`agents.json`, so both stay after restart.
+
 Click the three dots on a card to open **Edit Agent**. Name and
 **Auto-compact at** changes keep the current process. Model and thinking
 changes restart the CLI and reopen its saved conversation with the new

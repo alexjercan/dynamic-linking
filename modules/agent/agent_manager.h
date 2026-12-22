@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 34u
+#define AGENT_MANAGER_STATE_VERSION 35u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -120,6 +120,8 @@ enum Agent_Command {
     AGENT_TOGGLE_TREE,
     AGENT_CLOSE_FOLDER,
     AGENT_STOP_CLOSE_FOLDER,
+    AGENT_MOVE_FOLDER, // Move namespace_id before the folder `before`.
+    AGENT_MOVE_AGENT, // Move id before its sibling `before` in namespace_id.
 };
 
 enum Agent_Turn_State {
@@ -170,6 +172,7 @@ typedef struct {
     const char *initial_prompt; // NULL preserves instructions on edit. Empty clears them.
     const Agent_Skill_Set *skills; // Borrowed. CREATE/EDIT: NULL keeps no skills on create and preserves them on edit.
     uint32_t take_unsent; // Move a prompt that startup could not submit into the reply.
+    uint32_t before; // MOVE_FOLDER/MOVE_AGENT: target ID to insert before. Zero moves to the end.
 } Agent_Request;
 
 typedef struct {
@@ -220,6 +223,8 @@ Agent_Namespaces *agent_namespaces_open(const char *resources);
 void agent_namespaces_destroy(Agent_Namespaces *spaces);
 void agent_namespaces_tick(Agent_Namespaces *spaces);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
+// Folder ID at sidebar position index, or zero.
+uint32_t agent_namespaces_at(const Agent_Namespaces *spaces, size_t index);
 typedef struct Todo_Tree Todo_Tree;
 typedef struct Todo_Change Todo_Change;
 const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *, uint32_t ns);

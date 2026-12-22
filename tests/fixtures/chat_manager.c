@@ -178,6 +178,28 @@ static void probe_composer(void) {
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
     probe_int(result, "left_clicks", left_clicks);
+    // Visible project and agent rows, the drag state, and the project order.
+    struct json_object *slots = json_object_new_array();
+    for (int i = 0; i < sidebar_slot_count; ++i) {
+        struct json_object *slot = json_object_new_object();
+        probe_int(slot, "folder", sidebar_slots[i].kind == SLOT_FOLDER);
+        probe_int(slot, "y", sidebar_slots[i].y + SIDEBAR_ROW_HEIGHT / 2);
+        probe_int(slot, "ns", sidebar_slots[i].ns);
+        probe_int(slot, "agent", sidebar_slots[i].agent);
+        json_object_array_add(slots, slot);
+    }
+    json_object_object_add(result, "sidebar", slots);
+    struct json_object *drag = json_object_new_object();
+    probe_int(drag, "phase", sidebar_drag.phase);
+    probe_int(drag, "valid", sidebar_drag.valid);
+    probe_int(drag, "noop", sidebar_drag.noop);
+    probe_int(drag, "before", sidebar_drag.before);
+    probe_int(drag, "line_y", sidebar_drag.line_y);
+    json_object_object_add(result, "drag", drag);
+    struct json_object *order = json_object_new_array();
+    for (size_t i = 0; i < agent_namespaces_count(manager); ++i)
+        json_object_array_add(order, json_object_new_int64(agent_namespaces_at(manager, i)));
+    json_object_object_add(result, "order", order);
     // Selected agent at each paint of the frame that delivered the last click.
     struct json_object *paints = json_object_new_array();
     for (size_t i = 0; i < click_paint_count; ++i) json_object_array_add(paints, json_object_new_int64(click_paints[i]));
@@ -273,8 +295,10 @@ static void test_update(float delta_seconds) {
     double started = GetTime();
     frame_paint_count = 0;
     agents_module()->update(delta_seconds);
-    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
-        ++left_clicks;
+    bool pressed = ui_mouse_pressed(MOUSE_BUTTON_LEFT);
+    left_clicks += pressed;
+    // Sidebar rows act on release, so the release frame also counts as a click frame.
+    if (pressed || IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
         memcpy(click_paints, frame_paints, sizeof click_paints);
         click_paint_count = frame_paint_count;
     }
