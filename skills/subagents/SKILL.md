@@ -1,6 +1,6 @@
 ---
 name: subagents
-description: Reference for Clanker's agent management, messaging, and user-question MCP tools.
+description: Reference for Clanker's agent management and inter-agent messaging MCP tools.
 ---
 
 # Subagents
@@ -20,10 +20,6 @@ skills.
 - `send_message`: Sends a message to another agent by ID, waking it if
   idle or queuing/steering it if busy. Messages are asynchronous;
   Clanker wakes the sender when a reply arrives, so no polling is
-  needed.
+  needed. Child agents (`parent_id` is non-null) use `send_message` to
+  ask their parent questions instead of calling `ask_user`.
 - `delete_agent`: Stops and removes an agent and all of its descendants.
-- `ask_user`: Presents structured questions (up to 3 questions with
-  optional choices) to the user in Clanker and pauses the turn until
-  answered. Only user-created agents (`parent_id` is null) can call
-  `ask_user`; child agents send questions to their parent via
-  `send_message`.
