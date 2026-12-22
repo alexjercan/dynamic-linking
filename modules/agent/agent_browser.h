@@ -3,9 +3,11 @@
 
 #include <stdint.h>
 
-/* Native messaging host name and the fixed ID of the Clanker Review extension. */
+/* Native messaging host name and the fixed IDs of the Clanker Review extension.
+ * Keep them in sync with modules/agent/review_extension/manifest.*.json. */
 #define AGENT_BROWSER_HOST_NAME "com.clanker.review"
 #define AGENT_BROWSER_EXTENSION_ORIGIN "chrome-extension://jmonmdfmfkbjgekejhagfofcmlocpjdg/"
+#define AGENT_BROWSER_FIREFOX_ID "clanker-review@clanker"
 /* The host reads the bridge address from this file in the Clanker state directory. */
 #define AGENT_BROWSER_STATE_APP "clanker"
 #define AGENT_BROWSER_STATE "browser.json"

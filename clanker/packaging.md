@@ -70,6 +70,18 @@ Extract the Linux artifact's tar archive to retain the AppImage's executable
 permission. A pushed `v*-preview.*` tag publishes both tested packages as a
 GitHub prerelease only after all checks pass.
 
+The prerelease also has the [Clanker Review extension](browser-extension.md):
+`Clanker-Review-Chromium.zip` and `Clanker-Review-Firefox.xpi`. The extension
+version comes from the tag: `v0.1.0-preview.14` becomes `0.1.0.14`. Mozilla
+signs the Firefox file as an unlisted add-on. Signing needs the
+`AMO_JWT_ISSUER` and `AMO_JWT_SECRET` repository secrets, which are the API key
+and secret from the Mozilla add-ons developer hub. Without them, the release
+job fails. Build the unsigned archives locally:
+
+```fish
+make extension-zips
+```
+
 Run the Linux regressions locally without installing agent CLIs:
 
 ```fish

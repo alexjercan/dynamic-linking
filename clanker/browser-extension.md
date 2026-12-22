@@ -1,23 +1,49 @@
-# Review pages from Chromium
+# Review pages from Chromium and Firefox
 
-The Clanker Review extension sends feedback from any Chromium tab to a Clanker
-agent. Point at an element or select text, type a comment, and press Enter.
-The agent receives one message with your comment, the page URL, and a citation.
-Linux only. Windows does not register the browser host yet.
+The Clanker Review extension sends feedback from any Chromium or Firefox tab to
+a Clanker agent. Point at an element or select text, type a comment, and press
+Enter. The agent receives one message with your comment, the page URL, and a
+citation. Linux only. Windows does not register the browser host yet.
 
 ## Install
 
-1. Start Clanker. At startup, Clanker registers its browser host for each
-   Chromium and Google Chrome profile in `~/.config` (or `$XDG_CONFIG_HOME`).
-   Start the browser once before you start Clanker so that the profile exists.
-2. Open `chrome://extensions`, turn on **Developer mode**, and click **Load
-   unpacked**. Select the extension folder:
-   - Development: `modules/agent/chromium` in this repository. Run `make run`
-     so that `build/clanker-browser-host` exists.
-   - Nix package: `share/clanker/modules/agent/chromium` in the package output.
+Start the browser once before you start Clanker so that its profile exists.
+At startup, Clanker registers its browser host for each Chromium and Google
+Chrome profile in `~/.config` (or `$XDG_CONFIG_HOME`), and for Firefox in
+`~/.mozilla/native-messaging-hosts`.
+
+### Chromium
+
+Clanker copies the extension to `~/.local/share/clanker/extensions/chromium`
+(or `$XDG_DATA_HOME/clanker/extensions/chromium`) at each start, so this folder
+stays current when you update Clanker.
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and select that folder. You can also extract
+   `Clanker-Review-Chromium.zip` from a release and select the extracted
+   folder.
+3. After you update Clanker, click the reload icon on Clanker Review.
 
 The extension ID is always `jmonmdfmfkbjgekejhagfofcmlocpjdg`. The registered
 host accepts only this ID.
+
+### Firefox
+
+Download `Clanker-Review-Firefox.xpi` from a release and open it in Firefox.
+Mozilla signs this file, so regular Firefox installs it. Install the new file
+after you update Clanker.
+
+For development, open `about:debugging#/runtime/this-firefox`, click **Load
+Temporary Add-on**, and select `build/extensions/firefox/manifest.json`. Firefox
+removes a temporary add-on when it restarts.
+
+The extension ID is `clanker-review@clanker`. The registered host accepts only
+this ID.
+
+### Build from source
+
+`make run` builds the host and both extensions in `build/extensions`. The Nix
+package has them in `share/clanker/build/extensions`.
 
 ## Review a page
 
@@ -67,20 +93,22 @@ twice.
 
 ## How it connects
 
-Chromium starts `clanker-browser-host` through native messaging. The host reads
+The browser starts `clanker-browser-host` through native messaging. The host reads
 the loopback port and a random token from `browser.json` in the Clanker state
 directory. It connects, sends the token, and then relays messages unchanged.
 Only one Clanker owns browser review at a time.
 
-The page cannot choose the recipient or send messages. The service worker
+The page cannot choose the recipient or send messages. The background script
 stores the pin for each tab and adds it to each message. The content script runs
 in an isolated world and accepts only trusted clicks and key presses. Page
 scripts still see keystrokes in the composer, so do not type secrets there.
 
 ## Test
 
-The test needs Chromium and Node.js on `PATH`. CI does not run it.
+The tests need Chromium or Firefox, and Node.js, on `PATH`. CI does not run
+them.
 
 ```fish
 python3 tests/test_browser_review.py
+python3 tests/test_browser_review_firefox.py
 ```

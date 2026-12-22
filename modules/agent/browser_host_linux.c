@@ -1,4 +1,4 @@
-// Chromium starts this native messaging host for the Clanker Review extension.
+// Chromium or Firefox starts this native messaging host for the Clanker Review extension.
 // It connects to the running Clanker, sends the bridge token, and then relays
 // length-prefixed frames between the extension and Clanker unchanged.
 #define _GNU_SOURCE
@@ -96,8 +96,11 @@ static bool relay(int from, int to) {
 }
 
 int main(int argc, char **argv) {
-    // Chromium passes the caller's origin first. The host manifest already limits it to this extension.
-    if (argc < 2 || strcmp(argv[1], AGENT_BROWSER_EXTENSION_ORIGIN)) return fail(ERROR_ORIGIN);
+    // Chromium passes the caller's origin first. Firefox passes the host manifest path, then the extension ID.
+    // The host manifest already limits callers to this extension.
+    bool chromium = argc >= 2 && !strcmp(argv[1], AGENT_BROWSER_EXTENSION_ORIGIN);
+    bool firefox = argc >= 3 && !strcmp(argv[2], AGENT_BROWSER_FIREFOX_ID);
+    if (!chromium && !firefox) return fail(ERROR_ORIGIN);
     unsigned port = 0;
     char token[AGENT_BROWSER_TOKEN_LENGTH + 1];
     if (!read_bridge(&port, token)) return fail(ERROR_NOT_RUNNING);

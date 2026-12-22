@@ -1,6 +1,7 @@
-// The service worker owns the recipient pin and every connection to Clanker.
+// The background script owns the recipient pin and every connection to Clanker.
 // Content scripts supply only the user's draft and the target they selected.
-importScripts('protocol.js');
+// Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
+if (typeof importScripts === 'function') importScripts('protocol.js');
 const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, ERROR} = ClankerProtocol;
 const PIN_PREFIX = 'pin:';
 const CAPTURE_TYPE = 'image/png';
@@ -36,11 +37,13 @@ function exchange(message, finish, update = () => {}) {
             if (result !== undefined) settle(resolve, result);
             else update(frame);
         });
-        port.onDisconnect.addListener(() => {
+        port.onDisconnect.addListener(closed => {
             if (settled) return;
             settled = true;
             // A missing host and a host that exits before it answers both mean Clanker is unreachable.
-            const missing = /not found|forbidden/i.test(chrome.runtime.lastError?.message ?? '');
+            // Firefox reports the reason on the port. Chromium reports it in lastError.
+            const reason = closed.error?.message ?? chrome.runtime.lastError?.message ?? '';
+            const missing = /not found|forbidden|no such native application/i.test(reason);
             reject(new Error(missing ? ERROR.unavailable : ERROR.lost));
         });
         port.postMessage(message);

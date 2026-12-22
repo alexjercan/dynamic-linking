@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Clanker Review",
+  "version": "0.1.0",
+  "description": "Point at an element or select text on a page and send feedback to a Clanker agent.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "clanker-review@clanker",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "scripts": ["protocol.js", "background.js"]
+  },
+  "action": {
+    "default_title": "Review with Clanker",
+    "default_popup": "popup.html"
+  }
+}

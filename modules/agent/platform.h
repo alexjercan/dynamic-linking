@@ -69,9 +69,13 @@ static inline size_t platform_path_parent_length(const char *path, size_t length
 
 bool platform_desktop_open(const char *absolute_path);
 bool platform_desktop_open_uri(const char *uri);
-/* Register a Chromium native messaging host manifest for the current user.
- * Returns the number of browsers that received it. */
-int platform_browser_host_install(const char *name, const char *manifest, size_t size);
+typedef enum { PLATFORM_BROWSER_CHROMIUM, PLATFORM_BROWSER_FIREFOX } Platform_Browser;
+/* Register a native messaging host manifest for the current user with each installed
+ * browser of this family. Returns the number of browsers that received it. */
+int platform_browser_host_install(Platform_Browser, const char *name, const char *manifest, size_t size);
+/* Copy the regular files in source into destination under the per-user data directory.
+ * Files over limit bytes fail. out receives the absolute destination path. */
+bool platform_data_install(const char *source, const char *destination, size_t limit, char *out, size_t capacity);
 
 typedef struct Platform_File Platform_File;
 typedef struct {

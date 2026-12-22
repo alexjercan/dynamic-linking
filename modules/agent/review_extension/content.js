@@ -125,6 +125,13 @@
         status.className = error ? 'error' : '';
     }
 
+    // A random ID in UUID form, as Clanker expects. crypto.randomUUID needs a secure context,
+    // and plain http pages are not one.
+    function newNonce() {
+        const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+        return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    }
+
     function nextFrame() {
         return new Promise(resolve => requestAnimationFrame(() => resolve()));
     }
@@ -149,7 +156,7 @@
 
     async function openComposer(target, rect, visual) {
         outline.style.display = 'none';
-        draft = {target, rect, image: null, nonce: crypto.randomUUID(), sending: false};
+        draft = {target, rect, image: null, nonce: newNonce(), sending: false};
         const own = draft;
         $('target').textContent = target.kind === TARGET.text ? '"' + clip(target.text, 80) + '"' : target.selector;
         $('target').title = target.kind === TARGET.text ? target.text : target.label;
@@ -192,7 +199,7 @@
             finished = true;
             own.sending = false;
             // Clanker rejected this nonce. A retry is a new message.
-            if (settled) own.nonce = crypto.randomUUID();
+            if (settled) own.nonce = newNonce();
             if (draft !== own) return notice('not sent: ' + error);
             prompt.disabled = false;
             prompt.focus();

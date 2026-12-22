@@ -15,7 +15,8 @@ from test_workspace import CONFIGS, start
 
 HOST_NAME = "com.clanker.review"
 EXTENSION_ID = "jmonmdfmfkbjgekejhagfofcmlocpjdg"
-EXTENSION = Path("modules/agent/chromium")
+EXTENSION = Path("build/extensions/chromium")
+INSTALLED_EXTENSION = Path("clanker/extensions/chromium")
 HOST = Path("build/clanker-browser-host")
 PAGE = "browser_review.html"
 
@@ -28,7 +29,7 @@ def prompts(build, pid):
 
 def test_browser_review(work, display, state_home):
     build = work / "build"
-    subprocess.run(["make", str(HOST)], cwd=work, check=True)
+    subprocess.run(["make", str(HOST), str(EXTENSION / "manifest.json")], cwd=work, check=True)
     config = work.parent / "config"
     (config / "chromium").mkdir(parents=True)
     site = work.parent / "site"
@@ -56,6 +57,10 @@ def test_browser_review(work, display, state_home):
         host = json.loads(until(lambda: registered.exists() and registered.read_text(), "host registration"))
         assert host["path"] == str((work / HOST).resolve()) and host["type"] == "stdio"
         assert host["allowed_origins"] == [f"chrome-extension://{EXTENSION_ID}/"]
+        # Clanker keeps a copy in a fixed folder so Load unpacked survives updates.
+        installed = Path(os.environ["XDG_DATA_HOME"]) / INSTALLED_EXTENSION
+        for built in (work / EXTENSION).iterdir():
+            assert (installed / built.name).read_bytes() == built.read_bytes(), built.name
         (profile / "NativeMessagingHosts").mkdir(parents=True)
         shutil.copy(registered, profile / "NativeMessagingHosts")
         env = os.environ | {"XDG_STATE_HOME": str(state_home), "XDG_CONFIG_HOME": str(config)}

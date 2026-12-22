@@ -433,12 +433,23 @@ bool platform_state_path(Platform_State *state, const char *name, char *out, siz
 }
 
 // Chromium reads native host registrations from the registry. Clanker does not install them on Windows yet.
-int platform_browser_host_install(const char *name, const char *manifest, size_t size) {
+int platform_browser_host_install(Platform_Browser family, const char *name, const char *manifest, size_t size) {
+    (void)family;
     (void)name;
     (void)manifest;
     (void)size;
     errno = ENOSYS;
     return -1;
+}
+
+bool platform_data_install(const char *source, const char *destination, size_t limit, char *out, size_t capacity) {
+    (void)source;
+    (void)destination;
+    (void)limit;
+    (void)out;
+    (void)capacity;
+    errno = ENOSYS;
+    return false;
 }
 
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit) {

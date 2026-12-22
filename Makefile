@@ -35,7 +35,14 @@ AGY_POLICY_WINDOWS = $(addprefix $(AGY_POLICY_WINDOWS_DIR)/,hooks.json deny.json
 LOADER_HDR = src/module.h src/command.h src/ui.h
 BROWSER_HOST = build/clanker-browser-host
 BROWSER_HOST_SRC = modules/agent/browser_host_linux.c modules/agent/platform_file_linux.c
-BROWSER_EXTENSION = $(wildcard modules/agent/chromium/*)
+# One extension source builds a Chromium and a Firefox variant. Each gets its own manifest.
+EXTENSION_SRC = modules/agent/review_extension
+EXTENSION_FILES = $(filter-out $(EXTENSION_SRC)/manifest.%.json,$(wildcard $(EXTENSION_SRC)/*))
+EXTENSION_BROWSERS = chromium firefox
+# Release builds set this from the tag. Browsers accept up to four dot-separated numbers.
+EXTENSION_VERSION ?= 0.1.0
+EXTENSIONS = $(EXTENSION_BROWSERS:%=build/extensions/%/manifest.json)
+EXTENSION_ZIPS = $(EXTENSION_BROWSERS:%=build/clanker-review-%.zip)
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
@@ -61,10 +68,10 @@ CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(L
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills
 
-.PHONY: all run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
+.PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker
 
-run: all $(BROWSER_HOST)
+run: all $(BROWSER_HOST) $(EXTENSIONS)
 	printf '%s\n' 'register $(STATUS_MODULE) $(LOADER_HDR)' \
 	              '$(CHAT_REGISTER)' | ./build/clanker
 
@@ -91,11 +98,25 @@ $(BROWSER_HOST): $(BROWSER_HOST_SRC) modules/agent/agent_browser.h modules/agent
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(JSON_CFLAGS) $(GIO_CFLAGS) $(LDFLAGS) $(BROWSER_HOST_SRC) -o $@ $(JSON_LIBS) $(GIO_LIBS)
 
+extensions: $(EXTENSIONS)
+
+extension-zips: $(EXTENSION_ZIPS)
+
+build/extensions/%/manifest.json: $(EXTENSION_SRC)/manifest.%.json $(EXTENSION_FILES) Makefile
+	mkdir -p $(@D)
+	install -m644 $(EXTENSION_FILES) $(@D)
+	sed 's/"version": "[^"]*"/"version": "$(EXTENSION_VERSION)"/' $< > $@
+
+# Archives keep manifest.json at the top level, as both browsers require.
+build/clanker-review-%.zip: build/extensions/%/manifest.json
+	rm -f $@
+	cd $(<D) && python3 -m zipfile -c $(abspath $@) $(notdir $(EXTENSION_FILES)) manifest.json
+
 build/agents.so: $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
 	$(CC) $(CHAT_FLAGS) $(LDFLAGS) $(CHAT_MODULE) $(CHAT_SRC) -o $@ $(CHAT_LIBS)
 
-clanker-app: build/clanker-app $(BROWSER_HOST)
+clanker-app: build/clanker-app $(BROWSER_HOST) $(EXTENSIONS)
 
 build/clanker-app: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
@@ -109,7 +130,8 @@ install-clanker: clanker-app
 	install -Dm755 build/clanker-app '$(DESTDIR)$(PREFIX)/bin/clanker'
 	install -Dm755 build/agents.so '$(DESTDIR)$(PREFIX)/lib/agents.so'
 	install -Dm755 $(BROWSER_HOST) '$(DESTDIR)$(PREFIX)/share/clanker/$(BROWSER_HOST)'
-	@set -e; for file in $(BROWSER_EXTENSION); do install -Dm644 "$$file" '$(DESTDIR)$(PREFIX)/share/clanker/'"$$file"; done
+	@set -e; for browser in $(EXTENSION_BROWSERS); do \
+	    install -Dm644 -t '$(DESTDIR)$(PREFIX)/share/clanker/build/extensions/'"$$browser" build/extensions/"$$browser"/*; done
 	install -Dm644 assets/Iosevka-Term.ttf '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-Term.ttf'
 	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
 	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'

@@ -21,6 +21,9 @@
 #define BROWSER_HOST_PATH "/build/clanker-browser-host"
 #define BROWSER_HOST_DESCRIPTION "Clanker browser review"
 #define BROWSER_HOST_TYPE "stdio"
+// Clanker copies the built Chromium extension to a fixed folder so Load unpacked survives updates.
+#define CHROMIUM_EXTENSION_PATH "/build/extensions/chromium"
+#define CHROMIUM_EXTENSION_INSTALL "clanker/extensions/chromium"
 #define CAPTURE_NAME "browser-%s.png"
 #define CAPTURE_TEMP "browser-%s.tmp"
 
@@ -28,6 +31,7 @@
 #define KEY_DESCRIPTION "description"
 #define KEY_PATH "path"
 #define KEY_ALLOWED_ORIGINS "allowed_origins"
+#define KEY_ALLOWED_EXTENSIONS "allowed_extensions"
 #define KEY_WORKSPACES "workspaces"
 #define KEY_AGENTS "agents"
 #define KEY_ID "id"
@@ -72,6 +76,7 @@ enum {
     FRAME_LIMIT = 12 * 1024 * 1024, HELLO_LIMIT = 256, TOKEN_BYTES = AGENT_BROWSER_TOKEN_LENGTH / 2,
     NONCE_LENGTH = 36, PROMPT_LIMIT = 8 * 1024, URL_LIMIT = 4096, TITLE_LIMIT = 512, SELECTOR_LIMIT = 1024,
     LABEL_LIMIT = 1024, TEXT_LIMIT = 4096, CONTEXT_LIMIT = 2048, IMAGE_LIMIT = 8 * 1024 * 1024,
+    EXTENSION_FILE_LIMIT = 1024 * 1024,
 };
 
 typedef struct {
@@ -170,6 +175,38 @@ static bool publish(Agent_Browser *browser, unsigned port) {
     return ok;
 }
 
+// Chromium allows callers by origin. Firefox allows them by extension ID.
+static int register_host(Platform_Browser family, const char *path) {
+    bool firefox = family == PLATFORM_BROWSER_FIREFOX;
+    struct json_object *manifest = json_object_new_object(), *callers = json_object_new_array();
+    bool ok = manifest && callers &&
+        !json_object_object_add(manifest, KEY_NAME, json_object_new_string(AGENT_BROWSER_HOST_NAME)) &&
+        !json_object_object_add(manifest, KEY_DESCRIPTION, json_object_new_string(BROWSER_HOST_DESCRIPTION)) &&
+        !json_object_object_add(manifest, KEY_PATH, json_object_new_string(path)) &&
+        !json_object_object_add(manifest, AGENT_BROWSER_KEY_TYPE, json_object_new_string(BROWSER_HOST_TYPE)) &&
+        !json_object_array_add(callers, json_object_new_string(firefox ? AGENT_BROWSER_FIREFOX_ID : AGENT_BROWSER_EXTENSION_ORIGIN));
+    if (ok) {
+        ok = !json_object_object_add(manifest, firefox ? KEY_ALLOWED_EXTENSIONS : KEY_ALLOWED_ORIGINS, callers);
+        callers = NULL;
+    }
+    const char *text = ok ? json_object_to_json_string_ext(manifest, JSON_C_TO_STRING_PRETTY) : NULL;
+    int installed = text ? platform_browser_host_install(family, AGENT_BROWSER_HOST_NAME, text, strlen(text)) : -1;
+    int error = errno;
+    json_object_put(callers);
+    json_object_put(manifest);
+    errno = error;
+    return installed;
+}
+
+static void install_extension(const char *resources) {
+    char source[PATH_MAX], installed[PATH_MAX];
+    int length = snprintf(source, sizeof source, "%s" CHROMIUM_EXTENSION_PATH, resources);
+    if (length < 0 || (size_t)length >= sizeof source)
+        aids_log(AIDS_ERROR, "Agents: The browser review extension path is too long");
+    else if (!platform_data_install(source, CHROMIUM_EXTENSION_INSTALL, EXTENSION_FILE_LIMIT, installed, sizeof installed))
+        aids_log(AIDS_ERROR, "Agents: Could not copy the Chromium review extension from %s: %s", source, strerror(errno));
+}
+
 // False means this platform cannot register the host, so browser review stays off.
 static bool install_host(const char *resources) {
     char path[PATH_MAX];
@@ -178,27 +215,18 @@ static bool install_host(const char *resources) {
         aids_log(AIDS_ERROR, "Agents: The browser review host path is too long");
         return true;
     }
-    struct json_object *manifest = json_object_new_object(), *origins = json_object_new_array();
-    bool ok = manifest && origins &&
-        !json_object_object_add(manifest, KEY_NAME, json_object_new_string(AGENT_BROWSER_HOST_NAME)) &&
-        !json_object_object_add(manifest, KEY_DESCRIPTION, json_object_new_string(BROWSER_HOST_DESCRIPTION)) &&
-        !json_object_object_add(manifest, KEY_PATH, json_object_new_string(path)) &&
-        !json_object_object_add(manifest, AGENT_BROWSER_KEY_TYPE, json_object_new_string(BROWSER_HOST_TYPE)) &&
-        !json_object_array_add(origins, json_object_new_string(AGENT_BROWSER_EXTENSION_ORIGIN));
-    if (ok) {
-        ok = !json_object_object_add(manifest, KEY_ALLOWED_ORIGINS, origins);
-        origins = NULL;
+    int chromium = register_host(PLATFORM_BROWSER_CHROMIUM, path);
+    if (chromium < 0 && errno == ENOSYS) {
+        aids_log(AIDS_WARNING, "Agents: Browser review is not available on this platform");
+        return false;
     }
-    const char *text = ok ? json_object_to_json_string_ext(manifest, JSON_C_TO_STRING_PRETTY) : NULL;
-    int installed = text ? platform_browser_host_install(AGENT_BROWSER_HOST_NAME, text, strlen(text)) : -1;
-    bool supported = installed >= 0 || errno != ENOSYS;
-    if (!supported) aids_log(AIDS_WARNING, "Agents: Browser review is not available on this platform");
-    else if (installed < 0) aids_log(AIDS_ERROR, "Agents: Could not register the browser review host: %s", strerror(errno));
-    else if (!installed) aids_log(AIDS_WARNING, "Agents: No Chromium profile found for browser review");
-    else if (!platform_executable_available(path)) aids_log(AIDS_ERROR, "Agents: The browser review host is missing: %s", path);
-    json_object_put(origins);
-    json_object_put(manifest);
-    return supported;
+    if (chromium < 0) aids_log(AIDS_ERROR, "Agents: Could not register the browser review host for Chromium: %s", strerror(errno));
+    int firefox = register_host(PLATFORM_BROWSER_FIREFOX, path);
+    if (firefox < 0) aids_log(AIDS_ERROR, "Agents: Could not register the browser review host for Firefox: %s", strerror(errno));
+    if (!chromium && !firefox) aids_log(AIDS_WARNING, "Agents: No Chromium or Firefox profile found for browser review");
+    if (!platform_executable_available(path)) aids_log(AIDS_ERROR, "Agents: The browser review host is missing: %s", path);
+    install_extension(resources);
+    return true;
 }
 
 Agent_Browser *agent_browser_open(const char *resources) {

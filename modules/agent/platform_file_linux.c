@@ -2,6 +2,7 @@
 #include "platform.h"
 #include "../../vendor/aids.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gio.h>
@@ -22,6 +23,12 @@
 #define CHROMIUM_CONFIG "chromium"
 #define CHROME_CONFIG "google-chrome"
 #define NATIVE_HOSTS_DIRECTORY "NativeMessagingHosts"
+// Firefox reads user hosts from ~/.mozilla, even when its profile is under $XDG_CONFIG_HOME/mozilla.
+#define FIREFOX_HOME ".mozilla"
+#define FIREFOX_CONFIG "mozilla"
+#define FIREFOX_HOSTS_DIRECTORY "native-messaging-hosts"
+#define DATA_HOME_ENV "XDG_DATA_HOME"
+#define DEFAULT_DATA_HOME ".local/share"
 #define HOST_MANIFEST_SUFFIX ".json"
 #define HOST_MANIFEST_TEMP ".json.tmp"
 #define OPEN_FD_PATH "/proc/self/fd/%d"
@@ -242,9 +249,37 @@ static bool write_public(int directory, const char *name, const char *temp, cons
     return false;
 }
 
+static int open_home(void) {
+    const char *path = getenv(HOME_ENV);
+    if (!path || !platform_path_is_absolute(path)) { errno = EINVAL; return -1; }
+    return open_tree(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC), path);
+}
+
+static int open_data_home(void) {
+    const char *path = getenv(DATA_HOME_ENV);
+    bool use_home = !path || !platform_path_is_absolute(path);
+    if (use_home) return open_tree(open_home(), DEFAULT_DATA_HOME);
+    return open_tree(open("/", O_PATH | O_DIRECTORY | O_CLOEXEC), path);
+}
+
+static bool directory_exists(int parent, const char *name) {
+    struct stat info;
+    return parent >= 0 && fstatat(parent, name, &info, 0) == 0 && S_ISDIR(info.st_mode);
+}
+
+// Write the manifest into hosts and close it. False keeps errno.
+static bool install_manifest(int hosts, const char *file, const char *temp, const char *manifest, size_t size) {
+    if (hosts < 0) return false;
+    bool ok = write_public(hosts, file, temp, manifest, size);
+    int error = errno;
+    close(hosts);
+    errno = error;
+    return ok;
+}
+
 // Register only with browsers that already have a profile directory.
-int platform_browser_host_install(const char *name, const char *manifest, size_t size) {
-    static const char *const browsers[] = {CHROMIUM_CONFIG, CHROME_CONFIG};
+int platform_browser_host_install(Platform_Browser family, const char *name, const char *manifest, size_t size) {
+    static const char *const chromium[] = {CHROMIUM_CONFIG, CHROME_CONFIG};
     char file[NAME_MAX + 1], temp[NAME_MAX + 1];
     int file_length = snprintf(file, sizeof file, "%s" HOST_MANIFEST_SUFFIX, name);
     int temp_length = snprintf(temp, sizeof temp, "%s" HOST_MANIFEST_TEMP, name);
@@ -255,20 +290,85 @@ int platform_browser_host_install(const char *name, const char *manifest, size_t
     int config = open_config_home();
     if (config < 0) return -1;
     int installed = 0, error = 0;
-    for (size_t i = 0; i < sizeof browsers / sizeof *browsers; ++i) {
-        int browser = openat(config, browsers[i], O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (family == PLATFORM_BROWSER_FIREFOX) {
+        int home = open_home();
+        bool profile = directory_exists(home, FIREFOX_HOME) || directory_exists(config, FIREFOX_CONFIG);
+        close(config);
+        if (home < 0) return -1;
+        if (!profile) {
+            close(home);
+            return 0;
+        }
+        int hosts = descend(descend(home, FIREFOX_HOME, false), FIREFOX_HOSTS_DIRECTORY, false);
+        return install_manifest(hosts, file, temp, manifest, size) ? 1 : -1;
+    }
+    for (size_t i = 0; i < sizeof chromium / sizeof *chromium; ++i) {
+        int browser = openat(config, chromium[i], O_PATH | O_DIRECTORY | O_CLOEXEC);
         if (browser < 0) {
             if (errno != ENOENT) error = errno;
             continue;
         }
-        int hosts = descend(browser, NATIVE_HOSTS_DIRECTORY, false);
-        if (hosts >= 0 && write_public(hosts, file, temp, manifest, size)) ++installed;
+        if (install_manifest(descend(browser, NATIVE_HOSTS_DIRECTORY, false), file, temp, manifest, size)) ++installed;
         else error = errno;
-        if (hosts >= 0) close(hosts);
     }
     close(config);
     if (error && !installed) { errno = error; return -1; }
     return installed;
+}
+
+static bool read_file_at(int directory, const char *name, char **data, size_t *size, size_t limit) {
+    int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info;
+    if (fd < 0) return false;
+    bool ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+    if (ok && (size_t)info.st_size > limit) { errno = EFBIG; ok = false; }
+    *data = ok ? malloc((size_t)info.st_size + 1) : NULL;
+    if (ok && !*data) ok = false;
+    size_t at = 0;
+    while (ok && at < (size_t)info.st_size) {
+        ssize_t count = read(fd, *data + at, (size_t)info.st_size - at);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { if (!count) errno = EIO; ok = false; break; }
+        at += (size_t)count;
+    }
+    int error = errno;
+    close(fd);
+    if (!ok) { free(*data); *data = NULL; errno = error; return false; }
+    *size = at;
+    return true;
+}
+
+bool platform_data_install(const char *source, const char *destination, size_t limit, char *out, size_t capacity) {
+    int target = open_tree(open_data_home(), destination);
+    DIR *files = target >= 0 ? opendir(source) : NULL;
+    int from = files ? dirfd(files) : -1;
+    bool ok = files != NULL;
+    for (struct dirent *entry; ok && (errno = 0, entry = readdir(files));) {
+        if (entry->d_name[0] == '.') continue;
+        char temp[NAME_MAX + 2], *data = NULL;
+        size_t size = 0;
+        struct stat info;
+        if (fstatat(from, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) { ok = false; break; }
+        if (!S_ISREG(info.st_mode)) continue;
+        snprintf(temp, sizeof temp, ".%s", entry->d_name);
+        ok = read_file_at(from, entry->d_name, &data, &size, limit) &&
+             write_public(target, entry->d_name, temp, data, size);
+        free(data);
+    }
+    if (ok && errno) ok = false;
+    if (ok) {
+        char descriptor[sizeof OPEN_FD_PATH + 16];
+        snprintf(descriptor, sizeof descriptor, OPEN_FD_PATH, target);
+        ssize_t length = readlink(descriptor, out, capacity - 1);
+        ok = length > 0 && (size_t)length < capacity - 1;
+        if (ok) out[length] = '\0';
+        else errno = ENAMETOOLONG;
+    }
+    int error = errno;
+    if (files) closedir(files);
+    if (target >= 0) close(target);
+    errno = error;
+    return ok;
 }
 
 bool platform_state_path(Platform_State *state, const char *name, char *out, size_t capacity) {
