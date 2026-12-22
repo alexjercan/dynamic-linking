@@ -81,13 +81,22 @@ async function capture(windowId, rect, viewport) {
     const width = right - left, height = bottom - top;
     const shrink = Math.min(1, CAPTURE_EDGE_LIMIT / Math.max(width, height));
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * shrink)), Math.max(1, Math.round(height * shrink)));
-    canvas.getContext('2d').drawImage(bitmap, left, top, width, height, 0, 0, canvas.width, canvas.height);
+    // A GPU canvas in the service worker reads back as transparent with ANGLE on Vulkan. Keep it on the CPU.
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.drawImage(bitmap, left, top, width, height, 0, 0, canvas.width, canvas.height);
+    if (transparent(context, canvas)) throw new Error(ERROR.capture);
     const blob = await canvas.convertToBlob({type: CAPTURE_TYPE});
     return {
         image: `data:${CAPTURE_TYPE};base64,` + bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
         width: canvas.width,
         height: canvas.height,
     };
+}
+
+function transparent(context, canvas) {
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i]) return false;
+    return true;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {

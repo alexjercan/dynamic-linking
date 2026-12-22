@@ -36,5 +36,6 @@ globalThis.ClankerProtocol = Object.freeze({
         unavailable: 'Clanker is not running, or its browser host is not registered. Start Clanker and try again.',
         lost: 'Lost the connection to Clanker. Check that Clanker is running and try again.',
         unpinned: 'Choose a Clanker agent for this tab first.',
+        capture: 'The screenshot came back empty. Enter sends the comment without it.',
     }),
 });

@@ -129,18 +129,19 @@
         return new Promise(resolve => requestAnimationFrame(() => resolve()));
     }
 
-    // Hide the review UI so the screenshot shows only the page.
+    // Hide the review UI so the screenshot shows only the page. Returns {shot} or {error}; both are empty off screen.
     async function captureRect(rect) {
         const viewport = {width: innerWidth, height: innerHeight};
         const box = {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
         if (box.width < 1 || box.height < 1 || rect.right <= 0 || rect.bottom <= 0 || rect.x >= innerWidth || rect.y >= innerHeight)
-            return null;
+            return {};
         host.style.visibility = 'hidden';
         await nextFrame();
         await nextFrame();
         try {
             const response = await chrome.runtime.sendMessage({type: MESSAGE.capture, rect: box, viewport});
-            return response?.ok ? response.value : null;
+            if (!response) return {error: ClankerProtocol.ERROR.lost};
+            return response.ok ? {shot: response.value} : {error: response.error};
         } finally {
             host.style.visibility = '';
         }
@@ -157,8 +158,9 @@
         prompt.disabled = false;
         setStatus('Enter sends. Shift+Enter adds a line. Esc cancels.');
         if (visual) {
-            const shot = await captureRect(rect);
+            const {shot, error} = await captureRect(rect);
             if (draft !== own) return;
+            if (error) setStatus(error, true);
             if (shot) {
                 draft.image = shot.image;
                 $('thumb').src = shot.image;
