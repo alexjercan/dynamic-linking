@@ -259,7 +259,8 @@ static void unlink_job(Background_Pool *pool, Background_Job *job) {
 const char *background_remove(Background_Pool *pool, uint32_t id) {
     for (Background_Job *job = pool->first; job; job = job->next) {
         if (job->id != id || job->hidden) continue;
-        if (job->process) return "Wait for the background job to finish before removing it.";
+        poll_job(job, platform_monotonic_ms());
+        if (job->process) return "The background job is still running. Stop it and wait for it to finish before removing it.";
         // Removing the panel entry must not discard an undelivered chat completion.
         if (job->notified) unlink_job(pool, job);
         else job->hidden = true;

@@ -20,6 +20,7 @@ typedef struct Background_Pool {
 #define BACKGROUND_ID_KEY "job_id"
 #define BACKGROUND_STATE_KEY "state"
 #define BACKGROUND_JOBS_KEY "jobs"
+#define BACKGROUND_DELETED_KEY "deleted"
 #define BACKGROUND_OUTPUT_TOOL "background_output"
 #define BACKGROUND_NOTICE_CAP 256
 #define BACKGROUND_TOOL_NAME "Background job"

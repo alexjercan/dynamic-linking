@@ -21,6 +21,7 @@
 #define AGENT_MCP_BACKGROUND_START_TOOL "background_start"
 #define AGENT_MCP_BACKGROUND_LIST_TOOL "background_list"
 #define AGENT_MCP_BACKGROUND_STOP_TOOL "background_stop"
+#define AGENT_MCP_BACKGROUND_DELETE_TOOL "background_delete"
 #define AGENT_MCP_MESSAGE_ARG "message"
 #define AGENT_MCP_TARGET_ARG "agent_id"
 #define AGENT_MCP_REPLY_ARG "reply_to"

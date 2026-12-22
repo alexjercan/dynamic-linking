@@ -23,6 +23,7 @@ registration. The loader does not register Agents or start its listener.
 | `background_list` | None | Your agent's jobs and their status. |
 | `background_output` | `job_id` | Your job's status and retained combined output, with a truncation flag. |
 | `background_stop` | `job_id` | Requests cancellation of your job and returns its current status. |
+| `background_delete` | `job_id` | Removes your finished job from your job list. Returns an error for a running or unknown job. |
 | `todo_create` | `title`, optional `description`, `parent_id`, `assigned_to`, `status` | The created project to-do with its ID. |
 | `todo_list` | Optional `assigned_to`, `status`, `parent_id`, `root_id` | A compact, ordered list with parent IDs and project leaf progress. |
 | `todo_get` | `id` | The task, description, ancestors (nearest first), direct subtasks, and descendant leaf progress. |
@@ -163,8 +164,8 @@ arguments. On Windows, use a native executable, not a `.cmd` shim.
 
 Each agent has its own IDs, up to four running jobs, and a 16-job history.
 Finished jobs stay in the selected agent's **Background jobs** panel until
-removed there. If the history is full, remove a finished job before starting
-another. A removed job with an undelivered completion releases its slot only
+removed there or with `background_delete`. If the history is full, remove a
+finished job before starting another. A removed job with an undelivered completion releases its slot only
 after Clanker delivers that completion.
 The default timeout is one hour. Set `timeout_seconds` from 1 to 21600 seconds.
 `background_output` returns up to the last 16 KiB of combined stdout and

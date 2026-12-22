@@ -25,3 +25,7 @@ when you start the job.
   cancel any superseded or stuck running job with `background_stop`.
   Check `background_list` before finishing so no stray running jobs are
   left behind.
+- **Delete finished jobs:** After you read a finished job with
+  `background_output` and no longer need it, remove it with
+  `background_delete`. Each agent keeps at most 16 jobs, so this frees a
+  history slot. A running job must be stopped and finished first.

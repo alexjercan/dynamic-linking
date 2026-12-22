@@ -13,7 +13,8 @@ scope.
   Before deleting a parent recursively, check that its entire subtree
   is complete and in scope.
 - Stop any stale running background jobs in scope with
-  `background_stop`.
+  `background_stop`. Remove finished jobs whose output you have read
+  with `background_delete`.
 - Remove only finished workers you spawned for that work. Collect their
   results first. Check for active work and descendants before using
   `delete_agent`, which also deletes the agent's descendants.

@@ -34,6 +34,7 @@ BACKGROUND_START = "background_start"
 BACKGROUND_LIST = "background_list"
 BACKGROUND_OUTPUT = "background_output"
 BACKGROUND_STOP = "background_stop"
+BACKGROUND_DELETE = "background_delete"
 TODO_CREATE = "todo_create"
 TODO_LIST = "todo_list"
 TODO_GET = "todo_get"
@@ -125,7 +126,7 @@ class Mcp:
         response = self.post("tools/call", {"name": name, "arguments": args})
         if error:
             assert "error" in response or response["result"].get("isError") is True, response
-            return None
+            return response["error"]["message"] if "error" in response else response["result"]["content"][0]["text"]
         assert "error" not in response and not response["result"].get("isError"), response
         return response["result"]["structuredContent"]
 
@@ -172,6 +173,7 @@ def check_schema(client, pi_id, target):
         BACKGROUND_LIST: ({}, set()),
         BACKGROUND_OUTPUT: ({"job_id": "integer"}, {"job_id"}),
         BACKGROUND_STOP: ({"job_id": "integer"}, {"job_id"}),
+        BACKGROUND_DELETE: ({"job_id": "integer"}, {"job_id"}),
         TODO_CREATE: ({"title": "string", "description": "string", "assigned_to": "nullable_id",
                       "status": "todo_status", "parent_id": "integer"}, {"title"}),
         TODO_LIST: ({"assigned_to": "nullable_id", "status": "todo_status", "parent_id": "nullable_id",
@@ -187,7 +189,7 @@ def check_schema(client, pi_id, target):
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
     by_name = {tool["name"]: tool for tool in tools}
     readonly = {LIST_AGENTS, LIST_SKILLS, BACKGROUND_LIST, BACKGROUND_OUTPUT, TODO_LIST, TODO_GET}
-    destructive = {DELETE_AGENT, BACKGROUND_STOP, TODO_DELETE}
+    destructive = {DELETE_AGENT, BACKGROUND_STOP, BACKGROUND_DELETE, TODO_DELETE}
     for name in by_name:
         expected = {"readOnlyHint": True} if name in readonly else {}
         if name in destructive:
@@ -492,6 +494,9 @@ def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
     assert claude.tool(BACKGROUND_LIST, {}) == {"jobs": []}
     claude.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
     claude.tool(BACKGROUND_STOP, {"job_id": job}, error=True)
+    running_error = pi.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
+    assert "still running" in running_error
+    assert output(job)["state"] == "running"
     assert request(path, PROMPT, pi_id, prompt=b"Wait for cancellation").ok
     until(lambda: b"Partial answer" in request(path, GET, pi_id).transcript, "held foreground turn")
     (work / "bg-release").touch()
@@ -502,6 +507,12 @@ def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
     transcript = woke(job, "exited (exit code 7)")
     assert b"Background job [Failed]" in transcript and b'"output":"Exit code 7"' in transcript
     assert b"private command output" not in transcript
+    claude.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
+    assert pi.tool(BACKGROUND_DELETE, {"job_id": job}) == {"job_id": job, "deleted": True}
+    assert job not in [item["job_id"] for item in pi.tool(BACKGROUND_LIST, {})["jobs"]]
+    assert "not found" in pi.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
+    assert "not found" in pi.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
+    assert "not found" in pi.tool(BACKGROUND_DELETE, {"job_id": 999}, error=True)
 
     timeout = start("import time; time.sleep(60)", timeout_seconds=1)["job_id"]
     woke(timeout, "timed_out")

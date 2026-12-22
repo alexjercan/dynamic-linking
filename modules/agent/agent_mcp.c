@@ -49,6 +49,7 @@
 #define MCP_BG_START AGENT_MCP_BACKGROUND_START_TOOL
 #define MCP_BG_LIST AGENT_MCP_BACKGROUND_LIST_TOOL
 #define MCP_BG_STOP AGENT_MCP_BACKGROUND_STOP_TOOL
+#define MCP_BG_DELETE AGENT_MCP_BACKGROUND_DELETE_TOOL
 #define ARG_ARGV "argv"
 #define ARG_TIMEOUT "timeout_seconds"
 #define ARG_PATHS "paths"
@@ -195,6 +196,9 @@ static const Tool_Spec tools[] = {
     { BACKGROUND_OUTPUT_TOOL, "Read the retained combined output and status of one of your jobs.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_READ_ONLY },
     { MCP_BG_STOP, "Cancel one of your background jobs.",
+      FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },
+    { MCP_BG_DELETE, "Remove one of your finished background jobs from your job list after you read its output. "
+      "A running job must be stopped and finished first.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },
     { TODO_CREATE_TOOL, "Create a shared to-do for multi-step project work. "
       "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents.",
@@ -784,6 +788,17 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
         Background_Pool *pool = agent_mcp_background(manager, caller, &cwd);
         data = json_object_new_object();
         error = pool ? background_start(pool, cwd, argv, timeout, data) : "Unknown agent";
+    } else if (!strcmp(name, MCP_BG_DELETE)) {
+        uint32_t job_id = arg_id(args, BACKGROUND_ID_KEY);
+        if (count != 1 || !job_id) goto invalid;
+        const char *cwd;
+        Background_Pool *pool = agent_mcp_background(manager, caller, &cwd);
+        error = pool ? background_remove(pool, job_id) : "Unknown agent";
+        data = json_object_new_object();
+        if (!error) {
+            json_object_object_add(data, BACKGROUND_ID_KEY, json_object_new_int64(job_id));
+            json_object_object_add(data, BACKGROUND_DELETED_KEY, json_object_new_boolean(true));
+        }
     } else if (!strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL) || !strcmp(name, MCP_BG_STOP)) {
         bool list = !strcmp(name, MCP_BG_LIST);
         uint32_t job_id = arg_id(args, BACKGROUND_ID_KEY);
