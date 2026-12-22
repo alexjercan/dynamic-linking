@@ -28,16 +28,23 @@ configuration if their CLI is missing.
 
 ## Pick up to-dos when idle
 
-Open an agent's edit dialog and enable **Auto-claim to-dos**. This option is
-off by default. When the agent is running and idle, Clanker claims the oldest
-pending, unassigned to-do with no subtasks and starts a turn for it. To-dos
-under blocked, cancelled, or completed parent tasks are skipped.
+When a running agent is idle, Clanker starts the oldest pending to-do with no
+subtasks that is assigned to it. Clanker sets the task to **In progress** and
+starts a turn for it. This happens for every agent, so assign a to-do to a
+worker to hand it over.
+
+To also take unassigned work, open the agent's edit dialog and enable
+**Auto-claim to-dos**. This option is off by default. The agent then claims the
+oldest pending, unassigned to-do with no subtasks when it has no assigned work.
+To-dos under blocked, cancelled, or completed parent tasks are skipped.
 
 The worker takes one task at a time. It waits while any of its tasks are in
 progress and gives user questions, incoming messages, and background jobs
 priority. If a turn is interrupted, its task stays assigned and in progress.
 You can ask the agent to resume it, or set it to **Pending** and unassign it
-to put it back in the queue. Turning off the option stops future pickups.
+to put it back in the queue. Turning off **Auto-claim to-dos** stops future
+pickups of unassigned work. To keep an assigned task from starting, set it to
+**Blocked** or unassign it.
 
 ## Choose a harness
 

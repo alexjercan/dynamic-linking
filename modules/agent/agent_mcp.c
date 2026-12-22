@@ -205,7 +205,7 @@ static const Tool_Spec tools[] = {
              OPTIONAL(TODO_PARENT, FIELD_NULLABLE_ID), OPTIONAL(TODO_ROOT, FIELD_ID)), SCHEMA_READ_ONLY },
     { TODO_GET_TOOL, "Read a shared to-do by ID, including its description, ancestors, direct subtasks and leaf progress.",
       FIELDS(REQUIRED(TODO_ID, FIELD_ID)), SCHEMA_READ_ONLY },
-    { TODO_CLAIM_TOOL, "Atomically assign a pending, unassigned leaf to-do to yourself and set it in progress. "
+    { TODO_CLAIM_TOOL, "Atomically assign a pending leaf to-do to yourself and set it in progress. It must be unassigned or already assigned to you. "
       "Use this to pick up work. Proceed only if the claim succeeds.",
       FIELDS(REQUIRED(TODO_ID, FIELD_ID)), NULL },
     { TODO_UPDATE_TOOL, "Update supplied fields on a shared project to-do. "

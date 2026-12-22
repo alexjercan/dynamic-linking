@@ -133,7 +133,8 @@ Leaf progress does not change a parent's explicit status. In `todo_list`,
 unassigned tasks. In `todo_update`, `assigned_to: null` unassigns a task and
 an empty `description` clears it.
 
-Use `todo_claim` to take a pending, unassigned task with no subtasks. Its
+Use `todo_claim` to take a pending task with no subtasks. It must be
+unassigned or already assigned to you. Its
 ancestors must be pending or in progress. Clanker checks and saves the claim
 in one operation. If two agents claim the same task, only one succeeds.
 Continue work only after a successful claim.

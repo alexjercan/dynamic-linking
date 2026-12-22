@@ -61,7 +61,8 @@ const char *todo_status_label(Todo_Status);
 bool todo_parse_status(const char *, Todo_Status *);
 const Todo *todo_find(const Todo_Tree *, uint32_t id);
 const Todo *todo_next(const Todo_Tree *, const Todo *, bool skip_children);
-uint32_t todo_claim_candidate(const Todo_Tree *, uint32_t agent);
+/* Choose the next task for an idle agent: its own pending work first, then unassigned work if allowed. */
+uint32_t todo_claim_candidate(const Todo_Tree *, uint32_t agent, bool unassigned);
 bool todo_clone(Todo_Tree *out, const Todo_Tree *source);
 void todo_clear(Todo_Tree *);
 const char *todo_apply(Todo_Tree *, const Todo_Change *, uint32_t *id);

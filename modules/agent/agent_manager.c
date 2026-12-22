@@ -1184,13 +1184,14 @@ static void deliver_background_notice(Agent *a) {
 }
 
 static void dispatch_todo(Agent *a, int64_t now) {
-    if (!a->info.auto_claim_todos || a->todo_dispatch_failed || a->history_failed || a->failed ||
+    // Assigned work always starts. Auto-claim only adds unassigned work.
+    if (a->todo_dispatch_failed || a->history_failed || a->failed ||
         !a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
         a->opening_prompt || a->messages.count || a->pending_at != a->pending.items.count) return;
     for (const Background_Job *job = background_first(&a->background); job; job = background_next(job))
         if (background_job_view(job, now).state <= BACKGROUND_FINISHING) return;
 
-    uint32_t id = todo_claim_candidate(&a->manager->todos, a->info.id);
+    uint32_t id = todo_claim_candidate(&a->manager->todos, a->info.id, a->info.auto_claim_todos);
     if (!id) return;
     const char *error = agent_mcp_todo_claim(a->manager, a->info.id, id);
     if (!error) {

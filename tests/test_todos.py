@@ -64,7 +64,9 @@ def test_todos(work, display, state_home):
 
         worker_id = root.tool(CREATE_AGENT, PI | {"name": "Worker"})["agent_id"]
         worker = Mcp(build, 1, "pi")
-        branch = create(worker, "Branch", parent_id=plan, assigned_to=worker_id, description="Worker brief")
+        # In progress, so the idle worker does not start it before it gets a subtask.
+        branch = create(worker, "Branch", parent_id=plan, assigned_to=worker_id, status="in_progress",
+                        description="Worker brief")
         click(904, 271)  # The nested row's plus lines up with the header plus.
         xdo("type", "--delay", "45", "Leaf")
         click(620, 399)  # Status field in Add sub-to-do.
@@ -137,7 +139,8 @@ def test_todos(work, display, state_home):
         peer = create(worker, "Another root")
         chain = [parent]
         for depth in range(24):
-            chain.append(create(worker, f"Depth {depth + 1}", parent_id=chain[-1], assigned_to=worker_id))
+            chain.append(create(worker, f"Depth {depth + 1}", parent_id=chain[-1], assigned_to=worker_id,
+                                status="in_progress"))
         deepest = chain[-1]
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(root.tool, TODO_UPDATE, {"id": deepest, "status": "blocked"})
@@ -224,6 +227,17 @@ def test_todos(work, display, state_home):
             wait_for(app, log, "Could not decode workspace state")
         assert store.read_text() == invalid_json
 
+# Claim test sidebar: First, Second, the To-dos header, then three finished to-dos.
+# The edit dialog lists Unassigned, First, and Second.
+EDITED_ROW = 349
+SECOND_OPTION = 472
+
+
+def frames(build):
+    # LIST is answered by the app frame loop, so two replies span a full dispatch tick.
+    request(build, LIST)
+    request(build, LIST)
+
 
 def test_todo_claim(work, display, state_home):
     build = work / "build"
@@ -268,9 +282,40 @@ def test_todo_claim(work, display, state_home):
         assert claims[winners[0]]["structuredContent"] == task(contested)
         client.tool(TODO_UPDATE, {"id": contested, "status": "completed"})
 
+        def started(agent, id):
+            return request(build, GET, agent).transcript.count(f"Started to-do #{id}".encode())
+
+        # Explicit assignments start with Auto-claim to-dos off, one task at a time.
+        assert not any(request(build, GET, a).agent(a).auto_claim_todos for a in (first, second))
+        assigned = create("Assigned already", assigned_to=second)
+        queued = create("Queued for Second", assigned_to=second, description="Complete automatically")
+        until(lambda: completed(build, second, f"Started to-do #{assigned}".encode()), "start assigned work")
+        assert task(assigned)["assigned_to"] == second and task(assigned)["status"] == "in_progress"
+        frames(build)
+        assert task(queued)["status"] == "pending" and started(second, assigned) == 1
+        # Another agent cannot take work assigned to Second.
+        for id in (assigned, queued):
+            client.tool(TODO_CLAIM, {"id": id}, error=True)
+        client.tool(TODO_UPDATE, {"id": assigned, "status": "completed"})
+        until(lambda: completed(build, second, f"Started to-do #{queued}".encode()), "start the next assigned task")
+        assert task(queued)["status"] == "completed" and task(queued)["assigned_to"] == second
+        assert started(second, assigned) == 1 and started(second, queued) == 1
+        assert not started(first, assigned) and not started(first, queued)
+
+        # An assignment saved in the native editor also wakes the worker.
+        edited = create("Assign in the editor", description="Complete automatically")
+        frames(build)
+        assert task(edited)["status"] == "pending"
+        xdo("windowfocus", window)
+        click(929, EDITED_ROW)  # Edit the newest to-do.
+        click(350, 389)  # Assigned agent, below the description.
+        click(350, SECOND_OPTION)  # Second.
+        click(668, 461)  # Save Changes.
+        until(lambda: completed(build, second, f"Started to-do #{edited}".encode()), "start editor assignment")
+        assert task(edited)["status"] == "completed" and task(edited)["assigned_to"] == second
+
         branch = create("Blocked branch", status="blocked")
         blocked = create("Under a blocked parent", parent_id=branch)
-        assigned = create("Assigned already", assigned_to=second)
         terminal = create("Cancelled", status="cancelled")
         for id in (branch, blocked, assigned, terminal, contested):
             client.tool(TODO_CLAIM, {"id": id}, error=True)

@@ -14,7 +14,8 @@ its parent context, and its subtasks before acting.
   acceptance checks so a worker can act without reading your chat.
 - **Worker:** For direct chat work, reuse a matching task or create one
   assigned to yourself and set it in progress. Use `todo_claim` to take
-  an eligible unassigned task before starting. Record significant progress
+  an eligible unassigned task before starting. When you are idle, Clanker
+  starts pending tasks assigned to you, one at a time. Record significant progress
   and blockers. Mark it complete after verifying the requested outcome.
 - **Reviewer:** Attach proof and present the finding first. Create a task
   only after the user explicitly approves tracking that specific finding.
