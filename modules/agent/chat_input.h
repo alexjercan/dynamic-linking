@@ -26,6 +26,11 @@ static inline bool ui_key_pressed(int key) {
     return IsKeyPressed(key) || chat_input_key_latched(key);
 }
 
+/* Return and Keypad Enter do the same thing everywhere. */
+static inline bool ui_enter_pressed(void) {
+    return ui_key_pressed(KEY_ENTER) || ui_key_pressed(KEY_KP_ENTER);
+}
+
 static inline bool ui_mouse_pressed(int button) {
     return IsMouseButtonPressed(button) || chat_input_mouse_latched(button);
 }

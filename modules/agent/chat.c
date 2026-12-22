@@ -3031,7 +3031,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     agent_editor.menu_cursor = (size_t)cursor;
     int first = clamp(cursor - rows / 2, 0, (int)count - rows);
     DrawRectangleRec(popup, clanker_gruber.panel);
-    bool picked = handle_input && ui_key_pressed(KEY_ENTER);
+    bool picked = handle_input && ui_enter_pressed();
     for (int i = first; i < first + rows; ++i) {
         Rectangle row = {popup.x + 1, y + (i - first) * row_height + 1, popup.width - 2, row_height - 1};
         bool hover = control_hover(row, handle_input);
@@ -3427,7 +3427,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int prompt_y = toolbar_y + toolbar_height;
     label("Initial instructions", left, instructions_y + instructions_label_height / 2,
           DIALOG_LABEL_SIZE, clanker_gruber.muted);
-    bool template_enter = controls && agent_editor.preset_name_edit.focused && ui_key_pressed(KEY_ENTER);
+    bool template_enter = controls && agent_editor.preset_name_edit.focused && ui_enter_pressed();
     Rectangle templates = draw_template_toolbar((Rectangle){left, toolbar_y, inner, toolbar_height},
                                                 controls, editable, template_enter);
     editing.suppress_wheel = !prompt_owns_wheel;
@@ -3464,7 +3464,7 @@ static void draw_editor(int bottom, bool accept_input) {
         agent_editor.confirm_delete = true;
         notice = NULL;
     } else if (buttons.submit || (controls && can_submit && !template_enter &&
-                                  !agent_editor.prompt_edit.focused && ui_key_pressed(KEY_ENTER))) {
+                                  !agent_editor.prompt_edit.focused && ui_enter_pressed())) {
         submit_editor();
     }
     if (agent_editor.skill_picker) draw_skill_picker(bottom, accept_input && editable && picker_open);
@@ -3635,7 +3635,7 @@ static int layout_health_card(const char *name, Settings_Health health, const Co
             draw_quota(x, y + row + SETTINGS_GAP + (int)i * SETTINGS_QUOTA_HEIGHT, width, quotas[i], now);
         }
         if (activated) *activated = click(hover) ||
-            (controls && focused && (ui_key_pressed(KEY_ENTER) || ui_key_pressed(KEY_SPACE)));
+            (controls && focused && (ui_enter_pressed() || ui_key_pressed(KEY_SPACE)));
     }
     return (int)box.height;
 }
@@ -3995,7 +3995,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     bool cancel = action_button((Rectangle){left, buttons_y, 84, 34}, "Cancel", enabled, BUTTON_NORMAL);
     bool add = action_button((Rectangle){right - 132, buttons_y, 132, 34}, "Add Project", enabled, BUTTON_PRIMARY);
     if (cancel || (enabled && ui_key_pressed(KEY_ESCAPE))) { close_folder_picker(); notice = NULL; }
-    else if ((add || (enabled && ui_key_pressed(KEY_ENTER))) && queue_action(AGENT_ADD_FOLDER, 0)) {
+    else if ((add || (enabled && ui_enter_pressed())) && queue_action(AGENT_ADD_FOLDER, 0)) {
         queued.prompt = folder_picker.path;
         notice = NULL;
     }
@@ -4760,7 +4760,7 @@ static const char *compaction_instructions(void) {
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
     if (can_cancel && (cancel_clicked || ui_key_pressed(KEY_ESCAPE))) {
         queue_action(AGENT_CANCEL, view.id);
-    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_key_pressed(KEY_ENTER)))) {
+    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_enter_pressed()))) {
         const char *instructions = compaction_instructions();
         if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
             queued.prompt = instructions ? instructions : builder_text(&draft);
@@ -4805,7 +4805,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool has_next = question_page + 1 < view.question.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
-    bool enter = !editor_shift_down() && (ui_key_pressed(KEY_ENTER) || ui_key_pressed(KEY_KP_ENTER));
+    bool enter = !editor_shift_down() && ui_enter_pressed();
     bool tab = ui_key_pressed(KEY_TAB);
     dismiss = ready && (dismiss || ui_key_pressed(KEY_ESCAPE));
     send = !has_next && can_send && (send || enter);
@@ -5399,7 +5399,7 @@ static void draw_todo_editor(int bottom, bool accept) {
         todo_editor.delete_error[0] = '\0';
         todo_editor.mode = TODO_DIALOG_DELETE;
     } else if (buttons.cancel) todo_editor.mode = TODO_DIALOG_NONE;
-    else if (buttons.submit || (controls && todo_editor.title_edit.focused && ui_key_pressed(KEY_ENTER))) submit_todo_editor();
+    else if (buttons.submit || (controls && todo_editor.title_edit.focused && ui_enter_pressed())) submit_todo_editor();
     if (todo_editor.assign_open) todo_dropdown(assignment, bottom, accept, true);
     if (todo_editor.status_open) todo_dropdown(state, bottom, accept, false);
     if (open_assignment || open_status) {
