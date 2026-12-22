@@ -51,7 +51,7 @@ const char *agent_mcp_open_file(Agent_Manager *, uint32_t caller, const char *pa
 const char *agent_mcp_create(Agent_Manager *, uint32_t sender, const Agent_Request *,
                              uint32_t *id);
 bool agent_mcp_get(Agent_Manager *, uint32_t id, Agent_Summary *);
-uint32_t agent_mcp_skills(Agent_Manager *, uint32_t caller, const char **resources);
+const Agent_Skill_Set *agent_mcp_skills(Agent_Manager *, uint32_t caller, const char **resources);
 const char *agent_mcp_edit(Agent_Manager *, const Agent_Request *);
 const char *agent_mcp_ask(Agent_Manager *, uint32_t id, Agent_Question *);
 const char *agent_mcp_delete(Agent_Manager *, uint32_t id);

@@ -240,6 +240,7 @@ static void pump_test_request(void) {
     }
     request.prompt = text[0];
     request.initial_prompt = request.initial_prompt ? text[AGENT_QUESTION_LIMIT + 1] : NULL;
+    request.skills = NULL; // The test protocol does not carry skill sets.
     for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i) request.answers[i].text = text[i + 1];
     Agent_Reply reply;
     Aids_String_Builder history;

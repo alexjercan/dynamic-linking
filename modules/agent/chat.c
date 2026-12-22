@@ -208,11 +208,13 @@ static Agent_Content builtin_prompts[AGENT_PROMPT_TEMPLATE_COUNT];
 static Aids_Array user_prompts = {.item_size = sizeof(Agent_Prompt_Preset)};
 static const char *user_prompts_error;
 static char builtin_prompt_error[AGENT_STATUS_CAP];
-static Agent_Content skill_content[AGENT_SKILL_COUNT];
+static Agent_Skill skill_catalog[AGENT_SKILL_LIMIT];
+static size_t skill_catalog_count;
 static char editor_content_error[AGENT_STATUS_CAP];
 static struct {
     bool open, confirm_delete, auto_claim_todos, skill_picker;
-    uint32_t id, namespace_id, skills;
+    uint32_t id, namespace_id;
+    Agent_Skill_Set skills;
     int body_scroll, skill_scroll;
     size_t harness, model, thinking, menu_cursor, template_choice;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU, TEMPLATE_MENU } menu;
@@ -470,7 +472,7 @@ void clanker_chat_shutdown(void) {
     close_folder_picker();
     aids_array_free(&user_prompts);
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
-    for (size_t i = 0; i < COUNT_OF(skill_content); ++i) agent_content_clear(&skill_content[i]);
+    agent_skills_clear(skill_catalog, &skill_catalog_count);
     agent_namespaces_destroy(manager);
     state_writer_stop();
     aids_string_builder_free(&history_delta);
@@ -2765,12 +2767,14 @@ static void load_prompt_templates(void) {
 }
 
 static void load_skill_content(void) {
-    editor_content_error[0] = '\0';
-    for (size_t i = 0; i < COUNT_OF(skill_content); ++i) {
-        agent_content_clear(&skill_content[i]);
-        if (!agent_content_read(chat_resources, agent_skills[i].id, true, &skill_content[i]) && !editor_content_error[0])
-            snprintf(editor_content_error, sizeof editor_content_error, "Could not load %s/SKILL.md.", agent_skills[i].id);
-    }
+    const char *problem = agent_skills_load(chat_resources, skill_catalog, &skill_catalog_count);
+    snprintf(editor_content_error, sizeof editor_content_error, "%s", problem ? problem : "");
+}
+
+static const Agent_Skill *catalog_skill(const char *id) {
+    for (size_t i = 0; i < skill_catalog_count; ++i)
+        if (!strcmp(skill_catalog[i].id, id)) return &skill_catalog[i];
+    return NULL;
 }
 
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
@@ -2782,7 +2786,8 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.confirm_delete = false;
     agent_editor.skill_picker = false;
     agent_editor.body_scroll = 0;
-    agent_editor.skills = agent ? agent_namespaces_skills(manager, namespace_id, agent->id) : 0;
+    const Agent_Skill_Set *attached = agent ? agent_namespaces_skills(manager, namespace_id, agent->id) : NULL;
+    agent_editor.skills = attached ? *attached : (Agent_Skill_Set){0};
     agent_editor.template_choice = TEMPLATE_NONE;
     agent_editor.auto_claim_todos = agent && agent->auto_claim_todos;
     agent_editor.id = agent ? agent->id : 0;
@@ -2919,8 +2924,7 @@ static void submit_editor(void) {
         queued.compact_threshold = threshold;
         queued.auto_claim_todos = agent_editor.auto_claim_todos;
         queued.initial_prompt = agent_editor.initial_prompt;
-        queued.skills = agent_editor.skills;
-        queued.set_skills = true;
+        queued.skills = &agent_editor.skills;
         memcpy(queued.name, name.str, name.len);
 
         snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
@@ -3194,10 +3198,7 @@ static void draw_agent_delete(int bottom, bool accept) {
 }
 
 static int attached_skill_rows(void) {
-    int rows = 0;
-    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i)
-        if (agent_editor.skills & (1u << i)) ++rows;
-    return rows;
+    return (int)agent_editor.skills.count;
 }
 
 static void skill_description(const char *text, int x, int center, int width) {
@@ -3220,18 +3221,20 @@ static void draw_attached_skills(int x, int y, int width, bool controls) {
         agent_editor.skill_scroll = 0;
     }
     y += SKILLS_HEADER_HEIGHT;
-    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
-        if (!(agent_editor.skills & (1u << i))) continue;
+    for (uint32_t i = 0; i < agent_editor.skills.count; ++i) {
+        const char *id = agent_editor.skills.ids[i];
+        const Agent_Skill *skill = catalog_skill(id);
         Rectangle row = {x, y, width, SKILL_ROW_HEIGHT};
         bool hover = control_hover(row, controls);
         if (hover) DrawRectangleRec(row, clanker_gruber.hover);
         int cy = y + SKILL_ROW_HEIGHT / 2, name_width = width * 42 / 100;
-        fitted_label(agent_skills[i].name, x + 3, cy, name_width - 8, SMALL_TEXT_SIZE, clanker_gruber.accent);
-        skill_description(skill_content[i].description ? skill_content[i].description : "Skill file could not be read.", x + name_width, cy, width - name_width - 24);
+        fitted_label(id, x + 3, cy, name_width - 8, SMALL_TEXT_SIZE, skill ? clanker_gruber.accent : error_color);
+        skill_description(skill ? skill->content.description : "Skill file is missing or could not be read.",
+                          x + name_width, cy, width - name_width - 24);
         label("\xc3\x97", right - 16, cy, SMALL_TEXT_SIZE, hover ? error_color : clanker_gruber.muted);
         DrawLine(x, y + SKILL_ROW_HEIGHT - 1, right, y + SKILL_ROW_HEIGHT - 1, clanker_gruber.border);
-        if (click(hover)) agent_editor.skills &= ~(1u << i);
         y += SKILL_ROW_HEIGHT;
+        if (click(hover)) agent_skill_set_remove(&agent_editor.skills, i--);
     }
 }
 
@@ -3264,10 +3267,12 @@ static void draw_skill_picker(int bottom, bool controls) {
                  "Find a skill", search, controls, controls, true);
     Aids_String_Slice query = aids_string_slice_from_cstr(agent_editor.skill_search);
     aids_string_slice_trim(&query);
-    size_t matches[AGENT_SKILL_COUNT], count = 0;
-    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
-        if (!(agent_editor.skills & (1u << i)) && skill_content[i].text &&
-            (skill_matches(agent_skills[i].name, query) || skill_matches(skill_content[i].description, query))) matches[count++] = i;
+    size_t matches[AGENT_SKILL_LIMIT], count = 0, available = 0;
+    for (size_t i = 0; i < skill_catalog_count; ++i) {
+        const Agent_Skill *skill = &skill_catalog[i];
+        if (agent_skill_set_has(&agent_editor.skills, skill->id)) continue;
+        ++available;
+        if (skill_matches(skill->id, query) || skill_matches(skill->content.description, query)) matches[count++] = i;
     }
     int footer_y = y + height - footer;
     int results_y = (int)(search.y + search.height) + search_gap;
@@ -3278,23 +3283,24 @@ static void draw_skill_picker(int bottom, bool controls) {
     agent_editor.skill_scroll = clamp(agent_editor.skill_scroll, 0,
                                      full_height > results.height ? full_height - (int)results.height : 0);
     BeginScissorMode((int)results.x, (int)results.y, (int)results.width, (int)results.height);
-    if (!count) label(agent_editor.skills == AGENT_SKILL_MASK ? "All skills attached." : "No matching skills.",
+    if (!count) label(!available && skill_catalog_count ? "All skills attached." :
+                      skill_catalog_count ? "No matching skills." : "No skills found.",
                       (int)results.x + 4, (int)results.y + 16, SMALL_TEXT_SIZE, clanker_gruber.muted);
     for (size_t i = 0; i < count; ++i) {
-        const Agent_Content_Entry *skill = &agent_skills[matches[i]];
+        const Agent_Skill *skill = &skill_catalog[matches[i]];
         Rectangle row = {results.x, results.y + (int)i * SKILL_RESULT_HEIGHT - agent_editor.skill_scroll,
                          results.width - 6, SKILL_RESULT_HEIGHT};
         bool hover = control_hover(row, inside);
         if (hover) DrawRectangleRec(row, clanker_gruber.hover);
-        fitted_label(skill->name, (int)row.x + 4, (int)row.y + 11, (int)row.width - 26,
+        fitted_label(skill->id, (int)row.x + 4, (int)row.y + 11, (int)row.width - 26,
                      LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.text);
-        skill_description(skill_content[matches[i]].description, (int)row.x + 4, (int)row.y + 30, (int)row.width - 26);
+        skill_description(skill->content.description, (int)row.x + 4, (int)row.y + 30, (int)row.width - 26);
         label("+", (int)(row.x + row.width - 18), (int)row.y + SKILL_RESULT_HEIGHT / 2,
               LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.muted);
         DrawLine((int)row.x, (int)(row.y + row.height - 1), (int)(row.x + row.width),
                  (int)(row.y + row.height - 1), clanker_gruber.border);
         if (click(hover)) {
-            agent_editor.skills |= 1u << matches[i];
+            agent_skill_set_add(&agent_editor.skills, skill->id);
             agent_editor.skill_search_edit.focused = true;
         }
     }

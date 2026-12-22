@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 33u
+#define AGENT_MANAGER_STATE_VERSION 34u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -22,8 +22,6 @@
 #define AGENT_MESSAGE_CAP 4097
 #define AGENT_INITIAL_PROMPT_CAP AGENT_MESSAGE_CAP
 #define AGENT_PRESET_LIMIT 16
-#define AGENT_SKILL_COUNT 7
-#define AGENT_SKILL_MASK ((1u << AGENT_SKILL_COUNT) - 1u)
 #define AGENT_STATUS_CAP 160
 
 /* Status and transcript values shared by the manager and chat UI. */
@@ -171,11 +169,9 @@ typedef struct {
     uint64_t history_revision; // Rewind the snapshot if a committed event changed.
     uint32_t auto_claim_todos; // CREATE/EDIT: whether to pick up project work when idle.
     const char *initial_prompt; // NULL preserves instructions on edit. Empty clears them.
-    uint32_t skills, set_skills; // CREATE/EDIT: set_skills replaces the attached catalog entries.
+    const Agent_Skill_Set *skills; // Borrowed. CREATE/EDIT: NULL keeps no skills on create and preserves them on edit.
     uint32_t take_unsent; // Move a prompt that startup could not submit into the reply.
 } Agent_Request;
-
-extern const Agent_Content_Entry agent_skills[AGENT_SKILL_COUNT];
 
 typedef struct {
     char name[AGENT_NAME_CAP];
@@ -244,7 +240,7 @@ bool agent_namespaces_capture(Agent_Namespaces *, uint32_t ns, const char *name,
                               const void *data, size_t size, char *path, size_t capacity);
 const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint32_t id, size_t index);
 const char *agent_namespaces_initial_prompt(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
-uint32_t agent_namespaces_skills(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
+const Agent_Skill_Set *agent_namespaces_skills(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *, uint32_t ns, size_t *count);
 /* Replace history with the committed delta and live text. False means a
  * snapshot allocation failed; the command may already have run. */

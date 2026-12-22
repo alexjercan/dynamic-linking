@@ -1,7 +1,7 @@
 """Exercise the in-process Agents manager and live Clanker reloads under Xvfb."""
 
 from contextlib import contextmanager
-from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, sizeof
+from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, c_void_p, sizeof
 import os
 from pathlib import Path
 import re
@@ -47,7 +47,7 @@ class Request(Structure):
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
                 ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p),
-                ("skills", c_uint32), ("set_skills", c_uint32), ("take_unsent", c_uint32)]
+                ("skills", c_void_p), ("take_unsent", c_uint32)]
 
 
 class Summary(Structure):

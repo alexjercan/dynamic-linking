@@ -663,26 +663,29 @@ static bool read_todo_filter(Json *args, size_t count, Todo_Filter *filter) {
     return known == count;
 }
 
-static const char *list_skills(Json *result, uint32_t attached, const char *resources) {
+static const char *list_skills(Json *result, const Agent_Skill_Set *attached, const char *resources) {
+    static char missing[AGENT_SKILL_ID_CAP * 2 + 64];
     Json *skills = json_object_new_array();
     if (!skills) return "Could not allocate the attached skill list.";
     if (json_object_object_add(result, OUT_SKILLS, skills) != 0) {
         json_object_put(skills);
         return "Could not allocate the attached skill list.";
     }
-    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
-        if (!(attached & (1u << i))) continue;
-        const Agent_Content_Entry *skill = &agent_skills[i];
+    for (uint32_t i = 0; attached && i < attached->count; ++i) {
+        const char *skill = attached->ids[i];
         Agent_Content content = {0};
-        if (!agent_content_read(resources, skill->id, true, &content)) return "Could not load an attached SKILL.md.";
+        if (!agent_content_read(resources, skill, true, &content)) {
+            snprintf(missing, sizeof missing, "Attached skill %s is missing or invalid: skills/%s/SKILL.md.", skill, skill);
+            return missing;
+        }
         Json *item = json_object_new_object();
         if (!item || json_object_array_add(skills, item) != 0) {
             json_object_put(item);
             agent_content_clear(&content);
             return "Could not allocate the attached skill list.";
         }
-        put_string(item, RPC_ID, skill->id);
-        put_string(item, MCP_NAME, skill->name);
+        put_string(item, RPC_ID, skill);
+        put_string(item, MCP_NAME, skill);
         put_string(item, OUT_DESCRIPTION, content.description);
         put_string(item, OUT_PLAYBOOK, content.text);
         agent_content_clear(&content);
@@ -713,7 +716,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     } else if (strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) == 0) {
         if (count) goto invalid;
         const char *resources;
-        uint32_t attached = agent_mcp_skills(manager, caller, &resources);
+        const Agent_Skill_Set *attached = agent_mcp_skills(manager, caller, &resources);
         data = json_object_new_object();
         error = data ? list_skills(data, attached, resources) : "Could not allocate the attached skill list.";
     } else if (strcmp(name, MCP_SEND) == 0) {

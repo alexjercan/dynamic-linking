@@ -3,13 +3,20 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 from test_chat import GET, LIST, chat_window, launches, request, until
 from test_mcp import CREATE_AGENT, EDIT_AGENT, LIST_SKILLS, Mcp, PI
 from test_workspace import start, state_file
 
-ATTACHED = ["project-todos", "browser-design-review", "background-jobs"]
+# The picker lists packaged and user skills sorted by ID. The test owns both folders, so
+# shipped skill changes do not move picker rows. background-jobs sorts third, and seven
+# skills make the result list scroll.
+PACKAGED_SKILLS = ["background-jobs", "code-review", "handoff", "release-notes"]
+USER_SKILLS = ["api-checklist", "api-design", "workflow-notes"]
+ATTACHED = ["api-checklist", "api-design", "background-jobs"]
+LAST = "workflow-notes"
 REVIEWER = "This review prompt comes from an edited Markdown file."
 
 
@@ -22,6 +29,14 @@ def test_skills(work, display, state_home):
     skill = ("---\nname: background-jobs\ndescription: Check long-running commands with custom proof.\n---\n"
              "\nFirst custom playbook.\n")
     override.write_text(skill)
+    packaged = work / "skills"
+    shutil.rmtree(packaged)
+    for root, names in ((packaged, PACKAGED_SKILLS), (config / "clanker" / "skills", USER_SKILLS)):
+        for name in names:
+            folder = root / name
+            folder.mkdir(parents=True, exist_ok=True)
+            if not (folder / "SKILL.md").exists():
+                (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Skill {name}.\n---\n\nUse {name}.\n")
     prompt = config / "clanker" / "prompts" / "reviewer.md"
     prompt.parent.mkdir(parents=True)
     prompt.write_text(REVIEWER + "\n")
@@ -112,7 +127,7 @@ def test_skills(work, display, state_home):
 
         def remove_two():
             click(929, 115)
-            click(330, 467)  # Remove Project to-dos by clicking the row.
+            click(330, 467)  # Remove the first skill by clicking the row.
             click(774, 497)  # Remove Background jobs by clicking its X.
 
         remove_two()
@@ -135,7 +150,7 @@ def test_skills(work, display, state_home):
         click(480, 437)  # The last skill is accessible after scrolling the results.
         click(645, 481)
         click(755, 558)
-        until(lambda: [skill["id"] for skill in skills(other_mcp)] == ["project-cleanup"], "attach a scrolled result")
+        until(lambda: [skill["id"] for skill in skills(other_mcp)] == [LAST], "attach a scrolled result")
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
 
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
@@ -170,14 +185,24 @@ def test_skills(work, display, state_home):
     saved = {agent["id"]: agent for agent in json.loads(state_file(state_home, work).read_text())["agents"]}
     assert saved[owner]["skills"] == [ATTACHED[1]]
     assert saved[owner]["initialPrompt"]["text"].startswith(REVIEWER)
-    assert saved[other]["skills"] == ["project-cleanup"]
+    assert saved[other]["skills"] == [LAST]
     assert saved[short]["initialPrompt"]["text"] == "\n".join(lines)
-    assert saved[short]["skills"] == ["project-cleanup"]
+    assert saved[short]["skills"] == [LAST]
 
     with start(work, display, "resume-skills", state_home, config_home=config):
         request(build, GET, owner)
         owner_mcp = Mcp(build, resume_index, "codex")
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
+
+    # A saved agent keeps a skill whose folder is gone. The workspace still loads,
+    # and list_skills names the missing skill.
+    (config / "clanker" / "skills" / ATTACHED[1] / "SKILL.md").unlink()
+    missing_index = len(launches(build))
+    with start(work, display, "missing-skill", state_home, config_home=config):
+        assert request(build, GET, owner).ok
+        owner_mcp = Mcp(build, missing_index, "codex")
+        error = owner_mcp.tool(LIST_SKILLS, {}, error=True)
+        assert "api-design is missing" in error, error
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 #include "agent_manager.h"
 
 #include <gio/gio.h>
+#include <stdio.h>
 #include <string.h>
 
 #define CONFIG_APPLICATION "clanker"
@@ -17,16 +18,6 @@
 
 const Agent_Content_Entry agent_prompt_templates[] = {
     {"planner", "Planner"}, {"worker", "Worker"}, {"reviewer", "Reviewer"},
-};
-
-const Agent_Content_Entry agent_skills[] = {
-    {"project-todos", "Project to-dos"},
-    {"browser-design-review", "Browser design review"},
-    {"background-jobs", "Background jobs"},
-    {"review-findings", "Review findings"},
-    {"delegation", "Delegation"},
-    {"proof-of-work", "Proof of work"},
-    {"project-cleanup", "Project cleanup"},
 };
 
 static GFileInputStream *open_content(const char *path, GError **error) {
@@ -96,6 +87,111 @@ bool agent_content_read(const char *resources, const char *id, bool skill, Agent
     if (!*text) return false;
     content->text = g_strdup(text);
     return true;
+}
+
+bool agent_skill_id_valid(const char *id) {
+    size_t length = 0;
+    while (length < AGENT_SKILL_ID_CAP && id[length]) ++length;
+    if (!length || length == AGENT_SKILL_ID_CAP || id[0] == '-' || id[length - 1] == '-') return false;
+    for (size_t i = 0; i < length; ++i) {
+        char c = id[i];
+        if (c == '-' && id[i + 1] == '-') return false;
+        if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return false;
+    }
+    return true;
+}
+
+bool agent_skill_set_has(const Agent_Skill_Set *set, const char *id) {
+    for (uint32_t i = 0; i < set->count && i < AGENT_SKILL_LIMIT; ++i)
+        if (!strncmp(set->ids[i], id, AGENT_SKILL_ID_CAP)) return true;
+    return false;
+}
+
+bool agent_skill_set_valid(const Agent_Skill_Set *set) {
+    if (set->count > AGENT_SKILL_LIMIT) return false;
+    for (uint32_t i = 0; i < set->count; ++i) {
+        if (!agent_skill_id_valid(set->ids[i])) return false;
+        for (uint32_t j = 0; j < i; ++j)
+            if (!strcmp(set->ids[i], set->ids[j])) return false;
+    }
+    return true;
+}
+
+bool agent_skill_set_add(Agent_Skill_Set *set, const char *id) {
+    if (set->count >= AGENT_SKILL_LIMIT || !agent_skill_id_valid(id) || agent_skill_set_has(set, id)) return false;
+    g_strlcpy(set->ids[set->count++], id, AGENT_SKILL_ID_CAP);
+    return true;
+}
+
+void agent_skill_set_remove(Agent_Skill_Set *set, uint32_t index) {
+    if (index >= set->count) return;
+    memmove(set->ids[index], set->ids[index + 1], (set->count - index - 1) * sizeof set->ids[0]);
+    memset(set->ids[--set->count], 0, sizeof set->ids[0]);
+}
+
+static int compare_skills(const void *a, const void *b) {
+    return strcmp(((const Agent_Skill *)a)->id, ((const Agent_Skill *)b)->id);
+}
+
+/* Add the skill folder names under root. A missing folder has no skills. */
+static const char *find_skills(const char *root, Agent_Skill *skills, size_t *count) {
+    g_autoptr(GError) error = NULL;
+    GDir *dir = g_dir_open(root, 0, &error);
+    if (!dir) return g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT) ? NULL : "Could not open a skills folder.";
+    const char *problem = NULL;
+    for (const char *name; (name = g_dir_read_name(dir));) {
+        g_autofree char *file = g_build_filename(root, name, SKILL_FILENAME, NULL);
+        if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) continue;
+        if (!agent_skill_id_valid(name)) {
+            if (!problem) problem = "A skill folder name is not a valid skill ID.";
+            continue;
+        }
+        bool known = false;
+        for (size_t i = 0; i < *count && !known; ++i) known = !strcmp(skills[i].id, name);
+        if (known) continue;
+        if (*count == AGENT_SKILL_LIMIT) {
+            if (!problem) problem = "There are more skills than Clanker can list.";
+            break;
+        }
+        g_strlcpy(skills[(*count)++].id, name, AGENT_SKILL_ID_CAP);
+    }
+    g_dir_close(dir);
+    return problem;
+}
+
+const char *agent_skills_load(const char *resources, Agent_Skill *skills, size_t *count) {
+    agent_skills_clear(skills, count);
+    g_autofree char *user = g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, SKILLS_DIRECTORY, NULL);
+    g_autofree char *packaged = g_build_filename(resources, SKILLS_DIRECTORY, NULL);
+    const char *problem = find_skills(user, skills, count);
+    const char *packaged_problem = find_skills(packaged, skills, count);
+    if (!problem) problem = packaged_problem;
+    if (*count > 1) qsort(skills, *count, sizeof *skills, compare_skills);
+    static char unreadable[AGENT_SKILL_ID_CAP + 48];
+    size_t kept = 0;
+    for (size_t i = 0; i < *count; ++i) {
+        Agent_Skill skill = skills[i];
+        skill.content = (Agent_Content){0};
+        if (!agent_content_read(resources, skill.id, true, &skill.content)) {
+            if (!problem) {
+                snprintf(unreadable, sizeof unreadable, "Could not load %s/" SKILL_FILENAME ".", skill.id);
+                problem = unreadable;
+            }
+            continue;
+        }
+        skills[kept++] = skill;
+    }
+    for (size_t i = kept; i < *count; ++i) skills[i] = (Agent_Skill){0};
+    *count = kept;
+    return problem;
+}
+
+void agent_skills_clear(Agent_Skill *skills, size_t *count) {
+    for (size_t i = 0; i < *count; ++i) {
+        agent_content_clear(&skills[i].content);
+        skills[i] = (Agent_Skill){0};
+    }
+    *count = 0;
 }
 
 static char *user_prompts_directory(void) {

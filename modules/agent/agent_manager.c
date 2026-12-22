@@ -51,6 +51,7 @@
 #define PROMPT_NOT_SENT "Agent is not ready to accept a prompt"
 #define INVALID_AGENT_NAME "Enter a non-blank name on one line."
 #define INVALID_AGENT_CONFIG "Invalid agent configuration"
+#define INVALID_SKILLS "Invalid attached skills."
 #define AGENT_LIMIT_REACHED "Agent limit reached"
 #define AGENT_ALLOCATION_FAILED "Could not allocate agent"
 #define UNKNOWN_AGENT "Unknown agent"
@@ -190,7 +191,7 @@ typedef struct {
     bool start_on_select;
     char session_id[AGENT_SESSION_CAP];
     char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
-    uint32_t skills;
+    Agent_Skill_Set skills;
     uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
     char *unsent_prompt; // User prompt that startup could not submit; returned to the composer.
@@ -1350,7 +1351,7 @@ static const char *validate_create(const Agent_Manager *manager, const Agent_Req
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
-    if (r->skills & ~AGENT_SKILL_MASK) return "Invalid attached skills.";
+    if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
     return NULL;
 }
 
@@ -1373,7 +1374,7 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     set_config(a, r);
     set_threshold(a, r->compact_threshold);
     set_initial_prompt(a, r->initial_prompt);
-    a->skills = r->skills;
+    if (r->skills) a->skills = *r->skills;
     a->info.auto_claim_todos = r->auto_claim_todos != 0;
     status(a, AGENT_STATUS_STOPPED);
     return a;
@@ -1386,7 +1387,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
-    if (r->skills & ~AGENT_SKILL_MASK) return "Invalid attached skills.";
+    if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
     bool restart = config_changed(a, r);
     if (restart && (a->info.busy || a->question.id || a->opening_prompt))
         return "Cannot change configuration while the agent is working or waiting for an answer.";
@@ -1397,7 +1398,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     set_name(a, name);
     set_threshold(a, r->compact_threshold);
     set_initial_prompt(a, r->initial_prompt);
-    if (r->set_skills) a->skills = r->skills;
+    if (r->skills) a->skills = *r->skills;
     a->info.auto_claim_todos = r->auto_claim_todos != 0;
     a->todo_dispatch_failed = false;
     if (restart) {
@@ -1592,10 +1593,10 @@ bool agent_mcp_get(Agent_Manager *manager, uint32_t id, Agent_Summary *summary) 
     return true;
 }
 
-uint32_t agent_mcp_skills(Agent_Manager *manager, uint32_t caller, const char **resources) {
+const Agent_Skill_Set *agent_mcp_skills(Agent_Manager *manager, uint32_t caller, const char **resources) {
     const Agent *agent = find_agent(&manager->agents, caller);
     *resources = manager->resources;
-    return agent ? agent->skills : 0;
+    return agent ? &agent->skills : NULL;
 }
 
 const char *agent_mcp_edit(Agent_Manager *manager, const Agent_Request *r) {
@@ -1936,15 +1937,13 @@ static bool load_skills(Agent *a, Json *entry) {
     Json *skills;
     if (!json_object_object_get_ex(entry, STATE_SKILLS, &skills)) return true;
     if (!json_object_is_type(skills, json_type_array) ||
-        json_object_array_length(skills) > AGENT_SKILL_COUNT) return false;
+        json_object_array_length(skills) > AGENT_SKILL_LIMIT) return false;
+    // Keep IDs whose folder is gone. list_skills reports them when the agent asks.
     for (size_t i = 0; i < json_object_array_length(skills); ++i) {
         const char *id;
         size_t length;
-        if (!read_string(json_object_array_get_idx(skills, i), &id, &length)) return false;
-        size_t index = 0;
-        while (index < AGENT_SKILL_COUNT && strcmp(id, agent_skills[index].id)) ++index;
-        if (index == AGENT_SKILL_COUNT || (a->skills & (1u << index))) return false;
-        a->skills |= 1u << index;
+        if (!read_string(json_object_array_get_idx(skills, i), &id, &length) || length >= AGENT_SKILL_ID_CAP ||
+            !agent_skill_set_add(&a->skills, id)) return false;
     }
     return true;
 }
@@ -2047,13 +2046,12 @@ static bool save_prompt_presets(Json *state, const Agent_Manager *manager) {
     return put(state, STATE_PROMPT_PRESETS, presets);
 }
 
-static bool save_skills(Json *entry, uint32_t attached) {
-    if (!attached) return true;
+static bool save_skills(Json *entry, const Agent_Skill_Set *attached) {
+    if (!attached->count) return true;
     Json *skills = json_object_new_array();
     if (!skills) return false;
-    for (size_t i = 0; i < AGENT_SKILL_COUNT; ++i) {
-        if (!(attached & (1u << i))) continue;
-        Json *id = json_object_new_string(agent_skills[i].id);
+    for (uint32_t i = 0; i < attached->count; ++i) {
+        Json *id = json_object_new_string(attached->ids[i]);
         if (!id || json_object_array_add(skills, id) != 0) {
             json_object_put(id);
             json_object_put(skills);
@@ -2079,7 +2077,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_TOOL_SERIAL, json_object_new_uint64(a->tool_serial)) &&
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
         save_initial_prompt(entry, a) &&
-        save_skills(entry, a->skills) &&
+        save_skills(entry, &a->skills) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
                      put(entry, STATE_SESSION, json_object_new_boolean(false))) &&
         json_object_array_add(agents, entry) == 0) return true;
@@ -2376,9 +2374,9 @@ const char *agent_namespaces_initial_prompt(const Agent_Namespaces *spaces, uint
     return agent ? agent->initial_prompt : "";
 }
 
-uint32_t agent_namespaces_skills(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
+const Agent_Skill_Set *agent_namespaces_skills(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
     const Agent *agent = namespace_agent(spaces, ns, id);
-    return agent ? agent->skills : 0;
+    return agent ? &agent->skills : NULL;
 }
 
 const Agent_Prompt_Preset *agent_namespaces_presets(const Agent_Namespaces *spaces, uint32_t ns, size_t *count) {

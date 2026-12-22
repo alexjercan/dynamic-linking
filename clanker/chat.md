@@ -48,6 +48,16 @@ selection for that agent.
 Skills and instruction templates are independent. Agents can read their
 attached playbooks with the Clanker MCP tool `list_skills`.
 
+The picker lists every `<id>/SKILL.md` it finds in the shipped skills
+folder and in the user skills folder (see below), sorted by ID, up to 32
+skills. A skill ID is its folder name: lowercase letters, digits and
+single hyphens. The frontmatter `name` must match it. To add a skill, add
+a folder with a `SKILL.md`. To remove one, delete its folder.
+
+An agent keeps the IDs of its attached skills. If a skill folder is gone,
+the editor shows that skill in red, and `list_skills` returns an error
+that names the missing skill. Remove it in Edit Agent.
+
 ### Edit the shipped files
 
 The app ships skills in `share/clanker/skills/<id>/SKILL.md` and the
@@ -63,7 +73,7 @@ directory. You can edit those files or add your own `.md` files there.
 [GLib configuration directory](https://docs.gtk.org/glib/func.get_user_config_dir.html)
 
 Open the **Template** dropdown or the skill picker again to see file
-changes. The MCP tool reads the current skill files each time it runs.
+changes, including new or deleted skill folders. The MCP tool reads the current skill files each time it runs.
 Agents keep their own copies of any prompt they have already saved.
 
 ## File attachments and previews
