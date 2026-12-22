@@ -20,6 +20,8 @@
 #define FRAME_STALL "build/frame-stall-ms"
 
 static int64_t left_clicks;
+// Longest module update and test request since the last composer probe.
+static int64_t max_update_us;
 
 /* Simulate a slow frame: sleep for the milliseconds in FRAME_STALL. */
 static void stall_frame(void) {
@@ -123,6 +125,8 @@ static void probe_composer(void) {
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
     probe_int(result, "left_clicks", left_clicks);
+    probe_int(result, "max_update_us", max_update_us);
+    max_update_us = 0;
     probe_int(result, "ui_persist_calls", ui_persist_calls);
     probe_int(result, "persist_calls", __atomic_load_n(&persist_calls, __ATOMIC_RELAXED));
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
@@ -190,10 +194,13 @@ static void test_update(float delta_seconds) {
         ui_thread_known = true;
     }
     stall_frame();
+    double started = GetTime();
     agents_module()->update(delta_seconds);
     if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) ++left_clicks;
     if (manager) {
         pump_test_request();
+        int64_t spent = (int64_t)((GetTime() - started) * 1e6);
+        if (spent > max_update_us) max_update_us = spent;
         probe_job_panel();
         probe_composer();
     }

@@ -56,7 +56,9 @@ def test_input_latch(work, display, state_home):
             done = wait(lambda c: c["left_clicks"] - before >= TAPS, f"{TAPS} clicks with {stall} ms frames")
             results[stall] = done["left_clicks"] - before
             assert results[stall] == TAPS, results
-            # Return focus to the composer for the next round.
+            # Return focus to the composer for the next round. Read its position now:
+            # a startup status row can move the composer after the agent is created.
+            state = composer()
             xdo("mousemove", "--window", window, str(state["field_x"]), str(state["send_y"]))
             xdo("click", "1")
             wait(lambda c: c["focused"], "composer focus again")

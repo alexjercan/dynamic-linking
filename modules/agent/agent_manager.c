@@ -2171,21 +2171,7 @@ failed:
     return NULL;
 }
 
-static void agent_manager_tick(Agent_Manager *manager) {
-    int64_t now = now_ms();
-    Agent **items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
-    agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
-    agent_reviews_tick(manager->reviews, now, deliver_review_comment, manager);
-    items = (Agent **)manager->agents.items;
-    for (size_t i = 0; i < manager->agents.count; ++i) {
-        background_tick(&items[i]->background, now);
-        auto_compact_agent(items[i]);
-        deliver_message(items[i]);
-        // Wake only at an idle boundary. Do not interrupt a turn or a user question.
-        deliver_background_notice(items[i]);
-        dispatch_todo(items[i], now);
-    }
+static void reap_due_agents(Agent_Manager *manager, int64_t now) {
     Child **link = &manager->retired;
     while (*link) {
         Child *child = *link;
@@ -2203,6 +2189,24 @@ static void agent_manager_tick(Agent_Manager *manager) {
             link = &child->next;
         }
     }
+}
+
+static void agent_manager_tick(Agent_Manager *manager) {
+    int64_t now = now_ms();
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
+    agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
+    agent_reviews_tick(manager->reviews, now, deliver_review_comment, manager);
+    items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        background_tick(&items[i]->background, now);
+        auto_compact_agent(items[i]);
+        deliver_message(items[i]);
+        // Wake only at an idle boundary. Do not interrupt a turn or a user question.
+        deliver_background_notice(items[i]);
+        dispatch_todo(items[i], now);
+    }
+    reap_due_agents(manager, now);
 }
 
 static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *request,
@@ -2302,6 +2306,7 @@ typedef struct {
 
 struct Agent_Namespaces {
     Aids_Array folders;
+    Aids_Array closing; // Agent_Manager * of closed folders whose children still shut down.
     char resources[PATH_MAX];
     uint32_t launch, active;
     Agent_Browser *browser;
@@ -2487,6 +2492,7 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         return NULL;
     }
     aids_array_init(&spaces->folders, sizeof(Namespace));
+    aids_array_init(&spaces->closing, sizeof(Agent_Manager *));
     Agent_Workspace store;
     Json *document, *folders;
     bool ok = catalog_read(&store, &document, &folders);
@@ -2548,18 +2554,53 @@ failed:
     return NULL;
 }
 
+static void finish_closing(Agent_Manager *manager) {
+    reap_stopped_agents(manager);
+    free_manager(manager);
+}
+
+// Wait out the grace period of one closing folder. Use only when its lock is needed again.
+static void finish_closing_path(Agent_Namespaces *spaces, const char *path) {
+    Agent_Manager **items = (Agent_Manager **)spaces->closing.items;
+    for (size_t i = 0; i < spaces->closing.count; ++i) {
+        if (strcmp(items[i]->cwd, path)) continue;
+        int64_t last = now_ms();
+        for (Child *child = items[i]->retired; child; child = child->next)
+            if (child->kill_at > last) last = child->kill_at;
+        int64_t remaining = last - now_ms();
+        if (remaining > 0) platform_sleep_ms((uint32_t)remaining);
+        finish_closing(items[i]);
+        items[i] = items[--spaces->closing.count];
+        return;
+    }
+}
+
+static void tick_closing(Agent_Namespaces *spaces) {
+    int64_t now = now_ms();
+    Agent_Manager **items = (Agent_Manager **)spaces->closing.items;
+    for (size_t i = 0; i < spaces->closing.count;) {
+        reap_due_agents(items[i], now);
+        if (items[i]->retired) { ++i; continue; }
+        free_manager(items[i]);
+        items[i] = items[--spaces->closing.count];
+    }
+}
+
 void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     if (!spaces) return;
     agent_browser_close(spaces->browser);
     bool children = false;
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         children |= agent_manager_stop(namespace_at(spaces, id)->manager);
-    if (children) wait_for_provider_shutdown();
+    if (children || spaces->closing.count) wait_for_provider_shutdown();
     for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
         Namespace *folder = namespace_at(spaces, id);
         agent_manager_finish(folder->manager);
         free(folder->path);
     }
+    Agent_Manager **closing = (Agent_Manager **)spaces->closing.items;
+    for (size_t i = 0; i < spaces->closing.count; ++i) finish_closing(closing[i]);
+    aids_array_free(&spaces->closing);
     aids_array_free(&spaces->folders);
     free(spaces);
 }
@@ -2569,6 +2610,7 @@ void agent_namespaces_tick(Agent_Namespaces *spaces) {
         Agent_Manager *manager = namespace_at(spaces, id)->manager;
         if (manager) agent_manager_tick(manager);
     }
+    tick_closing(spaces);
     agent_browser_tick(spaces->browser, spaces, now_ms());
 }
 
@@ -2605,6 +2647,7 @@ static const char *namespace_add(Agent_Namespaces *spaces, const char *path) {
     Namespace *known = namespace_at(spaces, namespace_find(spaces, canonical));
     if (known && !known->closed) return "Folder is already in the sidebar.";
     if (!known && spaces->folders.count >= NAMESPACE_LIMIT) return "The folder catalog is full.";
+    finish_closing_path(spaces, canonical);
     Agent_Manager *manager = agent_manager_create(canonical, spaces->resources);
     if (!manager) return "Could not open the folder's agent state. See the terminal.";
     if (known) {
@@ -2653,11 +2696,12 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
     if (!confirmed && namespace_running(folder)) return "Confirm before stopping running agents.";
     Agent_Manager *manager = folder->manager;
     if (manager) {
+        // Reserve the slot first so that a stopped folder always has an owner.
+        Agent_Manager *slot = NULL;
+        if (aids_array_append(&spaces->closing, &slot) != AIDS_OK)
+            return "Could not allocate the folder shutdown. The folder remains open.";
+        --spaces->closing.count;
         stop_namespace_agents(manager);
-        if (manager->retired) {
-            wait_for_provider_shutdown();
-            reap_stopped_agents(manager);
-        }
         drop_namespace_peer_queues(manager);
         if (!save_state(manager)) return "Could not save agent state. The folder remains open.";
     }
@@ -2665,7 +2709,8 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
     if (!catalog_close_folder(spaces, folder, clear_selection)) return "Could not save the folder's closed state.";
     if (manager) {
         agent_mcp_http_close(manager->mcp);
-        free_manager(manager);
+        // Stopped providers get their grace period in agent_namespaces_tick, not on this frame.
+        ((Agent_Manager **)spaces->closing.items)[spaces->closing.count++] = manager;
     }
     folder->manager = NULL;
     folder->closed = true;
