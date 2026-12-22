@@ -132,6 +132,18 @@ static void probe_composer(void) {
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
     probe_int(result, "send_y", cy);
     probe_int(result, "field_x", chat_margin + chat_width / 2);
+    // Center of the last visible transcript text row. Clicks there start a message selection.
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    struct json_object *text_row = NULL;
+    for (size_t i = transcript_rows.count; i-- > 0 && !text_row;) {
+        if (rows[i].kind != TRANSCRIPT_TEXT || !rows[i].glyph_count) continue;
+        Rectangle box = message_text_box(rows + i, chat_margin - transcript_scroll.offset + rows[i].y);
+        if (box.y < chat_margin) continue;
+        text_row = json_object_new_object();
+        probe_int(text_row, "x", (int)(box.x + ui(20)));
+        probe_int(text_row, "y", (int)(box.y + box.height / 2));
+    }
+    json_object_object_add(result, "transcript_text", text_row);
     json_object_object_add(result, "draft", json_object_new_string(builder_text(&draft)));
     json_object_object_add(result, "status", json_object_new_string(status ? status : ""));
     if (json_object_to_file(COMPOSER_REPLY_TEMP, result) == 0) rename(COMPOSER_REPLY_TEMP, COMPOSER_REPLY);

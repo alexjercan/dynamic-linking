@@ -5425,6 +5425,14 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     const Agent_Summary *agent = selected_agent();
     Text_Layout *layout = &composer_layout;
     layout->rect.x = chat_margin + COMPOSER_ICON_WIDTH;
+    // A click on the sidebar or transcript removes focus from the composer. Text typed after it
+    // goes back to the composer: no other text field is open outside a modal.
+    if (!modal && !action_pending() && chat_input_typed()) {
+        if (!showing_question) draft_edit.focused |= draft_enabled;
+        // With choices, an unfocused answer field means keyboard choice selection (Space toggles).
+        else if (view.question.items[question_page].freeform && !view.question.items[question_page].count)
+            question_edit.focused = true;
+    }
     Editor preview = draft_edit;
     Editor *editor = modal ? &preview : &draft_edit;
     int meta_bottom;

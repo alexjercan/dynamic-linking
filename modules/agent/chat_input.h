@@ -18,6 +18,8 @@ bool chat_input_key_latched(int key);
 bool chat_input_mouse_latched(int button);
 /* Position at the latched press of this frame. Returns false without one. */
 bool chat_input_press_position(Vector2 *position);
+/* True when text characters arrived for this frame (GetCharPressed has some). */
+bool chat_input_typed(void);
 
 /* Inline so test fixtures that redefine raylib input functions still apply. */
 static inline bool ui_key_pressed(int key) {

@@ -17,6 +17,7 @@ typedef struct {
 static GLFWwindow *window;
 static GLFWkeyfun previous_key;
 static GLFWmousebuttonfun previous_button;
+static GLFWcharfun previous_char;
 /* Callbacks add presses during the poll. Each frame delivers at most one press
  * per key and one mouse press, so a burst during a slow frame is spread over
  * the next frames instead of collapsing into one. */
@@ -25,6 +26,8 @@ static Input_Click clicks[INPUT_CLICK_QUEUE];
 static size_t click_head, click_count;
 static bool frame_keys[INPUT_KEY_LIMIT];
 static bool frame_click;
+/* Raylib queues the same characters in the same poll, so they are its queue for this frame. */
+static bool typed, frame_typed;
 static Input_Click frame_press;
 
 /* Raylib key and mouse button codes are GLFW codes. */
@@ -40,12 +43,20 @@ static void button_callback(GLFWwindow *source, int button, int action, int mods
     clicks[(click_head + click_count++) % INPUT_CLICK_QUEUE] = (Input_Click){button, GetMousePosition()};
 }
 
+static void char_callback(GLFWwindow *source, unsigned int codepoint) {
+    if (previous_char) previous_char(source, codepoint);
+    typed = true;
+}
+
 void chat_input_begin_frame(void) {
     // GetWindowHandle returns the native handle on Windows; the GL context names the GLFW window.
     if (!window && IsWindowReady() && (window = glfwGetCurrentContext())) {
         previous_key = glfwSetKeyCallback(window, key_callback);
         previous_button = glfwSetMouseButtonCallback(window, button_callback);
+        previous_char = glfwSetCharCallback(window, char_callback);
     }
+    frame_typed = typed;
+    typed = false;
     for (size_t key = 0; key < INPUT_KEY_LIMIT; ++key) {
         frame_keys[key] = key_queue[key] != 0;
         if (key_queue[key]) --key_queue[key];
@@ -65,10 +76,14 @@ void chat_input_release(void) {
         if (key != key_callback) glfwSetKeyCallback(window, key);
         GLFWmousebuttonfun button = glfwSetMouseButtonCallback(window, previous_button);
         if (button != button_callback) glfwSetMouseButtonCallback(window, button);
+        GLFWcharfun character = glfwSetCharCallback(window, previous_char);
+        if (character != char_callback) glfwSetCharCallback(window, character);
     }
     window = NULL;
     previous_key = NULL;
     previous_button = NULL;
+    previous_char = NULL;
+    typed = frame_typed = false;
     memset(key_queue, 0, sizeof key_queue);
     memset(frame_keys, 0, sizeof frame_keys);
     click_head = click_count = 0;
@@ -86,4 +101,8 @@ bool chat_input_mouse_latched(int button) {
 bool chat_input_press_position(Vector2 *position) {
     if (frame_click) *position = frame_press.position;
     return frame_click;
+}
+
+bool chat_input_typed(void) {
+    return frame_typed;
 }
