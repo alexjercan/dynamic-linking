@@ -42,7 +42,7 @@ this ID.
 
 ### Build from source
 
-`make run` builds the host and both extensions in `build/extensions`. The Nix
+`make run-clanker` builds the host and both extensions in `build/extensions`. The Nix
 package has them in `share/clanker/build/extensions`.
 
 ## Review a page

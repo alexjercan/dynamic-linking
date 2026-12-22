@@ -31,6 +31,7 @@ llvmPackages.stdenv.mkDerivation {
       ../../src
       ../../vendor/aids.h
       ./main.c
+      ./project.mk
     ];
   };
 

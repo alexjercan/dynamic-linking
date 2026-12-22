@@ -1,6 +1,6 @@
 # Clanker MCP
 
-Start Clanker from the repository root with `make run`, or register the Agents
+Start Clanker from the repository root with `make run-clanker`, or register the Agents
 module as described in [Chat with Clanker](chat.md). Create the first agent in
 that window. Only CLIs launched by this Agents module receive its MCP
 registration. The loader does not register Agents or start its listener.
