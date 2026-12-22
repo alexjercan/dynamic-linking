@@ -456,6 +456,7 @@ static void trim_transcript_rows(size_t count) {
 void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
+    chat_input_release();
     flush_draft();
     chat_settings_shutdown(&settings);
     close_enlarged_file();
@@ -497,6 +498,7 @@ bool clanker_chat_start_standalone(const char *resources) {
 }
 
 static void *reload_state(uint32_t *version) {
+    chat_input_release();
     flush_draft();
     agent_namespaces_suspend_reviews(manager);
     *version = AGENT_MANAGER_STATE_VERSION;
@@ -775,7 +777,7 @@ static bool append_dictation(const char *text) {
 }
 
 static bool dictation_shortcut_pressed(void) {
-    return (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_R);
+    return (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
 }
 
 static void toggle_dictation(void) {
@@ -964,9 +966,9 @@ static bool copy_transcript_text(Aids_String_Slice text) {
 }
 
 static bool handle_tool_output_copy(Aids_String_Slice text, Rectangle box, int top, int bottom) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     if (mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, box)) return false;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) copy_transcript_text(text);
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) copy_transcript_text(text);
     return true;
 }
 
@@ -1005,11 +1007,11 @@ static Rectangle message_copy_button(int y) {
 }
 
 static bool message_copy_input(Aids_String_Slice text, size_t byte, Rectangle button, int top, int bottom) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
     if (chat_modal_open() || under_toggle || transcript_scroll.over_resume ||
         mouse.y < top || mouse.y >= bottom || !CheckCollisionPointRec(mouse, button)) return false;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && copy_transcript_text(text)) {
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT) && copy_transcript_text(text)) {
         copied_message.byte = byte;
         copied_message.until = GetTime() + MESSAGE_COPY_FEEDBACK_SECONDS;
     }
@@ -1083,7 +1085,7 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
     int height = rows * detail_line + 2 * padding;
     if (draw && width > 0 && y + height > top && y < bottom) {
         Rectangle box = {left, y, width, height};
-        bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
+        bool under_toggle = !sidebar_open && CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle());
         bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
                      handle_tool_output_copy(body, box, top, bottom);
         over_message |= hover;
@@ -1255,7 +1257,7 @@ static const char *file_reference(struct json_object *paths, size_t i) {
 }
 
 static bool file_hover(Rectangle r, int top, int bottom, bool enabled) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     return enabled && mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, r);
 }
 
@@ -1580,7 +1582,7 @@ static int layout_file_row(struct json_object *paths, bool inline_preview, size_
     int selected = inline_preview ? 0 : state ? state->selected : -1;
     int x = chat_margin, right = x + chat_width, dy = 0;
     bool enabled = draw && !chat_modal_open() && !transcript_scroll.over_resume &&
-                   (sidebar_open || !CheckCollisionPointRec(GetMousePosition(), sidebar_toggle()));
+                   (sidebar_open || !CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle()));
     if (!inline_preview) {
         for (size_t i = 0; i < count; ++i) {
             const char *path = file_reference(paths, i);
@@ -1622,7 +1624,7 @@ static int layout_file_row(struct json_object *paths, bool inline_preview, size_
 
 static void draw_enlarged_file(int bottom) {
     if (!enlarged_file[0]) return;
-    if (IsKeyPressed(KEY_ESCAPE)) { close_enlarged_file(); return; }
+    if (ui_key_pressed(KEY_ESCAPE)) { close_enlarged_file(); return; }
     DrawRectangle(0, 0, GetScreenWidth(), bottom, Fade(clanker_gruber.bg, 0.9f));
     int margin = ui(CHAT_MARGIN), width = GetScreenWidth() - 2 * margin;
     int height = bottom - 2 * margin - ui(FILE_HEADER_HEIGHT);
@@ -1816,7 +1818,7 @@ static int draw_tool_meta(const Tool_Display *info, int right, int cy, int max_w
 }
 
 static bool tool_row_hover(Rectangle box, int top, int bottom) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
     return !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
            mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
@@ -1885,7 +1887,7 @@ static int layout_tool_row(Chat_Message message, Aids_String_Slice details, cons
     bool expandable = details.len != 0, expanded = expandable && tool_is_open(message.tool_serial);
     if (!draw) return height + (expanded ? layout_tool_details(details, info->diff, 0, top, bottom, false) : 0);
     Rectangle box = {chat_margin, y, chat_width, height};
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = tool_row_hover(box, top, bottom);
     if (hover && expandable) {
         over_message = true;
@@ -1921,13 +1923,13 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     const Tool_Group *group = &row->group;
     if (y + row->height <= top || y >= bottom) return;
     Rectangle box = {chat_margin, y, chat_width, row->height};
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(mouse, sidebar_toggle());
     bool hover = !chat_modal_open() && !under_toggle && !transcript_scroll.over_resume &&
                  mouse.y >= top && mouse.y < bottom && CheckCollisionPointRec(mouse, box);
     if (hover) {
         over_control = true;
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) toggle_group(group->serial, row->byte);
+        if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) toggle_group(group->serial, row->byte);
     }
     DrawRectangleRec(box, hover ? tool_hover : clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, tool_rule);
@@ -1994,7 +1996,7 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) transcript_scroll.dragging = false;
     if (!enabled) return false;
 
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = CheckCollisionPointRec(mouse, gutter);
     float wheel = hover || CheckCollisionPointRec(mouse, area) ? GetMouseWheelMove() : 0;
     const Rectangle *file_areas = (const Rectangle *)file_scroll_areas.items;
@@ -2005,7 +2007,7 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     if (editor_key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
 
     Rectangle thumb = scroll_thumb(track, content_height, transcript_scroll.offset, max_offset);
-    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
         transcript_scroll.dragging = true;
         transcript_scroll.grab = mouse.y >= thumb.y && mouse.y < thumb.y + thumb.height ?
                                  mouse.y - thumb.y : thumb.height / 2;
@@ -2027,9 +2029,9 @@ static Rectangle transcript_resume_button(Rectangle area) {
 }
 
 static bool resume_transcript_on_click(Rectangle button, int max_offset, bool enabled) {
-    if (!enabled || transcript_scroll.dragging || !button.width || !CheckCollisionPointRec(GetMousePosition(), button))
+    if (!enabled || transcript_scroll.dragging || !button.width || !CheckCollisionPointRec(ui_mouse_position(), button))
         return false;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) set_transcript_offset(max_offset, max_offset);
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) set_transcript_offset(max_offset, max_offset);
     return true;
 }
 
@@ -2277,9 +2279,9 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
         message_selection.dragging = false;
         return;
     }
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     int origin = (int)area.y - transcript_scroll.offset;
-    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool pressed = ui_mouse_pressed(MOUSE_BUTTON_LEFT);
     if (pressed) message_selection = (Message_Selection){0};
     if (enabled && transcript_rows.count && CheckCollisionPointRec(mouse, area)) {
         const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
@@ -2305,7 +2307,7 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
         editing.over_field |= message_selection.dragging;
     }
     bool editor_focused = view.question.id ? question_edit.focused : draft_edit.focused;
-    if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_C))
+    if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_C))
         copy_message_selection(row);
 }
 
@@ -2320,7 +2322,7 @@ static void draw_transcript(int top, int bottom) {
         return;
     }
     bool modal = chat_modal_open();
-    if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_O)) {
+    if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_O)) {
         all_tools_open = !all_tools_open;
         tool_override = 0;
         group_overrides.count = 0;
@@ -2331,7 +2333,7 @@ static void draw_transcript(int top, int bottom) {
     Rectangle gutter = {area.x + area.width, top, chat_margin, area.height};
     Rectangle track = {gutter.x + (chat_margin - ui(TRANSCRIPT_SCROLLBAR_WIDTH)) / 2, top,
                        ui(TRANSCRIPT_SCROLLBAR_WIDTH), area.height};
-    bool under_toggle = !sidebar_open && CheckCollisionPointRec(GetMousePosition(), sidebar_toggle());
+    bool under_toggle = !sidebar_open && CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle());
     bool active = update_transcript_scroll(area, gutter, track, transcript_height,
                                            !modal && (!under_toggle || transcript_scroll.dragging));
     Rectangle resume = transcript_resume_button(area);
@@ -2478,7 +2480,7 @@ static void fitted_label(const char *text, int x, int cy, int width, int size, C
 static const Rectangle *control_clip;
 
 static bool control_hover(Rectangle box, bool enabled) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = enabled && CheckCollisionPointRec(mouse, box) &&
                  (!control_clip || CheckCollisionPointRec(mouse, *control_clip));
     over_control |= hover;
@@ -2486,7 +2488,7 @@ static bool control_hover(Rectangle box, bool enabled) {
 }
 
 static bool click(bool hover) {
-    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    return hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
 }
 
 typedef enum { BUTTON_NORMAL, BUTTON_PRIMARY, BUTTON_DANGER, BUTTON_INACTIVE_PRIMARY } Button_Style;
@@ -2601,7 +2603,7 @@ static Editor_Actions draw_editor_confirmation(int bottom, bool accept, Editor_C
     if (info.error && *info.error)
         fitted_label(info.error, left, y + dialog_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
     Editor_Actions buttons = draw_editor_footer(dialog, bottom, info.button, BUTTON_DANGER, NULL, accept, info.ready);
-    buttons.cancel |= accept && IsKeyPressed(KEY_ESCAPE);
+    buttons.cancel |= accept && ui_key_pressed(KEY_ESCAPE);
     return buttons;
 }
 
@@ -2609,7 +2611,7 @@ static void draw_video_controls(Rectangle row, const Chat_Video *video, bool ena
     const char *play = video->ended ? "Replay" : video->paused ? "Play" : "Pause";
     int button = ui(76), gap = ui(8);
     if (action_button((Rectangle){row.x, row.y, button, row.height}, play, enabled, BUTTON_NORMAL) ||
-        (enabled && IsKeyPressed(KEY_SPACE))) chat_video_toggle_play();
+        (enabled && ui_key_pressed(KEY_SPACE))) chat_video_toggle_play();
     if (action_button((Rectangle){row.x + button + gap, row.y, button, row.height},
                       video->muted ? "Unmute" : "Mute", enabled, BUTTON_NORMAL)) chat_video_toggle_mute();
     if (video->duration <= 0) return;
@@ -2624,7 +2626,7 @@ static void draw_video_controls(Rectangle row, const Chat_Video *video, bool ena
     DrawRectangle(x, cy - 2, width, 4, hover ? clanker_gruber.hover : clanker_gruber.border);
     double fraction = fmin(1.0, video->position / video->duration);
     DrawRectangle(x, cy - 2, (int)(width * fraction), 4, clanker_gruber.accent);
-    if (click(hover)) chat_video_seek((GetMousePosition().x - x) / width);
+    if (click(hover)) chat_video_seek((ui_mouse_position().x - x) / width);
     label(time, x + width + gap, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
 }
 
@@ -3008,14 +3010,14 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     int cursor = (int)agent_editor.menu_cursor;
     if (handle_input) {
         cursor += editor_key_step(KEY_DOWN) - editor_key_step(KEY_UP);
-        if (CheckCollisionPointRec(GetMousePosition(), popup) && rows < (int)count)
+        if (CheckCollisionPointRec(ui_mouse_position(), popup) && rows < (int)count)
             cursor -= (int)GetMouseWheelMove();
     }
     cursor = clamp(cursor, 0, (int)count - 1);
     agent_editor.menu_cursor = (size_t)cursor;
     int first = clamp(cursor - rows / 2, 0, (int)count - rows);
     DrawRectangleRec(popup, clanker_gruber.panel);
-    bool picked = handle_input && IsKeyPressed(KEY_ENTER);
+    bool picked = handle_input && ui_key_pressed(KEY_ENTER);
     for (int i = first; i < first + rows; ++i) {
         Rectangle row = {popup.x + 1, y + (i - first) * row_height + 1, popup.width - 2, row_height - 1};
         bool hover = control_hover(row, handle_input);
@@ -3036,7 +3038,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
         else if (templates) select_template(presets, (size_t)cursor, template_count);
         else agent_editor.model = cursor;
     }
-    if (handle_input && (picked || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
+    if (handle_input && (picked || ui_mouse_pressed(MOUSE_BUTTON_LEFT))) agent_editor.menu = NO_MENU;
 }
 
 static void editor_field(Editor *editor, char *text, size_t capacity, const char *placeholder, Rectangle box,
@@ -3223,7 +3225,7 @@ static void draw_skill_picker(int bottom, bool controls) {
     int footer_y = y + height - footer;
     int results_y = (int)(search.y + search.height) + search_gap;
     Rectangle results = {search.x, results_y, search.width, footer_y - results_y};
-    bool inside = controls && CheckCollisionPointRec(GetMousePosition(), results);
+    bool inside = controls && CheckCollisionPointRec(ui_mouse_position(), results);
     if (inside) agent_editor.skill_scroll -= (int)(GetMouseWheelMove() * SKILL_RESULT_HEIGHT);
     int full_height = (int)count * SKILL_RESULT_HEIGHT;
     agent_editor.skill_scroll = clamp(agent_editor.skill_scroll, 0,
@@ -3255,7 +3257,7 @@ static void draw_skill_picker(int bottom, bool controls) {
     bool done = action_button((Rectangle){x + width - pad - 76, footer_y + 8, 76, footer - 16},
                               "Done", controls, BUTTON_PRIMARY);
     DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
-    if (close || done || (controls && IsKeyPressed(KEY_ESCAPE))) agent_editor.skill_picker = false;
+    if (close || done || (controls && ui_key_pressed(KEY_ESCAPE))) agent_editor.skill_picker = false;
 }
 
 static void draw_editor(int bottom, bool accept_input) {
@@ -3266,7 +3268,7 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     bool menu_open = agent_editor.menu != NO_MENU, picker_open = agent_editor.skill_picker;
     bool controls = accept_input && editable && !menu_open && !picker_open;
-    if (accept_input && editable && !picker_open && IsKeyPressed(KEY_ESCAPE)) {
+    if (accept_input && editable && !picker_open && ui_key_pressed(KEY_ESCAPE)) {
         if (!menu_open) {
             close_editor();
             return;
@@ -3297,7 +3299,7 @@ static void draw_editor(int bottom, bool accept_input) {
     Rectangle body = {x + 1, y + header, w - 2, actions_y - pad_bottom - status_space - y - header};
     int prompt_top = y + content_height - footer - pad_bottom - status_space - skills_height - prompt_height;
     bool prompt_owns_wheel = false;
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     float wheel = controls && CheckCollisionPointRec(mouse, body) ? GetMouseWheelMove() : 0;
     if (wheel) {
         Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
@@ -3310,7 +3312,7 @@ static void draw_editor(int bottom, bool accept_input) {
         }
         if (!prompt_owns_wheel) agent_editor.body_scroll -= (int)(wheel * 36);
     }
-    if (controls && IsKeyPressed(KEY_TAB)) {
+    if (controls && ui_key_pressed(KEY_TAB)) {
         Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
                        agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit :
                        agent_editor.prompt_edit.focused && agent_editor.template_choice == TEMPLATE_CUSTOM ?
@@ -3411,7 +3413,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int prompt_y = toolbar_y + toolbar_height;
     label("Initial instructions", left, instructions_y + instructions_label_height / 2,
           DIALOG_LABEL_SIZE, clanker_gruber.muted);
-    bool template_enter = controls && agent_editor.preset_name_edit.focused && IsKeyPressed(KEY_ENTER);
+    bool template_enter = controls && agent_editor.preset_name_edit.focused && ui_key_pressed(KEY_ENTER);
     Rectangle templates = draw_template_toolbar((Rectangle){left, toolbar_y, inner, toolbar_height},
                                                 controls, editable, template_enter);
     editing.suppress_wheel = !prompt_owns_wheel;
@@ -3448,7 +3450,7 @@ static void draw_editor(int bottom, bool accept_input) {
         agent_editor.confirm_delete = true;
         notice = NULL;
     } else if (buttons.submit || (controls && can_submit && !template_enter &&
-                                  !agent_editor.prompt_edit.focused && IsKeyPressed(KEY_ENTER))) {
+                                  !agent_editor.prompt_edit.focused && ui_key_pressed(KEY_ENTER))) {
         submit_editor();
     }
     if (agent_editor.skill_picker) draw_skill_picker(bottom, accept_input && editable && picker_open);
@@ -3611,7 +3613,7 @@ static int layout_health_card(const char *name, Settings_Health health, const Co
     int usage = count ? SETTINGS_GAP + (int)count * SETTINGS_QUOTA_HEIGHT : 0;
     box.height = 2 * SETTINGS_CARD_PADDING + row + usage;
     if (draw) {
-        bool hover = control_hover(box, controls && activated && CheckCollisionPointRec(GetMousePosition(), area));
+        bool hover = control_hover(box, controls && activated && CheckCollisionPointRec(ui_mouse_position(), area));
         DrawRectangleRec(box, clanker_gruber.surface);
         DrawRectangleLinesEx(box, 1, hover || focused ? clanker_gruber.accent : clanker_gruber.border);
         layout_health_row(name, health, x, y, width, true);
@@ -3619,7 +3621,7 @@ static int layout_health_card(const char *name, Settings_Health health, const Co
             draw_quota(x, y + row + SETTINGS_GAP + (int)i * SETTINGS_QUOTA_HEIGHT, width, quotas[i], now);
         }
         if (activated) *activated = click(hover) ||
-            (controls && focused && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)));
+            (controls && focused && (ui_key_pressed(KEY_ENTER) || ui_key_pressed(KEY_SPACE)));
     }
     return (int)box.height;
 }
@@ -3745,7 +3747,7 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
         int tab_width = text_width(name, LABEL_SIZE);
         Rectangle tab = {tab_x, tabs_y, tab_width, TAB_HEIGHT};
         bool active = settings_view.models.harness == tabs[i];
-        bool hover = control_hover(tab, controls && CheckCollisionPointRec(GetMousePosition(), area));
+        bool hover = control_hover(tab, controls && CheckCollisionPointRec(ui_mouse_position(), area));
         label(name, tab_x, tabs_y + TAB_HEIGHT / 2, LABEL_SIZE, active ? clanker_gruber.accent :
               hover ? clanker_gruber.text : clanker_gruber.muted);
         if (active) DrawRectangle(tab_x, tabs_bottom - 1, tab_width, 2, clanker_gruber.accent);
@@ -3770,7 +3772,7 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
         int row_y = list_y + (int)i * ROW_HEIGHT, cy = row_y + ROW_HEIGHT / 2;
         if (row_y + ROW_HEIGHT < area.y || row_y > area.y + area.height) continue;
         Rectangle row = {x, row_y, width, ROW_HEIGHT};
-        Vector2 mouse = GetMousePosition();
+        Vector2 mouse = ui_mouse_position();
         if (controls && CheckCollisionPointRec(mouse, area) && CheckCollisionPointRec(mouse, row))
             DrawRectangleRec(row, clanker_gruber.surface);
         DrawLine(x, row_y + ROW_HEIGHT - 1, x + width, row_y + ROW_HEIGHT - 1, separator);
@@ -3789,7 +3791,7 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
     draw_model_chip(icon_x, form_y + INPUT_HEIGHT / 2);
     DrawLine(x, form_bottom, x + width, form_bottom, separator);
     bool form_enabled = controls && editable;
-    if (form_enabled && IsKeyPressed(KEY_TAB)) {
+    if (form_enabled && ui_key_pressed(KEY_TAB)) {
         settings_view.models.id_edit.focused = settings_view.models.label_edit.focused;
         settings_view.models.label_edit.focused = !settings_view.models.id_edit.focused;
     }
@@ -3839,7 +3841,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
         {"Dictation", chat_settings_dictation_health(&settings), open_dictation_settings},
         {"Models", chat_settings_models_health(&settings), open_model_settings},
     };
-    if (draw && controls && IsKeyPressed(KEY_TAB))
+    if (draw && controls && ui_key_pressed(KEY_TAB))
         settings_view.card_focus = (settings_view.card_focus + 1) % (int)COUNT_OF(cards);
     for (int i = 0; i < (int)COUNT_OF(cards); ++i) {
         if (i) y += SETTINGS_GAP;
@@ -3875,7 +3877,7 @@ static void draw_settings(int bottom, bool accept_input) {
     int max_scroll = content + 2 * DIALOG_PADDING - body;
     Rectangle area = {x, body_y, w, body};
     if (accept_input && max_scroll > 0) {
-        if (CheckCollisionPointRec(GetMousePosition(), area)) {
+        if (CheckCollisionPointRec(ui_mouse_position(), area)) {
             settings_view.scroll -= (int)(GetMouseWheelMove() * SETTINGS_QUOTA_HEIGHT);
         }
         if (editor_key_step(KEY_UP)) settings_view.scroll -= SETTINGS_QUOTA_HEIGHT;
@@ -3899,7 +3901,7 @@ static void draw_settings(int bottom, bool accept_input) {
     bool done = action_button((Rectangle){right - 80, actions_y + (footer - 36) / 2, 80, 36},
                               overview ? "Done" : "Back", accept_input, BUTTON_NORMAL);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
-    if (click(close_hover) || (accept_input && IsKeyPressed(KEY_ESCAPE))) close_settings();
+    if (click(close_hover) || (accept_input && ui_key_pressed(KEY_ESCAPE))) close_settings();
     else if (done) leave_settings_page();
 }
 
@@ -3944,21 +3946,21 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     Aids_String_Slice parent = aids_string_slice_from_cstr(folder_picker.path);
     parent.len = platform_path_parent_length((const char *)parent.str, parent.len);
     bool up = action_button((Rectangle){left, y + header + 7, 48, 34}, "Up", enabled && parent.len, BUTTON_NORMAL);
-    if (parent.len && (up || (enabled && IsKeyPressed(KEY_BACKSPACE)))) {
+    if (parent.len && (up || (enabled && ui_key_pressed(KEY_BACKSPACE)))) {
         open_folder_picker(parent);
         return;
     }
     fitted_label(folder_picker.path, left + 58, y + header + 24, inner - 58, SMALL_TEXT_SIZE, clanker_gruber.muted);
     if (enabled && folder_picker.count) {
         int last = (int)folder_picker.count - 1;
-        int movement = IsKeyPressed(KEY_DOWN) - IsKeyPressed(KEY_UP);
+        int movement = ui_key_pressed(KEY_DOWN) - ui_key_pressed(KEY_UP);
         folder_picker.selected = clamp(folder_picker.selected + movement, 0, last);
         if (movement) folder_picker.top = clamp(folder_picker.top, folder_picker.selected - rows + 1, folder_picker.selected);
-        if (IsKeyPressed(KEY_RIGHT)) {
+        if (ui_key_pressed(KEY_RIGHT)) {
             open_folder_picker(aids_string_slice_from_cstr(folder_picker.files.paths[folder_picker.selected]));
             return;
         }
-        if (CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, list_y, inner, rows * FOLDER_PICKER_ROW_HEIGHT}))
+        if (CheckCollisionPointRec(ui_mouse_position(), (Rectangle){left, list_y, inner, rows * FOLDER_PICKER_ROW_HEIGHT}))
             folder_picker.top -= (int)GetMouseWheelMove();
         folder_picker.top = clamp(folder_picker.top, 0, clamp(last + 1 - rows, 0, last));
     }
@@ -3978,8 +3980,8 @@ static void draw_folder_picker(int bottom, bool accept_input) {
     if (notice) fitted_label(notice, left, buttons_y - 15, inner, SMALL_TEXT_SIZE, clanker_gruber.accent);
     bool cancel = action_button((Rectangle){left, buttons_y, 84, 34}, "Cancel", enabled, BUTTON_NORMAL);
     bool add = action_button((Rectangle){right - 132, buttons_y, 132, 34}, "Add Project", enabled, BUTTON_PRIMARY);
-    if (cancel || (enabled && IsKeyPressed(KEY_ESCAPE))) { close_folder_picker(); notice = NULL; }
-    else if ((add || (enabled && IsKeyPressed(KEY_ENTER))) && queue_action(AGENT_ADD_FOLDER, 0)) {
+    if (cancel || (enabled && ui_key_pressed(KEY_ESCAPE))) { close_folder_picker(); notice = NULL; }
+    else if ((add || (enabled && ui_key_pressed(KEY_ENTER))) && queue_action(AGENT_ADD_FOLDER, 0)) {
         queued.prompt = folder_picker.path;
         notice = NULL;
     }
@@ -4096,7 +4098,7 @@ static void draw_project_editor(int bottom, bool accept_input) {
     Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Save Changes", BUTTON_INACTIVE_PRIMARY,
                                                 "Close", accept, false);
     DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
-    if (closed || buttons.cancel || (accept && IsKeyPressed(KEY_ESCAPE))) close_project_editor();
+    if (closed || buttons.cancel || (accept && ui_key_pressed(KEY_ESCAPE))) close_project_editor();
     else if (buttons.remove) {
         project_editor.confirm_close = true;
         notice = NULL;
@@ -4120,8 +4122,8 @@ static Agent_Tooltip draw_namespace_header(int left, int y, int width, uint32_t 
     int cy = y + SIDEBAR_ROW_HEIGHT / 2;
     Rectangle dots = sidebar_dots(left + width, cy);
     Rectangle plus = {dots.x - 34, dots.y, 30, dots.height};
-    bool hover = control_hover(row, interactive), add_hover = hover && CheckCollisionPointRec(GetMousePosition(), plus);
-    bool dot_hover = hover && CheckCollisionPointRec(GetMousePosition(), dots);
+    bool hover = control_hover(row, interactive), add_hover = hover && CheckCollisionPointRec(ui_mouse_position(), plus);
+    bool dot_hover = hover && CheckCollisionPointRec(ui_mouse_position(), dots);
     if (hover) DrawRectangleRec(row, clanker_gruber.hover);
     if (add_hover && folder.available) DrawRectangleRec(plus, clanker_gruber.surface);
     Color color = id == view.namespace_id ? clanker_gruber.accent :
@@ -4185,7 +4187,7 @@ static Agent_Tooltip draw_sidebar_agent(Sidebar_Agent_Row entry, uint32_t ns, in
     Rectangle row = {indent, y, left + width - indent, SIDEBAR_ROW_HEIGHT};
     Rectangle chevron = {indent, y, SIDEBAR_CHEVRON_WIDTH, SIDEBAR_ROW_HEIGHT};
     Rectangle dots = sidebar_dots(left + width, cy);
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = interactive && CheckCollisionPointRec(mouse, row);
     bool dot_hover = hover && CheckCollisionPointRec(mouse, dots);
     bool arrow_hover = hover && entry.branch && CheckCollisionPointRec(mouse, chevron);
@@ -4387,7 +4389,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     if (action_button((Rectangle){left, add_y + SETTINGS_BUTTON_HEIGHT + SETTINGS_GAP, width, SETTINGS_BUTTON_HEIGHT},
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? GetMouseWheelMove() : 0;
     if (wheel) sidebar_top += wheel > 0 ? -1 : 1;
     sidebar_top = clamp(sidebar_top, 0, total - rows);
@@ -4742,9 +4744,9 @@ static const char *compaction_instructions(void) {
 }
 
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
-    if (can_cancel && (cancel_clicked || IsKeyPressed(KEY_ESCAPE))) {
+    if (can_cancel && (cancel_clicked || ui_key_pressed(KEY_ESCAPE))) {
         queue_action(AGENT_CANCEL, view.id);
-    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && IsKeyPressed(KEY_ENTER)))) {
+    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_key_pressed(KEY_ENTER)))) {
         const char *instructions = compaction_instructions();
         if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
             queued.prompt = instructions ? instructions : builder_text(&draft);
@@ -4772,7 +4774,7 @@ static void question_choice_keys(const Agent_Question_Item *item, Question_Draft
             question_edit.blink_start = GetTime();
         }
     }
-    if (!question_edit.focused && IsKeyPressed(KEY_SPACE)) toggle_question_choice(item, answer, question_cursor);
+    if (!question_edit.focused && ui_key_pressed(KEY_SPACE)) toggle_question_choice(item, answer, question_cursor);
 }
 
 static bool question_complete(void) {
@@ -4789,9 +4791,9 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool has_next = question_page + 1 < view.question.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
-    bool enter = !editor_shift_down() && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER));
-    bool tab = IsKeyPressed(KEY_TAB);
-    dismiss = ready && (dismiss || IsKeyPressed(KEY_ESCAPE));
+    bool enter = !editor_shift_down() && (ui_key_pressed(KEY_ENTER) || ui_key_pressed(KEY_KP_ENTER));
+    bool tab = ui_key_pressed(KEY_TAB);
+    dismiss = ready && (dismiss || ui_key_pressed(KEY_ESCAPE));
     send = !has_next && can_send && (send || enter);
     if (dismiss || send) {
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
@@ -4844,7 +4846,7 @@ static int draw_question(int bottom, bool enabled) {
             (Rectangle){left + width - COMPOSER_BUTTON_SIZE, y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE},
             (enabled && item->freeform) || (!chat_modal_open() && voice.recording))) question_edit.focused |= was_focused;
     y += QUESTION_ROW_HEIGHT;
-    if (enabled && CheckCollisionPointRec(GetMousePosition(), (Rectangle){left, y, width, rows * editing.line_height})) {
+    if (enabled && CheckCollisionPointRec(ui_mouse_position(), (Rectangle){left, y, width, rows * editing.line_height})) {
         float wheel = GetMouseWheelMove();
         if (wheel) question_text_top += wheel > 0 ? -1 : 1;
     }
@@ -5097,7 +5099,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     int x = chat_margin, width = chat_width, height = panel->header_height;
     int body_top = bottom - panel->body_height, header_y = body_top - height;
     Rectangle header = {x, header_y, width, height};
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = job_click(header, mouse, header_y, body_top, enabled);
     DrawRectangleRec(header, hover ? tool_hover : clanker_gruber.panel);
     DrawRectangleLinesEx(header, 1, tool_rule);
@@ -5244,7 +5246,7 @@ static void draw_job_confirmation(int bottom, bool accept) {
     fitted_label("The running process will be terminated.", text_x, y + ui(55), inner, SMALL_TEXT_SIZE, clanker_gruber.text);
     bool cancel = action_button(job_confirmation_button(box, false), "Cancel", accept, BUTTON_NORMAL);
     bool stop = action_button(job_confirmation_button(box, true), "Stop job", accept, BUTTON_DANGER);
-    if (accept && (cancel || stop || IsKeyPressed(KEY_ESCAPE))) {
+    if (accept && (cancel || stop || ui_key_pressed(KEY_ESCAPE))) {
         if (stop) queue_job_action(job_confirm.ns, job_confirm.agent, job_confirm.job, true);
         job_confirm.job = 0;
     }
@@ -5258,7 +5260,7 @@ static void todo_dropdown(Rectangle select, int bottom, bool accept, bool assign
     int y = clamp((int)(select.y + select.height), 0, clamp(bottom - height, 0, bottom));
     if (y < select.y + select.height) y = clamp((int)select.y - height, 0, bottom);
     Rectangle box = {select.x, y, select.width, height};
-    bool inside = CheckCollisionPointRec(GetMousePosition(), box);
+    bool inside = CheckCollisionPointRec(ui_mouse_position(), box);
     if (accept && inside) todo_editor.scroll -= (int)GetMouseWheelMove();
     todo_editor.scroll = clamp(todo_editor.scroll, 0, count - visible);
     DrawRectangleRec(box, clanker_gruber.panel);
@@ -5280,7 +5282,7 @@ static void todo_dropdown(Rectangle select, int bottom, bool accept, bool assign
             else todo_editor.status = (Todo_Status)i;
         }
     }
-    if (accept && (IsKeyPressed(KEY_ESCAPE) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT)))
+    if (accept && (ui_key_pressed(KEY_ESCAPE) || ui_mouse_pressed(MOUSE_BUTTON_LEFT)))
         todo_editor.assign_open = todo_editor.status_open = false;
 }
 
@@ -5330,7 +5332,7 @@ static void draw_todo_editor(int bottom, bool accept) {
     const Todo *parent = todo_find(tree, todo_editor.parent);
     bool edit = todo_editor.id != 0, progress = task && task->child;
     bool open = todo_editor.assign_open || todo_editor.status_open, controls = accept && !open;
-    if (controls && IsKeyPressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
+    if (controls && ui_key_pressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
     int parent_space = todo_editor.parent ? 24 : 0;
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
     int body = dialog_pixels(310 + parent_space + (progress ? 34 : 0), scale);
@@ -5383,7 +5385,7 @@ static void draw_todo_editor(int bottom, bool accept) {
         todo_editor.delete_error[0] = '\0';
         todo_editor.mode = TODO_DIALOG_DELETE;
     } else if (buttons.cancel) todo_editor.mode = TODO_DIALOG_NONE;
-    else if (buttons.submit || (controls && todo_editor.title_edit.focused && IsKeyPressed(KEY_ENTER))) submit_todo_editor();
+    else if (buttons.submit || (controls && todo_editor.title_edit.focused && ui_key_pressed(KEY_ENTER))) submit_todo_editor();
     if (todo_editor.assign_open) todo_dropdown(assignment, bottom, accept, true);
     if (todo_editor.status_open) todo_dropdown(state, bottom, accept, false);
     if (open_assignment || open_status) {
@@ -5395,7 +5397,7 @@ static void draw_todo_editor(int bottom, bool accept) {
 
 static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     Rectangle toggle = sidebar_toggle();
-    bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(GetMousePosition(), toggle));
+    bool toggled = !chat_modal_open() && click(CheckCollisionPointRec(ui_mouse_position(), toggle));
     bool draft_was_focused = draft_edit.focused;
     if (toggled) {
         sidebar_open = !sidebar_open;
@@ -5443,6 +5445,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
 }
 
 static void update(float delta_seconds) {
+    chat_input_begin_frame();
     if (!tried_manager) {
         tried_manager = true;
         if (!manager) manager = agent_namespaces_open(chat_resources);

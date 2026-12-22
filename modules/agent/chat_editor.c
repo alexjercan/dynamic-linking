@@ -264,7 +264,7 @@ static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
 }
 
 bool editor_shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
-bool editor_key_step(int key) { return IsKeyPressed(key) || IsKeyPressedRepeat(key); }
+bool editor_key_step(int key) { return ui_key_pressed(key) || IsKeyPressedRepeat(key); }
 
 static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
     const char *text = editor_buffer_text(field);
@@ -272,22 +272,22 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
     bool shift = editor_shift_down(), changed = true;
     size_t start = editor_selection_start(e), end = editor_selection_end(e);
     int row = editor_caret_row(l, e);
-    if (ctrl && IsKeyPressed(KEY_A)) {
+    if (ctrl && ui_key_pressed(KEY_A)) {
         e->anchor = 0;
         e->caret = strlen(text);
         e->row_end = false;
-    } else if (ctrl && (IsKeyPressed(KEY_C) || (!field.read_only && IsKeyPressed(KEY_X)))) {
+    } else if (ctrl && (ui_key_pressed(KEY_C) || (!field.read_only && ui_key_pressed(KEY_X)))) {
         if (start != end) {
             Aids_String_Slice slice = aids_string_slice_from_parts((const unsigned char *)text + start, end - start);
             char *selection;
             if (aids_string_slice_to_cstr(&slice, &selection) == AIDS_OK) {
                 SetClipboardText(selection);
                 free(selection);
-                if (IsKeyPressed(KEY_X)) editor_replace_selection(context, e, field, (Aids_String_Slice){0});
+                if (ui_key_pressed(KEY_X)) editor_replace_selection(context, e, field, (Aids_String_Slice){0});
                 else changed = false;
             } else *context->notice = text_memory_notice;
         }
-    } else if (!field.read_only && ctrl && IsKeyPressed(KEY_V)) {
+    } else if (!field.read_only && ctrl && ui_key_pressed(KEY_V)) {
         paste(context, e, field, multiline);
     } else if (editor_key_step(KEY_LEFT) || editor_key_step(KEY_RIGHT)) {
         bool left = editor_key_step(KEY_LEFT);
@@ -340,10 +340,10 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
         e->top = e->left = 0;
         return;
     }
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = ui_mouse_position();
     bool hover = enabled && CheckCollisionPointRec(mouse, l->rect) &&
                  (!context->clip || CheckCollisionPointRec(mouse, *context->clip));
-    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool pressed = ui_mouse_pressed(MOUSE_BUTTON_LEFT);
     if (pressed) e->focused = e->dragging = hover;
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
     int old_caret_row = editor_caret_row(l, e);

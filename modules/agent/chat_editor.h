@@ -3,6 +3,7 @@
 
 #include <raylib.h>
 #include "../../vendor/aids.h"
+#include "chat_input.h"
 #include <stdbool.h>
 #include <stdint.h>
 

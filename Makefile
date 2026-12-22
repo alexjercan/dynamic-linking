@@ -7,6 +7,9 @@ CLANKER_APP_LIBS = $(if $(CLANKER_MESA_LIB),-L$(CLANKER_MESA_LIB) -Xlinker -rpat
 APPIMAGE_BUNDLER = github:NixOS/bundlers/6280d8d15df60a63548a057130ac7fb5b5106c8b\#toAppImage
 RAYLIB_CFLAGS = $(shell pkg-config --cflags raylib)
 RAYLIB_LIBS = $(shell pkg-config --libs raylib)
+# Raylib links GLFW dynamically. The chat chains its input callbacks on the same library.
+GLFW_CFLAGS = $(shell pkg-config --cflags glfw3)
+GLFW_LIBS = $(shell pkg-config --libs glfw3)
 JSON_CFLAGS = $(shell pkg-config --cflags json-c)
 JSON_LIBS = $(shell pkg-config --libs json-c)
 CURL_CFLAGS = $(shell pkg-config --cflags libcurl)
@@ -46,11 +49,11 @@ EXTENSION_ZIPS = $(EXTENSION_BROWSERS:%=build/clanker-review-%.zip)
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
-CHAT_SRC = $(AGENT_SRC) modules/agent/voice_capture.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_editor.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
-CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_editor.h modules/agent/chat_settings.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
+CHAT_SRC = $(AGENT_SRC) modules/agent/voice_capture.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_editor.c modules/agent/chat_input.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
+CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_editor.h modules/agent/chat_input.h modules/agent/chat_settings.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h
-CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS) $(VIDEO_CFLAGS)
-CHAT_COMMON_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) $(VIDEO_LIBS) -lm
+CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS) $(VIDEO_CFLAGS)
+CHAT_COMMON_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) $(VIDEO_LIBS) -lm
 CHAT_CFLAGS = $(CHAT_COMMON_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 CHAT_FLAGS = $(CHAT_CFLAGS) -fPIC -shared -Wl,-z,defs
 CHAT_LIBS = $(CHAT_COMMON_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -pthread
@@ -66,7 +69,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills test_opening_prompt test_drafts
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_reviews test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch
 
 .PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor clanker-app clanker-appimage install-clanker clanker-windows
 all: build/clanker

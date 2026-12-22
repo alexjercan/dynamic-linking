@@ -16,6 +16,18 @@
 #define COMPOSER_PROBE "build/composer.probe"
 #define COMPOSER_REPLY "build/composer.json"
 #define COMPOSER_REPLY_TEMP COMPOSER_REPLY ".tmp"
+#define FRAME_STALL "build/frame-stall-ms"
+
+static int64_t left_clicks;
+
+/* Simulate a slow frame: sleep for the milliseconds in FRAME_STALL. */
+static void stall_frame(void) {
+    FILE *input = fopen(FRAME_STALL, "r");
+    if (!input) return;
+    long ms = 0;
+    if (fscanf(input, "%ld", &ms) == 1 && ms > 0) WaitTime(ms / 1000.0);
+    fclose(input);
+}
 
 bool __real_platform_process_stop(Platform_Process *, bool);
 bool __wrap_platform_process_stop(Platform_Process *process, bool force) {
@@ -87,6 +99,7 @@ static void probe_composer(void) {
     probe_int(result, "agent", view.id);
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
+    probe_int(result, "left_clicks", left_clicks);
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
     probe_int(result, "send_y", cy);
     probe_int(result, "field_x", chat_margin + chat_width / 2);
@@ -147,7 +160,9 @@ static void pump_test_request(void) {
 }
 
 static void test_update(float delta_seconds) {
+    stall_frame();
     agents_module()->update(delta_seconds);
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) ++left_clicks;
     if (manager) {
         pump_test_request();
         probe_job_panel();

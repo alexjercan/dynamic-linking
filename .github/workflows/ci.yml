@@ -89,7 +89,7 @@ jobs:
           install: >-
             make python curl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-raylib mingw-w64-ucrt-x86_64-json-c
+            mingw-w64-ucrt-x86_64-raylib mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-json-c
             mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-md4c mingw-w64-ucrt-x86_64-stb
             mingw-w64-ucrt-x86_64-libwebp mingw-w64-ucrt-x86_64-glib2
