@@ -1,7 +1,23 @@
 /* Test-only mailbox. The loader still runs the real Agents UI and reload hooks. */
+#include <raylib.h>
+// Each paint starts with a full-window background fill. Record the selected agent there.
+static void test_draw_rectangle(int x, int y, int width, int height, Color color);
+#define DrawRectangle test_draw_rectangle
 #define clanker_module agents_module
 #include "../../modules/agent/chat.c"
 #undef clanker_module
+#undef DrawRectangle
+
+#define PAINT_LOG 4
+static uint32_t frame_paints[PAINT_LOG], click_paints[PAINT_LOG];
+static size_t frame_paint_count, click_paint_count;
+
+static void test_draw_rectangle(int x, int y, int width, int height, Color color) {
+    if (!x && !y && width == GetScreenWidth() && height == GetScreenHeight() - host_bottom_inset &&
+        frame_paint_count < PAINT_LOG)
+        frame_paints[frame_paint_count++] = view.id;
+    DrawRectangle(x, y, width, height, color);
+}
 
 #include <errno.h>
 #include <pthread.h>
@@ -21,7 +37,7 @@
 
 static int64_t left_clicks;
 // Longest module update and test request since the last composer probe.
-static int64_t max_update_us;
+static int64_t max_update_us, sum_update_us, update_frames;
 
 /* Simulate a slow frame: sleep for the milliseconds in FRAME_STALL. */
 static void stall_frame(void) {
@@ -84,7 +100,9 @@ static void probe_job_panel(void) {
     int status_y = prompt_metadata(meta_bottom, selected_agent(), false) - ui(STATUS_GAP) - (chat_status() ? editing.line_height : 0);
     int bottom = status_y - ui(BUBBLE_GAP);
     Job_Panel_Layout jobs = {0};
+    double started = GetTime();
     measure_job_panel(&jobs, bottom, workspace_bottom);
+    probe_int(result, "measure_us", (int64_t)((GetTime() - started) * 1e6));
     if (jobs.count) {
         probe_int(result, "header_y", bottom - jobs.body_height - jobs.header_height / 2);
         probe_int(result, "body_height", jobs.body_height);
@@ -107,9 +125,7 @@ static void probe_job_panel(void) {
                                        (jobs.content_height > jobs.body_height ? JOB_SCROLL_WIDTH : 0));
             json_object_object_add(row, "command", json_object_new_string(r->view.command));
             json_object_object_add(row, "status", json_object_new_string(job_label(r->view.state)));
-            Aids_String_Slice details = builder_slice(&r->text);
-            json_object_object_add(row, "details", json_object_new_string_len((const char *)details.str, (int)details.len));
-            aids_string_builder_free(&r->text);
+            json_object_object_add(row, "details", json_object_new_string_len((const char *)r->text.str, (int)r->text.len));
         }
     }
     if (json_object_to_file(JOB_REPLY_TEMP, result) == 0) rename(JOB_REPLY_TEMP, JOB_REPLY);
@@ -125,8 +141,14 @@ static void probe_composer(void) {
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
     probe_int(result, "left_clicks", left_clicks);
+    // Selected agent at each paint of the frame that delivered the last click.
+    struct json_object *paints = json_object_new_array();
+    for (size_t i = 0; i < click_paint_count; ++i) json_object_array_add(paints, json_object_new_int64(click_paints[i]));
+    json_object_object_add(result, "click_paints", paints);
     probe_int(result, "max_update_us", max_update_us);
-    max_update_us = 0;
+    probe_int(result, "sum_update_us", sum_update_us);
+    probe_int(result, "update_frames", update_frames);
+    max_update_us = sum_update_us = update_frames = 0;
     probe_int(result, "ui_persist_calls", ui_persist_calls);
     probe_int(result, "persist_calls", __atomic_load_n(&persist_calls, __ATOMIC_RELAXED));
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
@@ -207,12 +229,19 @@ static void test_update(float delta_seconds) {
     }
     stall_frame();
     double started = GetTime();
+    frame_paint_count = 0;
     agents_module()->update(delta_seconds);
-    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) ++left_clicks;
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
+        ++left_clicks;
+        memcpy(click_paints, frame_paints, sizeof click_paints);
+        click_paint_count = frame_paint_count;
+    }
     if (manager) {
         pump_test_request();
         int64_t spent = (int64_t)((GetTime() - started) * 1e6);
         if (spent > max_update_us) max_update_us = spent;
+        sum_update_us += spent;
+        ++update_frames;
         probe_job_panel();
         probe_composer();
     }

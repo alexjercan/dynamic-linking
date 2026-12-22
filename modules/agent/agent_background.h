@@ -43,6 +43,7 @@ typedef struct {
     int64_t duration_ms; // -1 when the process did not start.
     int exit_code;
     bool has_exit_code, truncated;
+    uint64_t output_revision; // Changes whenever the output changes.
 } Background_Job_View;
 
 // Borrowed views are valid until the pool next changes.

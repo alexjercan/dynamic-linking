@@ -28,6 +28,7 @@ static bool frame_keys[INPUT_KEY_LIMIT];
 static bool frame_click;
 /* Raylib queues the same characters in the same poll, so they are its queue for this frame. */
 static bool typed, frame_typed;
+static bool frame_input, suppressed;
 static Input_Click frame_press;
 
 /* Raylib key and mouse button codes are GLFW codes. */
@@ -67,6 +68,8 @@ void chat_input_begin_frame(void) {
         click_head = (click_head + 1) % INPUT_CLICK_QUEUE;
         --click_count;
     }
+    frame_input = frame_click || frame_typed;
+    for (size_t key = 0; key < INPUT_KEY_LIMIT && !frame_input; ++key) frame_input = frame_keys[key];
 }
 
 void chat_input_release(void) {
@@ -84,6 +87,7 @@ void chat_input_release(void) {
     previous_button = NULL;
     previous_char = NULL;
     typed = frame_typed = false;
+    frame_input = suppressed = false;
     memset(key_queue, 0, sizeof key_queue);
     memset(frame_keys, 0, sizeof frame_keys);
     click_head = click_count = 0;
@@ -104,5 +108,17 @@ bool chat_input_press_position(Vector2 *position) {
 }
 
 bool chat_input_typed(void) {
-    return frame_typed;
+    return frame_typed && !suppressed;
+}
+
+bool chat_input_had_input(void) {
+    return frame_input;
+}
+
+void chat_input_suppress(bool suppress) {
+    suppressed = suppress;
+}
+
+bool chat_input_suppressed(void) {
+    return suppressed;
 }

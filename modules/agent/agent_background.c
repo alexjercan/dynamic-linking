@@ -41,6 +41,7 @@ struct Background_Job {
     char stop_error[128];
     unsigned exit_drain_passes;
     size_t size;
+    uint64_t output_revision; // Total bytes received; changes whenever output does.
     char error[128];
     char output[OUTPUT_CAP];
 };
@@ -54,6 +55,7 @@ static void output_tail(Background_Job *job, const char *bytes, size_t count) {
     }
     memcpy(job->output + job->size, bytes, count);
     job->size += count;
+    job->output_revision += count;
 }
 
 static void free_job(Background_Job *job) {
@@ -291,7 +293,8 @@ Background_Job_View background_job_view(const Background_Job *job, int64_t now) 
     int64_t elapsed = job->started < 0 ? -1 : (job->exited ? job->ended : now) - job->started;
     return (Background_Job_View){.id = job->id, .state = state, .command = (const char *)job->full_command.items.items,
         .error = job->stop_error[0] ? job->stop_error : job->error, .duration_ms = elapsed,
-        .exit_code = job->code, .has_exit_code = !job->process && job->outcome == EXITED, .truncated = job->truncated};
+        .exit_code = job->code, .has_exit_code = !job->process && job->outcome == EXITED, .truncated = job->truncated,
+        .output_revision = job->output_revision};
 }
 
 bool background_append_output(const Background_Job *job, Aids_String_Builder *dst) {

@@ -264,7 +264,7 @@ static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
 }
 
 bool editor_shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
-bool editor_key_step(int key) { return ui_key_pressed(key) || IsKeyPressedRepeat(key); }
+bool editor_key_step(int key) { return ui_key_pressed(key) || ui_key_repeated(key); }
 
 static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
     const char *text = editor_buffer_text(field);
@@ -348,7 +348,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
     int old_caret_row = editor_caret_row(l, e);
     int max_top = l->count - l->visible;
-    float wheel = hover && multiline && !context->suppress_wheel ? GetMouseWheelMove() : 0;
+    float wheel = hover && multiline && !context->suppress_wheel ? ui_mouse_wheel() : 0;
     if (wheel) e->top += wheel > 0 ? -1 : 1;
     if (e->dragging && !pressed) {
         if (mouse.y < l->rect.y) --e->top;

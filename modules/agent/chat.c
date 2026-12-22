@@ -454,6 +454,8 @@ static void trim_transcript_rows(size_t count) {
     transcript_rows.count = count;
 }
 
+static void free_job_texts(void);
+
 void clanker_chat_shutdown(void) {
     if (shut_down) return;
     shut_down = true;
@@ -481,6 +483,7 @@ void clanker_chat_shutdown(void) {
     aids_string_builder_free(&fitted_text);
     aids_array_free(&group_overrides);
     aids_array_free(&job_panels);
+    free_job_texts();
     aids_array_free(&transcript_glyphs);
     aids_string_builder_free(&transcript_tool_text);
     for (size_t i = 0; i < COUNT_OF(chat_font_sizes); ++i) {
@@ -1080,19 +1083,38 @@ static void diff_gutter_number(size_t line, int x, int y, int cell) {
                SMALL_TEXT_SIZE, 0, clanker_gruber.disabled);
 }
 
-static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top, int bottom, bool draw) {
+typedef struct {
+    int left, width, gutter, columns;
+} Detail_Geometry;
+
+static Detail_Geometry detail_geometry(bool diff) {
+    Detail_Geometry g = {.left = chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT};
+    int cell = editing.cell_width;
+    g.width = chat_margin + chat_width - TOOL_ROW_PAD - g.left;
+    g.gutter = diff ? (2 * TOOL_DIFF_NUMBER_CELLS + TOOL_DIFF_SIGN_CELLS) * cell : 0;
+    if (g.width - 2 * TOOL_DETAILS_PAD - g.gutter < 8 * cell) g.gutter = 0;
+    g.columns = clamp((g.width - 2 * TOOL_DETAILS_PAD - g.gutter) / cell, 1, INT_MAX);
+    return g;
+}
+
+/* Wrapped rows of plain (not diff) details. starts holds the first byte of each row. */
+typedef struct {
+    const size_t *starts;
+    int count;
+} Detail_Rows;
+
+static int layout_tool_details_rows(Aids_String_Slice body, bool diff, int y, int top, int bottom, bool draw,
+                                    const Detail_Rows *wrapped) {
     if (!body.len) return 0;
     const char *text = (const char *)body.str;
-    int left = chat_margin + TOOL_ROW_PAD + TOOL_ICON_SLOT;
+    Detail_Geometry g = detail_geometry(diff);
+    int left = g.left, width = g.width, gutter = g.gutter, columns = g.columns;
     int padding = TOOL_DETAILS_PAD;
-    int width = chat_margin + chat_width - TOOL_ROW_PAD - left;
     int cell = editing.cell_width;
-    int gutter = diff ? (2 * TOOL_DIFF_NUMBER_CELLS + TOOL_DIFF_SIGN_CELLS) * cell : 0;
-    if (width - 2 * padding - gutter < 8 * cell) gutter = 0;
-    int columns = clamp((width - 2 * padding - gutter) / cell, 1, INT_MAX);
     int detail_line = SMALL_TEXT_SIZE + 4;
     int rows = 0;
-    for (size_t pos = 0; pos < body.len; ++rows) {
+    if (wrapped) rows = wrapped->count;
+    else for (size_t pos = 0; pos < body.len; ++rows) {
         pos = bubble_row(text, pos, body.len, columns);
         if (pos < body.len && text[pos] == '\n') ++pos;
     }
@@ -1109,7 +1131,14 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
         Tool_Diff_Line style = DIFF_CONTEXT;
         size_t old_line = 0, new_line = 0;
         bool hunk = false;
-        for (size_t pos = 0; pos < body.len && y < bottom; y += detail_line) {
+        size_t start = 0;
+        // Known row starts skip the rows above the visible area without wrapping them.
+        if (wrapped && y + detail_line <= top) {
+            int skip = clamp((top - y) / detail_line, 0, rows);
+            y += skip * detail_line;
+            start = skip < rows ? wrapped->starts[skip] : body.len;
+        }
+        for (size_t pos = start; pos < body.len && y < bottom; y += detail_line) {
             size_t end = bubble_row(text, pos, body.len, columns);
             size_t old_number = 0, new_number = 0;
             if (diff && (!pos || text[pos - 1] == '\n')) {
@@ -1159,6 +1188,10 @@ static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top
         }
     }
     return height + TOOL_DETAILS_PAD;
+}
+
+static int layout_tool_details(Aids_String_Slice body, bool diff, int y, int top, int bottom, bool draw) {
+    return layout_tool_details_rows(body, diff, y, top, bottom, draw, NULL);
 }
 
 static void draw_markdown_bubble(Chat_Message message, const Transcript_Row *row, int y, int top, int bottom) {
@@ -1465,7 +1498,7 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
         if (visible_box.y < top) { visible_box.height -= top - visible_box.y; visible_box.y = top; }
         if (visible_box.y + visible_box.height > bottom) visible_box.height = bottom - visible_box.y;
         if (!enlarged_file[0] && visible_box.height > 0) (void)aids_array_append(&file_scroll_areas, &visible_box);
-        if (file_hover(box, top, bottom, enabled)) *scroll -= (int)(GetMouseWheelMove() * 3);
+        if (file_hover(box, top, bottom, enabled)) *scroll -= (int)(ui_mouse_wheel() * 3);
     }
     int offset = scroll ? (*scroll = clamp(*scroll, 0, max_scroll)) : 0;
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)file->glyphs.items;
@@ -2012,7 +2045,7 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
 
     Vector2 mouse = ui_mouse_position();
     bool hover = CheckCollisionPointRec(mouse, gutter);
-    float wheel = hover || CheckCollisionPointRec(mouse, area) ? GetMouseWheelMove() : 0;
+    float wheel = hover || CheckCollisionPointRec(mouse, area) ? ui_mouse_wheel() : 0;
     const Rectangle *file_areas = (const Rectangle *)file_scroll_areas.items;
     for (size_t i = 0; wheel && i < file_scroll_areas.count; ++i)
         if (CheckCollisionPointRec(mouse, file_areas[i])) wheel = 0;
@@ -3025,7 +3058,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     if (handle_input) {
         cursor += editor_key_step(KEY_DOWN) - editor_key_step(KEY_UP);
         if (CheckCollisionPointRec(ui_mouse_position(), popup) && rows < (int)count)
-            cursor -= (int)GetMouseWheelMove();
+            cursor -= (int)ui_mouse_wheel();
     }
     cursor = clamp(cursor, 0, (int)count - 1);
     agent_editor.menu_cursor = (size_t)cursor;
@@ -3240,7 +3273,7 @@ static void draw_skill_picker(int bottom, bool controls) {
     int results_y = (int)(search.y + search.height) + search_gap;
     Rectangle results = {search.x, results_y, search.width, footer_y - results_y};
     bool inside = controls && CheckCollisionPointRec(ui_mouse_position(), results);
-    if (inside) agent_editor.skill_scroll -= (int)(GetMouseWheelMove() * SKILL_RESULT_HEIGHT);
+    if (inside) agent_editor.skill_scroll -= (int)(ui_mouse_wheel() * SKILL_RESULT_HEIGHT);
     int full_height = (int)count * SKILL_RESULT_HEIGHT;
     agent_editor.skill_scroll = clamp(agent_editor.skill_scroll, 0,
                                      full_height > results.height ? full_height - (int)results.height : 0);
@@ -3314,7 +3347,7 @@ static void draw_editor(int bottom, bool accept_input) {
     int prompt_top = y + content_height - footer - pad_bottom - status_space - skills_height - prompt_height;
     bool prompt_owns_wheel = false;
     Vector2 mouse = ui_mouse_position();
-    float wheel = controls && CheckCollisionPointRec(mouse, body) ? GetMouseWheelMove() : 0;
+    float wheel = controls && CheckCollisionPointRec(mouse, body) ? ui_mouse_wheel() : 0;
     if (wheel) {
         Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
         if (CheckCollisionPointRec(mouse, active_prompt)) {
@@ -3892,7 +3925,7 @@ static void draw_settings(int bottom, bool accept_input) {
     Rectangle area = {x, body_y, w, body};
     if (accept_input && max_scroll > 0) {
         if (CheckCollisionPointRec(ui_mouse_position(), area)) {
-            settings_view.scroll -= (int)(GetMouseWheelMove() * SETTINGS_QUOTA_HEIGHT);
+            settings_view.scroll -= (int)(ui_mouse_wheel() * SETTINGS_QUOTA_HEIGHT);
         }
         if (editor_key_step(KEY_UP)) settings_view.scroll -= SETTINGS_QUOTA_HEIGHT;
         if (editor_key_step(KEY_DOWN)) settings_view.scroll += SETTINGS_QUOTA_HEIGHT;
@@ -3975,7 +4008,7 @@ static void draw_folder_picker(int bottom, bool accept_input) {
             return;
         }
         if (CheckCollisionPointRec(ui_mouse_position(), (Rectangle){left, list_y, inner, rows * FOLDER_PICKER_ROW_HEIGHT}))
-            folder_picker.top -= (int)GetMouseWheelMove();
+            folder_picker.top -= (int)ui_mouse_wheel();
         folder_picker.top = clamp(folder_picker.top, 0, clamp(last + 1 - rows, 0, last));
     }
     if (!folder_picker.count) label("No subfolders", left, list_y + FOLDER_PICKER_ROW_HEIGHT / 2,
@@ -4404,7 +4437,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
                       "Settings", interactive, BUTTON_NORMAL)) open_settings();
     if (!rows) return tip;
     Vector2 mouse = ui_mouse_position();
-    float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? GetMouseWheelMove() : 0;
+    float wheel = interactive && CheckCollisionPointRec(mouse, panel) ? ui_mouse_wheel() : 0;
     if (wheel) sidebar_top += wheel > 0 ? -1 : 1;
     sidebar_top = clamp(sidebar_top, 0, total - rows);
     if (rows < total) {
@@ -4861,7 +4894,7 @@ static int draw_question(int bottom, bool enabled) {
             (enabled && item->freeform) || (!chat_modal_open() && voice.recording))) question_edit.focused |= was_focused;
     y += QUESTION_ROW_HEIGHT;
     if (enabled && CheckCollisionPointRec(ui_mouse_position(), (Rectangle){left, y, width, rows * editing.line_height})) {
-        float wheel = GetMouseWheelMove();
+        float wheel = ui_mouse_wheel();
         if (wheel) question_text_top += wheel > 0 ? -1 : 1;
     }
     question_text_top = clamp(question_text_top, 0, text.count - rows);
@@ -4962,9 +4995,25 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
 typedef struct {
     Background_Job_View view;
     Job_Details *details;
-    Aids_String_Builder text;
+    Aids_String_Slice text; // Borrowed from job_texts until the next frame.
+    Detail_Rows wrapped;
     int top, height, full_height;
 } Job_Panel_Row;
+
+/* Expanded job details, wrapped once per change of output, header or width, not every frame. */
+typedef struct {
+    uint32_t ns, agent, id;
+    uint64_t revision, frame;
+    int columns, full_height;
+    size_t header_size;
+    Aids_String_Builder text; // Header, then valid UTF-8 output, then NUL.
+    Aids_Array starts;        // size_t row starts in text.
+    bool valid;
+} Job_Text;
+
+static Job_Text job_texts[BACKGROUND_HISTORY_LIMIT];
+static Aids_String_Builder job_header;
+static uint64_t ui_frame;
 
 typedef struct {
     Job_Panel *prefs;
@@ -5031,17 +5080,78 @@ static Job_Details *job_detail_slot(Job_Panel *panel, uint32_t id, bool create) 
     return empty;
 }
 
-static bool job_detail_text(Job_Panel_Row *row, const Background_Job *job) {
-    aids_string_builder_init(&row->text);
-    Background_Job_View j = row->view;
+static bool job_detail_header(const Background_Job_View *j, Aids_String_Builder *out) {
     char duration[32];
-    job_duration(duration, sizeof duration, j.duration_ms);
-    return aids_string_builder_append(&row->text, "%s\n%s", j.command, job_label(j.state)) == AIDS_OK &&
-           (!*duration || aids_string_builder_append(&row->text, " | %s", duration) == AIDS_OK) &&
-           (!j.has_exit_code || aids_string_builder_append(&row->text, " | Exit code %d", j.exit_code) == AIDS_OK) &&
-           (!*j.error || aids_string_builder_append(&row->text, "\n%s", j.error) == AIDS_OK) &&
-           aids_string_builder_append(&row->text, "\nCombined output%s:\n", j.truncated ? " (tail)" : "") == AIDS_OK &&
-           background_append_output(job, &row->text) && aids_string_builder_appendc(&row->text, '\0') == AIDS_OK;
+    job_duration(duration, sizeof duration, j->duration_ms);
+    return aids_string_builder_append(out, "%s\n%s", j->command, job_label(j->state)) == AIDS_OK &&
+           (!*duration || aids_string_builder_append(out, " | %s", duration) == AIDS_OK) &&
+           (!j->has_exit_code || aids_string_builder_append(out, " | Exit code %d", j->exit_code) == AIDS_OK) &&
+           (!*j->error || aids_string_builder_append(out, "\n%s", j->error) == AIDS_OK) &&
+           aids_string_builder_append(out, "\nCombined output%s:\n", j->truncated ? " (tail)" : "") == AIDS_OK;
+}
+
+static void free_job_texts(void) {
+    for (size_t i = 0; i < COUNT_OF(job_texts); ++i) {
+        aids_string_builder_free(&job_texts[i].text);
+        aids_array_free(&job_texts[i].starts);
+        job_texts[i] = (Job_Text){0};
+    }
+    aids_string_builder_free(&job_header);
+}
+
+static Job_Text *job_text_slot(uint32_t ns, uint32_t agent, uint32_t id) {
+    Job_Text *oldest = NULL;
+    for (size_t i = 0; i < COUNT_OF(job_texts); ++i) {
+        Job_Text *t = &job_texts[i];
+        if (t->valid && t->ns == ns && t->agent == agent && t->id == id) return t;
+        // A panel shows at most BACKGROUND_HISTORY_LIMIT jobs, so one slot is free of this frame.
+        if (t->frame != ui_frame && (!oldest || !t->valid || (oldest->valid && t->frame < oldest->frame))) oldest = t;
+    }
+    return oldest;
+}
+
+static bool job_text_wrap(Job_Text *t, int columns) {
+    t->starts.count = 0;
+    Aids_String_Slice body = builder_slice(&t->text);
+    const char *text = (const char *)body.str;
+    for (size_t pos = 0; pos < body.len;) {
+        if (aids_array_append(&t->starts, &pos) != AIDS_OK) return false;
+        pos = bubble_row(text, pos, body.len, columns);
+        if (pos < body.len && text[pos] == '\n') ++pos;
+    }
+    t->columns = columns;
+    Detail_Rows wrapped = {(const size_t *)t->starts.items, (int)t->starts.count};
+    t->full_height = layout_tool_details_rows(body, false, 0, 0, 0, false, &wrapped);
+    return true;
+}
+
+static Job_Text *job_detail_text(uint32_t ns, uint32_t agent, const Background_Job *job, const Background_Job_View *j) {
+    if (!job_header.items.item_size) aids_string_builder_init(&job_header);
+    aids_string_builder_clear(&job_header);
+    if (!job_detail_header(j, &job_header)) return NULL;
+    Job_Text *t = job_text_slot(ns, agent, j->id);
+    if (!t) return NULL;
+    size_t header_size = job_header.items.count;
+    bool same = t->valid && t->ns == ns && t->agent == agent && t->id == j->id;
+    bool output_same = same && t->revision == j->output_revision;
+    bool header_same = same && t->header_size == header_size &&
+                       !memcmp(t->text.items.items, job_header.items.items, header_size);
+    if (!output_same || !header_same) {
+        if (!t->starts.item_size) aids_array_init(&t->starts, sizeof(size_t));
+        if (!t->text.items.item_size) aids_string_builder_init(&t->text);
+        t->valid = false;
+        aids_string_builder_clear(&t->text);
+        if (aids_array_append_many(&t->text.items, job_header.items.items, header_size) != AIDS_OK ||
+            !background_append_output(job, &t->text) || aids_string_builder_appendc(&t->text, '\0') != AIDS_OK)
+            return NULL;
+        *t = (Job_Text){.ns = ns, .agent = agent, .id = j->id, .revision = j->output_revision,
+                        .header_size = header_size, .text = t->text, .starts = t->starts, .columns = -1};
+    }
+    int columns = detail_geometry(false).columns;
+    if (t->columns != columns && !job_text_wrap(t, columns)) return NULL;
+    t->valid = true;
+    t->frame = ui_frame;
+    return t;
 }
 
 static void measure_job_panel(Job_Panel_Layout *panel, int bottom, int workspace_bottom) {
@@ -5067,8 +5177,11 @@ static void measure_job_panel(Job_Panel_Layout *panel, int bottom, int workspace
         if (row->details) present[row->details - panel->prefs->details] = true;
         if (panel->prefs->collapsed) continue;
         row->top = panel->content_height;
-        if (row->details && job_detail_text(row, job)) {
-            row->full_height = layout_tool_details(builder_slice(&row->text), false, 0, 0, 0, false);
+        Job_Text *t = row->details ? job_detail_text(panel->prefs->ns, panel->prefs->agent, job, &row->view) : NULL;
+        if (t) {
+            row->text = builder_slice(&t->text);
+            row->wrapped = (Detail_Rows){(const size_t *)t->starts.items, (int)t->starts.count};
+            row->full_height = t->full_height;
             row->height = clamp(row->full_height, 0, ui(JOB_DETAILS_HEIGHT));
             row->details->scroll = clamp(row->details->scroll, 0, row->full_height - row->height);
         }
@@ -5131,7 +5244,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     if (!panel->body_height) return;
 
     Rectangle body = {x, body_top, width, panel->body_height};
-    int wheel = (int)(GetMouseWheelMove() * ui(JOB_SCROLL_STEP));
+    int wheel = (int)(ui_mouse_wheel() * ui(JOB_SCROLL_STEP));
     if (enabled && wheel && CheckCollisionPointRec(mouse, body)) {
         bool inner = false;
         for (size_t i = 0; i < panel->count; ++i) {
@@ -5216,7 +5329,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
             if (top < end) {
                 EndScissorMode();
                 BeginScissorMode(x, top, width, end - top);
-                layout_tool_details(builder_slice(&row->text), false, detail_y - row->details->scroll, top, end, true);
+                layout_tool_details_rows(row->text, false, detail_y - row->details->scroll, top, end, true, &row->wrapped);
                 if (row->full_height > row->height) {
                     Rectangle track = {x + width - TOOL_ROW_PAD - JOB_SCROLL_WIDTH, detail_y, JOB_SCROLL_WIDTH, row->height};
                     DrawRectangleRec(scroll_thumb(track, row->full_height, row->details->scroll,
@@ -5275,7 +5388,7 @@ static void todo_dropdown(Rectangle select, int bottom, bool accept, bool assign
     if (y < select.y + select.height) y = clamp((int)select.y - height, 0, bottom);
     Rectangle box = {select.x, y, select.width, height};
     bool inside = CheckCollisionPointRec(ui_mouse_position(), box);
-    if (accept && inside) todo_editor.scroll -= (int)GetMouseWheelMove();
+    if (accept && inside) todo_editor.scroll -= (int)ui_mouse_wheel();
     todo_editor.scroll = clamp(todo_editor.scroll, 0, count - visible);
     DrawRectangleRec(box, clanker_gruber.panel);
     DrawRectangleLinesEx(box, 1, clanker_gruber.border);
@@ -5456,7 +5569,6 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     int transcript_bottom = jobs.count ? jobs_bottom - jobs.header_height - jobs.body_height : status_y;
     draw_transcript(chat_margin, transcript_bottom);
     draw_job_panel(&jobs, jobs_bottom, !modal && !action_pending());
-    for (size_t i = 0; i < jobs.count; ++i) aids_string_builder_free(&jobs.rows[i].text);
     if (error.summary) layout_provider_error(error, agent, status_y, true, !modal);
     else if (status) draw_status(status_y, status);
     prompt_metadata(meta_bottom, agent, true);
@@ -5466,7 +5578,11 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     if ((tip.agent || tip.text || tip.task) && !modal) draw_agent_tooltip(tip, workspace_bottom);
 }
 
+static void paint(float delta_seconds, bool take_drop);
+static void run_actions(double now);
+
 static void update(float delta_seconds) {
+    ++ui_frame;
     chat_input_begin_frame();
     if (!tried_manager) {
         tried_manager = true;
@@ -5488,15 +5604,29 @@ static void update(float delta_seconds) {
             break;
         }
     }
+    paint(delta_seconds, true);
+    if (!manager) return;
+    // Input of this frame changed state after parts of the frame were drawn, and actions run
+    // after the draw. Paint again with input off so that the result shows on this frame.
+    bool acted = todo_action.ns || job_action.job || queued.command;
+    double now = GetTime();
+    run_actions(now);
+    if (acted || chat_input_had_input()) {
+        chat_input_suppress(true);
+        paint(0, false);
+        chat_input_suppress(false);
+    }
+}
+
+static void paint(float delta_seconds, bool take_drop) {
     int bottom = GetScreenHeight() - host_bottom_inset;
     DrawRectangle(0, 0, GetScreenWidth(), bottom, clanker_gruber.bg);
     editing.animation_step = delta_seconds * CONTROL_FADE_RATE;
     editing.over_field = over_message = over_control = false;
     layout_chat();
-    double now = GetTime();
     bool editor_was_open = agent_editor.open, settings_was_open = settings_view.open, picker_was_open = folder_picker.path != NULL;
     // Consume this frame's drop even if it missed the composer.
-    bool has_drop = IsFileDropped();
+    bool has_drop = take_drop && IsFileDropped();
     FilePathList dropped = has_drop ? LoadDroppedFiles() : (FilePathList){0};
     bool file_was_enlarged = enlarged_file[0] != 0;
     bool project_editor_was_open = project_editor.id != 0;
@@ -5523,7 +5653,9 @@ static void update(float delta_seconds) {
     while (GetCharPressed()) {}
     SetMouseCursor(editing.over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
-    if (!manager) return;
+}
+
+static void run_actions(double now) {
     if (todo_action.ns) {
         const char *error = agent_namespaces_todo_change(manager, todo_action.ns, &todo_action.change);
         if (todo_action.from_dialog) {
