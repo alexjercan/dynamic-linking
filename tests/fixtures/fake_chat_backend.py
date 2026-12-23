@@ -373,6 +373,17 @@ for line in sys.stdin:
                     send(type="tool_execution_start", toolCallId=call_id, toolName=tool, args=args)
                 send(type="tool_execution_end", toolCallId=call_id, toolName=tool, result=report,
                      isError=report.get("isError", False))
+        if request["message"] == "Exercise project dispatch":
+            for i, (project, content, early) in enumerate(((1, "Early dispatch", True), (2, "Late dispatch", False),
+                                                           (9, "Rejected dispatch", True))):
+                args = {"project_id": project, "agent_id": 1, "message": content}
+                frame = {"toolCallId": f"dispatch-{i}", "toolName": "mcp__clanker__send_message"}
+                if early:
+                    send(type="tool_execution_start", args=args, **frame)
+                report = clanker_call("send_message", args)
+                if not early:
+                    send(type="tool_execution_start", args=args, **frame)
+                send(type="tool_execution_end", result=report, isError=report.get("isError", False), **frame)
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
              args={"command": "head notes.txt\nprintf 'done\\n'"})
         send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",

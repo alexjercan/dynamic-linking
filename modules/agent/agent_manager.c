@@ -42,6 +42,10 @@
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
 #define PEER_BODY "\nSender name: %s\n\n"
+#define OVERSEER_HEADER "Message from Clanker, the agent that manages all of the user's projects.\n" \
+    "You cannot answer with send_message. End your turn with a short report of the result.\n\n"
+#define UNKNOWN_PEER_NAME "Unknown agent"
+#define PEER_LABEL_CAP (PATH_MAX + AGENT_NAME_CAP + 4)
 
 #define TRANSCRIPT_NO_TEXT "[No text]"
 #define HISTORY_ERROR "Could not allocate chat history."
@@ -57,6 +61,8 @@
 #define OVERSEER_EXISTS "Clanker is already configured."
 #define OVERSEER_DELETE "Clanker cannot be deleted. Edit it or clear its conversation."
 #define UNKNOWN_PROJECT "Unknown project"
+#define MESSAGE_ID_LIMIT "Message ID limit reached"
+#define MESSAGE_QUEUE_FULL "Destination message queue is full"
 #define OVERSEER_RENAME "The name Clanker is fixed."
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
@@ -95,6 +101,8 @@ typedef struct {
     size_t tool;
     uint64_t serial, sender_serial, initial_prompt_revision;
     uint32_t sender, target, reply_to;
+    uint32_t project; // ROW_PEER_OUT of the overseer: project of target. Otherwise zero.
+    struct Agent_Manager *source; // ROW_PEER_IN: manager of sender.
     char *peer_key;
     Agent_Tool_State peer_state;
     bool invoked, dispatched;
@@ -110,6 +118,7 @@ typedef struct Child {
 
 typedef struct {
     uint32_t id, sender, reply_to;
+    struct Agent_Manager *source; // Manager of sender. The overseer outlives all projects.
     uint64_t sender_serial;
     char name[AGENT_NAME_CAP], text[AGENT_MESSAGE_CAP];
 } Agent_Message;
@@ -187,7 +196,7 @@ typedef struct {
     int64_t question_interrupt_at;
     bool history_failed;
     uint64_t tool_serial, history_revision, history_patch_at;
-    struct { uint32_t sender; uint64_t outgoing, incoming; } handoff;
+    struct { Agent_Manager *source; uint32_t sender; uint64_t outgoing, incoming; } handoff;
     Agent_Manager *manager;
     Agent_Protocol protocol;
     Child *child;
@@ -591,22 +600,36 @@ static History_Row *live_peer(Agent *a, uint64_t serial) {
     return NULL;
 }
 
-static History_Row *match_live_peer(Agent *a, uint32_t target, const char *text, uint32_t reply_to, bool dispatched) {
+static History_Row *match_live_peer(Agent *a, uint32_t project, uint32_t target, const char *text, uint32_t reply_to, bool dispatched) {
     History_Row *rows = (History_Row *)a->live.items;
     for (size_t i = 0; i < a->live.count; ++i) {
         History_Row *row = &rows[i];
         if (row->kind != ROW_PEER_OUT || row->dispatched != dispatched || row->invoked == dispatched ||
             (!dispatched && row->peer_state == AGENT_TOOL_FAILED) ||
-            !row->peer_key || row->target != target || row->reply_to != reply_to) continue;
+            !row->peer_key || row->project != project || row->target != target || row->reply_to != reply_to) continue;
         if (!strcmp(text, row->peer_key)) return row;
     }
     return NULL;
 }
 
-static History_Row *new_outgoing_peer(Agent *a, const Agent *to, uint32_t target, const char *text, uint32_t reply_to,
+/* Agent IDs repeat in other projects, so the overseer's targets also show the folder name. */
+static const char *peer_label(const Agent *a, uint32_t project, uint32_t target, char label[PEER_LABEL_CAP]) {
+    const char *error;
+    const Agent_Manager *manager = a->manager->overseer ? agent_mcp_project(a->manager, project, &error) : a->manager;
+    const Agent *to = manager ? find_agent(&manager->agents, target) : NULL;
+    if (!to) return UNKNOWN_PEER_NAME;
+    if (manager == a->manager) return to->info.name;
+    const char *folder = platform_path_name(manager->cwd);
+    snprintf(label, PEER_LABEL_CAP, "%s / %s", *folder ? folder : manager->cwd, to->info.name);
+    return label;
+}
+
+static History_Row *new_outgoing_peer(Agent *a, uint32_t project, uint32_t target, const char *text, uint32_t reply_to,
                                        bool invoked, bool dispatched, Agent_Tool_State state) {
     History_Row row;
-    if (!make_peer_row(a, &row, ROW_PEER_OUT, state, a->info.name, to ? to->info.name : "Unknown agent", text)) return NULL;
+    char label[PEER_LABEL_CAP];
+    if (!make_peer_row(a, &row, ROW_PEER_OUT, state, a->info.name, peer_label(a, project, target, label), text)) return NULL;
+    row.project = project;
     row.target = target;
     row.reply_to = reply_to;
     row.invoked = invoked;
@@ -631,14 +654,17 @@ static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *inpu
         Json *text_arg = json_field(input, AGENT_MCP_MESSAGE_ARG);
         if (!json_object_is_type(target_arg, json_type_int) || !json_object_is_type(text_arg, json_type_string) ||
             (reply_arg && !json_object_is_type(reply_arg, json_type_int))) return;
+        Json *project_arg = a->manager->overseer ? json_field(input, AGENT_MCP_PROJECT_ARG) : NULL;
+        if (a->manager->overseer && !json_object_is_type(project_arg, json_type_int)) return;
+        int64_t project = json_object_get_int64(project_arg);
         int64_t target = json_object_get_int64(target_arg), reply = json_object_get_int64(reply_arg);
         const char *text = json_object_get_string(text_arg);
         size_t len = (size_t)json_object_get_string_len(text_arg);
-        if (target <= 0 || target > UINT32_MAX || reply < 0 || reply > UINT32_MAX ||
+        if (project < 0 || project > UINT32_MAX || target <= 0 || target > UINT32_MAX || reply < 0 || reply > UINT32_MAX ||
             !len || len >= AGENT_MESSAGE_CAP || strlen(text) != len) return;
-        row = match_live_peer(a, (uint32_t)target, text, (uint32_t)reply, true);
-        if (!row) row = new_outgoing_peer(a, find_agent(&a->manager->agents, (uint32_t)target), (uint32_t)target,
-                                          text, (uint32_t)reply, true, false, AGENT_TOOL_RUNNING);
+        row = match_live_peer(a, (uint32_t)project, (uint32_t)target, text, (uint32_t)reply, true);
+        if (!row) row = new_outgoing_peer(a, (uint32_t)project, (uint32_t)target, text,
+                                          (uint32_t)reply, true, false, AGENT_TOOL_RUNNING);
         if (row) { row->invoked = true; call->peer_serial = row->serial; }
     }
     if (row && !row->dispatched && state == AGENT_TOOL_FAILED) row->peer_state = AGENT_TOOL_FAILED;
@@ -664,21 +690,21 @@ static void set_peer_state(Agent *a, History_Kind kind, uint64_t serial, Agent_T
     ++a->history_revision;
 }
 
-static void settle_peer_send(Agent *recipient, uint32_t sender, uint64_t serial, Agent_Tool_State state) {
-    set_peer_state(find_agent(&recipient->manager->agents, sender), ROW_PEER_OUT, serial, state);
+static void settle_peer_send(Agent_Manager *source, uint32_t sender, uint64_t serial, Agent_Tool_State state) {
+    set_peer_state(find_agent(&source->agents, sender), ROW_PEER_OUT, serial, state);
 }
 
 static void finish_handoff(Agent *a, Agent_Tool_State state) {
     if (!a->handoff.incoming) return;
     set_peer_state(a, ROW_PEER_IN, a->handoff.incoming, state);
-    settle_peer_send(a, a->handoff.sender, a->handoff.outgoing, state);
+    settle_peer_send(a->handoff.source, a->handoff.sender, a->handoff.outgoing, state);
     a->handoff.incoming = 0;
 }
 
 static void drop_peer_queue(Agent *a) {
     const Agent_Message *messages = (const Agent_Message *)a->messages.items;
     for (size_t i = 0; i < a->messages.count; ++i)
-        settle_peer_send(a, messages[i].sender, messages[i].sender_serial, AGENT_TOOL_FAILED);
+        settle_peer_send(messages[i].source, messages[i].sender, messages[i].sender_serial, AGENT_TOOL_FAILED);
     a->messages.count = 0;
 }
 
@@ -697,7 +723,7 @@ static void steer_delivered(void *context) {
         history_error(a);
         return;
     }
-    if (head->kind == ROW_PEER_IN) settle_peer_send(a, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
+    if (head->kind == ROW_PEER_IN) settle_peer_send(head->source, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
     if (a->review_delivery.steer_id && head->request_id == a->review_delivery.steer_id)
         a->review_delivery.result = REVIEW_SENT;
     if (head->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
@@ -707,7 +733,7 @@ static void steer_delivered(void *context) {
 
 static void free_steering_row(Agent *a, History_Row *row) {
     if (row->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
-    if (row->kind == ROW_PEER_IN) settle_peer_send(a, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
+    if (row->kind == ROW_PEER_IN) settle_peer_send(row->source, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
     if (a->review_delivery.steer_id && row->request_id == a->review_delivery.steer_id)
         a->review_delivery.result = REVIEW_FAILED;
     aids_string_builder_free(&row->text);
@@ -1140,29 +1166,33 @@ static void deliver_message(Agent *a) {
     if (a->info.busy != AGENT_IDLE && !steer) return;
     Agent_Message *m = (Agent_Message *)a->messages.items;
     Aids_String_Builder prompt = {.items.item_size = 1};
-    bool formatted = aids_string_builder_append(&prompt, PEER_HEADER, m->id, m->sender) == AIDS_OK &&
-                     (!m->reply_to || aids_string_builder_append(&prompt, PEER_REPLY, m->reply_to) == AIDS_OK) &&
-                     aids_string_builder_append(&prompt, PEER_BODY, m->name) == AIDS_OK &&
+    bool header = m->source->overseer ? append_text(&prompt, OVERSEER_HEADER) :
+                  aids_string_builder_append(&prompt, PEER_HEADER, m->id, m->sender) == AIDS_OK &&
+                  (!m->reply_to || aids_string_builder_append(&prompt, PEER_REPLY, m->reply_to) == AIDS_OK) &&
+                  aids_string_builder_append(&prompt, PEER_BODY, m->name) == AIDS_OK;
+    bool formatted = header &&
                      append_text(&prompt, m->text) && aids_string_builder_appendc(&prompt, '\0') == AIDS_OK;
     History_Row peer;
     const char *error = formatted ? HISTORY_ERROR : PROMPT_ALLOCATION_FAILED;
     if (formatted && make_peer_row(a, &peer, ROW_PEER_IN, AGENT_TOOL_RUNNING, m->name, a->info.name, m->text)) {
+        peer.source = m->source;
         peer.sender = m->sender;
         peer.sender_serial = m->sender_serial;
-        Agent *sender = find_agent(&a->manager->agents, m->sender);
+        Agent *sender = find_agent(&m->source->agents, m->sender);
         if (sender) redact_history(sender, &peer.text, 0);
         a->protocol.io = protocol_io(a);
         error = submit_prompt_record(a, (const char *)prompt.items.items, steer, ROW_PEER_IN, &peer);
         a->protocol.io = (Agent_Protocol_IO){0};
         aids_string_builder_free(&peer.text);
         if (!error && !steer) {
+            a->handoff.source = m->source;
             a->handoff.sender = m->sender;
             a->handoff.outgoing = m->sender_serial;
             a->handoff.incoming = peer.serial;
         }
     }
     aids_string_builder_free(&prompt);
-    if (error) settle_peer_send(a, m->sender, m->sender_serial, AGENT_TOOL_FAILED);
+    if (error) settle_peer_send(m->source, m->sender, m->sender_serial, AGENT_TOOL_FAILED);
     // Never re-send a message if the CLI may already have received it.
     if (error && error != a->status) status(a, error);
     if (steer) a->peer_steered = true;
@@ -1510,32 +1540,26 @@ void agent_mcp_list(Agent_Manager *manager, Agent_Reply *reply) {
     for (size_t i = 0; i < manager->agents.count; ++i) reply->agents[i] = items[i]->info;
 }
 
-const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t target,
-                           const char *text, uint32_t reply_to, uint32_t *message_id) {
-    Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
-    if (!from) return UNKNOWN_AGENT;
-    const char *error = NULL;
-    if (!to) error = UNKNOWN_AGENT;
-    else if (from == to) error = "Send messages to another agent";
-    else if (!to->info.running && !to->question.id) error = "Destination agent is not running";
-    else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
-    else if (manager->last_message == UINT32_MAX) error = "Message ID limit reached";
-    else if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) error = "Destination message queue is full";
-
+/* Record the message in the sender's chat. Queue it for to unless error is set. */
+static const char *queue_message(Agent *from, Agent *to, uint32_t project, uint32_t target, const char *text,
+                                 uint32_t reply_to, uint32_t *message_id, const char *error) {
+    Agent_Manager *manager = from->manager;
     bool live = from->info.busy && from->info.busy != AGENT_COMPACTING;
     Agent_Tool_State state = error ? AGENT_TOOL_FAILED : AGENT_TOOL_RUNNING;
     History_Row detached = {0};
+    char label[PEER_LABEL_CAP];
     History_Row *event = NULL;
     if (live) {
-        event = match_live_peer(from, target, text, reply_to, false);
-        if (!event) event = new_outgoing_peer(from, to, target, text, reply_to, false, true, state);
-    } else if (make_peer_row(from, &detached, ROW_PEER_OUT, state, from->info.name, to ? to->info.name : "Unknown agent", text)) {
+        event = match_live_peer(from, project, target, text, reply_to, false);
+        if (!event) event = new_outgoing_peer(from, project, target, text, reply_to, false, true, state);
+    } else if (make_peer_row(from, &detached, ROW_PEER_OUT, state, from->info.name,
+                             peer_label(from, project, target, label), text)) {
         event = &detached;
     }
     if (event) { event->dispatched = true; event->peer_state = state; }
     uint64_t serial = event ? event->serial : 0;
     if (!error) {
-        Agent_Message message = {.id = manager->last_message + 1, .sender = sender, .reply_to = reply_to, .sender_serial = serial};
+        Agent_Message message = {.id = manager->last_message + 1, .source = manager, .sender = from->info.id, .reply_to = reply_to, .sender_serial = serial};
         memcpy(message.name, from->info.name, sizeof message.name);
         snprintf(message.text, sizeof message.text, "%s", text);
         if (aids_array_append(&to->messages, &message) != AIDS_OK) {
@@ -1547,6 +1571,39 @@ const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t tar
         aids_log(AIDS_ERROR, "Agents: Could not record an outgoing message");
     free_history_row(&detached);
     return error;
+}
+
+const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t target,
+                           const char *text, uint32_t reply_to, uint32_t *message_id) {
+    Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
+    if (!from) return UNKNOWN_AGENT;
+    const char *error = NULL;
+    if (!to) error = UNKNOWN_AGENT;
+    else if (from == to) error = "Send messages to another agent";
+    else if (!to->info.running && !to->question.id) error = "Destination agent is not running";
+    else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
+    else if (manager->last_message == UINT32_MAX) error = MESSAGE_ID_LIMIT;
+    else if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) error = MESSAGE_QUEUE_FULL;
+    return queue_message(from, to, 0, target, text, reply_to, message_id, error);
+}
+
+const char *agent_mcp_dispatch_work(Agent_Manager *overseer, uint32_t sender, uint32_t project, uint32_t target,
+                                    const char *text) {
+    Agent *from = find_agent(&overseer->agents, sender);
+    if (!from) return UNKNOWN_AGENT;
+    const char *error;
+    Agent_Manager *manager = agent_mcp_project(overseer, project, &error);
+    Agent *to = manager ? find_agent(&manager->agents, target) : NULL;
+    uint32_t message_id;
+    if (manager && !to) error = UNKNOWN_AGENT;
+    else if (to && to->question.id)
+        error = "The agent waits for an answer to its question. Use " AGENT_MCP_ANSWER_TOOL " first.";
+    else if (to && to->history_failed) error = HISTORY_ERROR;
+    else if (to && overseer->last_message == UINT32_MAX) error = MESSAGE_ID_LIMIT;
+    else if (to && to->messages.count >= AGENT_MCP_QUEUE_LIMIT) error = MESSAGE_QUEUE_FULL;
+    // A user prompt also starts a stopped agent. The queue waits until its session is ready.
+    else if (to && !to->info.running && !start_agent(to)) error = to->status;
+    return queue_message(from, to, project, target, text, 0, &message_id, error);
 }
 
 const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, bool inline_preview,
@@ -2687,9 +2744,10 @@ void agent_namespaces_destroy(Agent_Namespaces *spaces) {
         agent_manager_finish(folder->manager);
         free(folder->path);
     }
-    agent_manager_finish(spaces->overseer.manager);
     Agent_Manager **closing = (Agent_Manager **)spaces->closing.items;
     for (size_t i = 0; i < spaces->closing.count; ++i) finish_closing(closing[i]);
+    // Last: queued messages in the projects refer to their sender.
+    agent_manager_finish(spaces->overseer.manager);
     aids_array_free(&spaces->closing);
     aids_array_free(&spaces->folders);
     free(spaces);

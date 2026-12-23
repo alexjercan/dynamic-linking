@@ -27,6 +27,7 @@
 #define AGENT_MCP_ANSWER_TOOL "answer_agent_question"
 #define AGENT_MCP_MESSAGE_ARG "message"
 #define AGENT_MCP_TARGET_ARG "agent_id"
+#define AGENT_MCP_PROJECT_ARG "project_id"
 #define AGENT_MCP_REPLY_ARG "reply_to"
 #define AGENT_MCP_AUTH_HEADER "Authorization"
 #define AGENT_MCP_BEARER_SCHEME "Bearer"
@@ -78,6 +79,9 @@ const char *agent_mcp_open_project(Agent_Manager *overseer, const char *path, ui
 const char *agent_mcp_close_project(Agent_Manager *overseer, uint32_t project, bool stop_running);
 /* An agent without a parent, as if the user created it. The project's selection stays. */
 const char *agent_mcp_create_root(Agent_Manager *, const Agent_Request *, uint32_t *id);
+/* Queue work from the overseer for an agent. Starts a stopped agent. */
+const char *agent_mcp_dispatch_work(Agent_Manager *overseer, uint32_t sender, uint32_t project, uint32_t target,
+                                    const char *text);
 bool agent_mcp_detail(const Agent_Manager *, size_t index, Agent_Detail *);
 const char *agent_mcp_answer(Agent_Manager *, const Agent_Request *);
 

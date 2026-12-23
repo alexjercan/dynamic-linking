@@ -89,6 +89,7 @@ tools, and it cannot manage itself.
 | `create_agent` | `project_id`, the project tool's arguments, optional `auto_claim_todos` | The new `agent_id` and `created`. |
 | `edit_agent` | `project_id`, `agent_id`, the project tool's arguments, optional `auto_claim_todos` | `edited`. |
 | `delete_agent` | `project_id`, `agent_id` | `deleted`. Stops and removes the agent and its descendants, also during a turn. |
+| `send_message` | `project_id`, `agent_id`, `message` | `queued`. This is not a delivery receipt. |
 | `answer_agent_question` | `project_id`, `agent_id`, `question_id`, `answers` | `answered`. The answer starts the agent's next turn. |
 
 `ask_user`, `list_skills`, `attach_files`, and `preview_file` work as for
@@ -109,6 +110,16 @@ has `available: false` and no agents.
 | `waiting_background` | The turn ended, and background jobs still run. |
 | `blocked` | Waits for an answer. `question` has the `question_id` and the `questions` with their options. |
 | `stopped` | The CLI does not run. |
+
+`send_message` follows the [message rules](#messages) with these differences:
+
+- A stopped agent starts, as with a prompt from the user. It gets the message
+  when its session is ready.
+- An agent that waits for an answer rejects the message.
+- There is no `reply_to`. Project agents cannot send messages to Clanker. The
+  delivered prompt tells the agent to end its turn with a short report.
+- Clanker's chat shows the recipient as `folder / agent`. The agent's chat
+  shows **Clanker** as the sender.
 
 Send one answer for each question, in order. Use the exact option text in
 `selected`, and `text` for a free-text answer. For example:

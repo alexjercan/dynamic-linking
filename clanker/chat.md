@@ -117,8 +117,9 @@ thinking level as for other agents. **Initial instructions** start with the
 **Start Clanker** to save. After that, click the row to open its chat, or its
 `...` to edit it. To start over, send `/new` or `/clear`, or change the harness.
 
-Clanker can open and close projects, manage the agents in them, and answer
-their questions. See [Clanker agent tools](agent-mcp.md#clanker-agent-tools).
+Clanker can open and close projects, manage the agents in them, send them work,
+and answer their questions. See
+[Clanker agent tools](agent-mcp.md#clanker-agent-tools).
 It runs in an empty directory, not in a project. It has no to-do list or
 background jobs panel. If another Clanker instance uses it, the row is dimmed
 and shows **Unavailable**.

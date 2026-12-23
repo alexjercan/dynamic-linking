@@ -53,7 +53,7 @@
 #define MCP_OPEN_PROJECT AGENT_MCP_OPEN_PROJECT_TOOL
 #define MCP_CLOSE_PROJECT AGENT_MCP_CLOSE_PROJECT_TOOL
 #define MCP_ANSWER AGENT_MCP_ANSWER_TOOL
-#define ARG_PROJECT_ID "project_id"
+#define ARG_PROJECT_ID AGENT_MCP_PROJECT_ARG
 #define ARG_STOP_RUNNING "stop_running"
 #define ARG_AUTO_CLAIM "auto_claim_todos"
 #define ARG_QUESTION_ID "question_id"
@@ -154,6 +154,8 @@ static const char overseer_instructions[] =
     "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n"
     "Call " MCP_LIST_PROJECTS " to see the open projects, their agents, and what each agent does. "
     "Agent IDs are unique only within a project, so the other tools need both IDs.\n\n"
+    "Give work to an agent with " MCP_SEND ". The agent cannot message you, and it cannot see your chat. "
+    "Look at its state in " MCP_LIST_PROJECTS " later.\n\n"
     "An agent in state " OUT_BLOCKED " waits for an answer to its question. Ask the user with " MCP_ASK
     " unless they already decided, then send the answer with " MCP_ANSWER ".\n\n"
     "Agents in a project do the work there. Do not poll for progress; end your turn instead.";
@@ -282,6 +284,10 @@ static const Tool_Spec overseer_tools[] = {
       FIELDS(TARGET_FIELDS, AGENT_FIELDS(OPTIONAL), OPTIONAL(ARG_AUTO_CLAIM, FIELD_BOOL)), NULL },
     { MCP_DELETE, "Stop and remove an agent in a project and all its descendants, with their conversations and active work.",
       FIELDS(TARGET_FIELDS), SCHEMA_DESTRUCTIVE },
+    { MCP_SEND, "Send work to an agent in a project. Starts a stopped agent. A busy agent gets the message without losing its turn. "
+      "Include the goal, constraints, and how to verify the result. "
+      "Fails if the agent is " OUT_BLOCKED " or its queue is full. Does not wait for a result.",
+      FIELDS(TARGET_FIELDS, REQUIRED(RPC_MESSAGE, FIELD_TEXT)), NULL },
     { MCP_ANSWER, "Answer the pending question of a " OUT_BLOCKED " agent. Relay the user's decision; do not decide for them. "
       "Give one answer for each question, in order. Use the exact option text in selected, "
       "and text only if the question has allowFreeform.",
@@ -900,7 +906,7 @@ static const Agent_Question *pending_question(const Agent_Manager *manager, uint
 }
 
 /* The tools only the overseer has, and its versions of create, edit, and delete. False means invalid arguments. */
-static bool call_overseer_tool(Agent_Manager *overseer, const char *name, Json *args, size_t count,
+static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const char *name, Json *args, size_t count,
                                Json **data, const char **error) {
     if (!strcmp(name, MCP_LIST_PROJECTS)) {
         if (count) return false;
@@ -959,6 +965,11 @@ static bool call_overseer_tool(Agent_Manager *overseer, const char *name, Json *
         if (count != 2) return false;
         if (manager) *error = agent_mcp_delete(manager, r.id);
         state = OUT_DELETED;
+    } else if (!strcmp(name, MCP_SEND)) {
+        const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
+        if (count != 3 || !valid_message(message)) return false;
+        *error = agent_mcp_dispatch_work(overseer, caller, project, r.id, message);
+        state = OUT_QUEUED;
     } else {
         r.command = AGENT_ANSWER;
         r.question_id = arg_id(args, ARG_QUESTION_ID);
@@ -997,7 +1008,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     bool shared = !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) || !strcmp(name, MCP_ATTACH) ||
                   !strcmp(name, MCP_PREVIEW) || !strcmp(name, MCP_ASK);
     if (agent_mcp_is_overseer(manager) && !shared) {
-        if (!call_overseer_tool(manager, name, args, count, &data, &error)) goto invalid;
+        if (!call_overseer_tool(manager, caller, name, args, count, &data, &error)) goto invalid;
     } else if (strcmp(name, MCP_LIST) == 0) {
         if (count) goto invalid;
         data = json_object_new_object();

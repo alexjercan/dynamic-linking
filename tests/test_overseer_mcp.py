@@ -5,6 +5,7 @@ from test_mcp import (
     ASK_USER, ATTACH_FILES, BACKGROUND_START, CREATE_AGENT, DELETE_AGENT, EDIT_AGENT, LIST_AGENTS, LIST_SKILLS, PI,
     PREVIEW_FILE, SEND, TODO_CREATE, TODO_LIST, VERSION, Mcp,
 )
+from test_peer_messages import peers
 from test_overseer import NAME, OVERSEER, overseer, ready
 from test_workspace import CONFIGS, start
 
@@ -12,6 +13,8 @@ LIST_PROJECTS = "list_projects"
 OPEN_PROJECT = "open_project"
 CLOSE_PROJECT = "close_project"
 ANSWER = "answer_agent_question"
+QUEUE_LIMIT = 16
+PENDING, DELIVERED, FAILED = range(3)  # Peer row states.
 SETTINGS = {"name", "harness", "model_id", "thinking", "provider", "initial_prompt", "auto_claim_todos"}
 TARGET = {"project_id", "agent_id"}
 CREATE_REQUIRED = {"project_id", "name", "harness", "model_id", "thinking"}
@@ -19,7 +22,7 @@ SCHEMAS = {  # Properties and required properties.
     LIST_PROJECTS: (set(), set()), OPEN_PROJECT: ({"path"}, {"path"}),
     CLOSE_PROJECT: ({"project_id", "stop_running"}, {"project_id"}),
     CREATE_AGENT: (SETTINGS | {"project_id"}, CREATE_REQUIRED), EDIT_AGENT: (SETTINGS | TARGET, TARGET),
-    DELETE_AGENT: (TARGET, TARGET), ANSWER: (TARGET | {"question_id", "answers"},) * 2,
+    DELETE_AGENT: (TARGET, TARGET), SEND: (TARGET | {"message"},) * 2, ANSWER: (TARGET | {"question_id", "answers"},) * 2,
     ASK_USER: ({"questions"},) * 2, LIST_SKILLS: (set(), set()),
     ATTACH_FILES: ({"paths"},) * 2, PREVIEW_FILE: ({"path"},) * 2,
 }
@@ -40,7 +43,7 @@ def wait_state(client, project, id, state):
 def check_surface(client, project_client):
     result = client.post("initialize", {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
     instructions = result["result"]["instructions"]
-    assert LIST_PROJECTS in instructions and ANSWER in instructions
+    assert all(name in instructions for name in (LIST_PROJECTS, ANSWER, SEND))
     assert "todo_" not in instructions and "background_" not in instructions
     tools = {tool["name"]: tool for tool in client.post("tools/list", {})["result"]["tools"]}
     assert tools.keys() == SCHEMAS.keys()
@@ -51,10 +54,10 @@ def check_surface(client, project_client):
     for name in (CLOSE_PROJECT, DELETE_AGENT):
         assert tools[name]["annotations"] == {"destructiveHint": True}
     # Hidden tools cannot be called, on either side.
-    for name, args in ((LIST_AGENTS, {}), (TODO_LIST, {}), (TODO_CREATE, {"title": "X"}), (BACKGROUND_START, {"argv": ["true"]}),
-                       (SEND, {"agent_id": 1, "message": "Hi"})):
+    for name, args in ((LIST_AGENTS, {}), (TODO_LIST, {}), (TODO_CREATE, {"title": "X"}), (BACKGROUND_START, {"argv": ["true"]})):
         assert "Invalid tool" in client.tool(name, args, error=True)
-    for name, args in ((LIST_PROJECTS, {}), (CLOSE_PROJECT, {"project_id": 1}), (CREATE_AGENT, {"project_id": 1, "name": "X", **PI})):
+    for name, args in ((LIST_PROJECTS, {}), (CLOSE_PROJECT, {"project_id": 1}), (CREATE_AGENT, {"project_id": 1, "name": "X", **PI}),
+                       (SEND, {"project_id": OVERSEER, "agent_id": 1, "message": "Hi"})):
         assert "Invalid tool" in project_client.tool(name, args, error=True)
 
 
@@ -108,6 +111,7 @@ def check_states(client, project_client, build, project):
         {"question": "Which branch?", "options": ["main", "next"], "allowMultiple": False, "allowFreeform": True},
     ]}
     until(lambda: not request(build, GET, project, namespace_id=1).agent(project).busy, "question ends the turn")
+    assert ANSWER in client.tool(SEND, {"project_id": 1, "agent_id": project, "message": "Blocked"}, error=True)
     target = {"project_id": 1, "agent_id": project, "question_id": asked}
     first = {"selected": ["Unit", "UI"]}
     for answers, error in (
@@ -126,7 +130,7 @@ def check_states(client, project_client, build, project):
     assert "no longer pending" in client.tool(ANSWER, target | good, error=True)
 
     wait_state(client, 1, project, "idle")
-    project_client.tool(BACKGROUND_START, {"argv": ["sleep", "60"]})
+    project_client.tool(BACKGROUND_START, {"argv": ["sleep", "120"]})
     wait_state(client, 1, project, "waiting_background")
 
 
@@ -157,6 +161,67 @@ def check_projects(client, build, other):
     assert [entry["name"] for entry in projects(client)[2]["agents"]] == ["First"]
 
 
+def outgoing(build, text):
+    """The (state, recipient) of each row for this message in Clanker's chat."""
+    return [(state, row["recipient"]) for _, state, row in peers(overseer(build, GET).transcript, "out")
+            if row["text"] == text and row["sender"] == NAME.decode()]
+
+
+def check_send(client, project_client, build, project, other):
+    """Work reaches idle, stopped, and busy agents in all projects. Both chats show it."""
+    def delivered(space, id, name, text):
+        until(lambda: outgoing(build, text) == [(DELIVERED, name)], f"{text}: sender row")
+        history = request(build, GET, id, namespace_id=space).transcript
+        assert [(state, row["sender"], row["recipient"]) for _, state, row in peers(history, "in") if row["text"] == text] == [
+            (DELIVERED, NAME.decode(), name.split(" / ")[1])], text
+
+    here, there = f"{build.parent.name} / Project", f"{other.name} / First"
+    first = projects(client)[2]["agents"][0]["agent_id"]
+    stopped = {"project_id": 2, "agent_id": first}
+    assert agent(client, 2, first)["state"] == "stopped"
+    selected = request(build, GET)
+    assert client.tool(SEND, stopped | {"message": "Start and work"}) == stopped | {"state": "queued"}
+    wait_state(client, 2, first, "idle")
+    now = request(build, GET)  # Before delivered(), which selects the agent that it reads.
+    assert (now.namespace_id, now.id) == (selected.namespace_id, selected.id)
+    delivered(2, first, there, "Start and work")
+    assert client.tool(SEND, {"project_id": 1, "agent_id": project, "message": "Work here"})["state"] == "queued"
+    delivered(1, project, here, "Work here")
+
+    # The CLI also reports the tool call. Each message still has one row. Both targets have agent ID 1.
+    assert first == project == 1
+    until(lambda: not request(build, GET, project, namespace_id=1).agent(project).busy, "work ends")
+    assert overseer(build, PROMPT, 1, prompt=b"Exercise project dispatch").ok
+    delivered(1, project, here, "Early dispatch")
+    delivered(2, first, there, "Late dispatch")
+    until(lambda: outgoing(build, "Rejected dispatch") == [(FAILED, "Unknown agent")], "rejected row")
+    ready(build)
+
+    # A busy agent keeps its turn until the queue is full.
+    busy = client.tool(CREATE_AGENT, {"project_id": 1, "name": "Busy", "harness": "claude", "model_id": "test-opus",
+                                      "thinking": "max"})["agent_id"]
+    wait_state(client, 1, busy, "idle")
+    assert request(build, PROMPT, busy, namespace_id=1, prompt=b"Wait for cancellation").ok
+    wait_state(client, 1, busy, "working")
+    target = {"project_id": 1, "agent_id": busy}
+    for i in range(QUEUE_LIMIT):
+        client.tool(SEND, target | {"message": f"Queued {i}"})
+    assert "full" in client.tool(SEND, target | {"message": "Too many"}, error=True)
+    assert agent(client, 1, busy)["state"] == "working"
+    label = f"{build.parent.name} / Busy"
+    assert outgoing(build, "Queued 0") == [(PENDING, label)] and outgoing(build, "Too many") == [(FAILED, label)]
+    client.tool(DELETE_AGENT, target)
+    assert outgoing(build, "Queued 0") == [(FAILED, label)]
+
+    for args, error in ((target, "Unknown agent"), ({"project_id": 9, "agent_id": 1}, "Unknown project"),
+                        ({"project_id": OVERSEER, "agent_id": 1}, "Unknown project"), ({"agent_id": project}, "Invalid tool"),
+                        (stopped | {"reply_to": 1}, "Invalid tool"), (stopped | {"message": ""}, "Invalid tool")):
+        assert error in client.tool(SEND, {"message": "Rejected"} | args, error=True), args
+    # A project agent cannot address Clanker.
+    assert project_client.tool(SEND, {"agent_id": OVERSEER, "message": "Hi"}, error=True) == "Unknown agent"
+    assert not peers(overseer(build, GET).transcript, "in")
+
+
 def main():
     with chat_window() as (work, display, state_home):
         build = work / "build"
@@ -174,8 +239,9 @@ def main():
             check_agents(client, build)
             check_states(client, project_client, build, project)
             check_projects(client, build, other)
+            check_send(client, project_client, build, project, other)
             assert overseer(build, GET).agent(1).running
-    print("PASS: overseer MCP tools list, open, and close projects, manage agents, tell states apart, and answer questions")
+    print("PASS: overseer MCP tools list, open, and close projects, manage agents, send them work, tell states apart, and answer questions")
 
 
 if __name__ == "__main__":
