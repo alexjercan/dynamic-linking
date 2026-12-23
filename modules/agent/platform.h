@@ -89,6 +89,8 @@ ptrdiff_t platform_file_read(Platform_File *file, void *data, size_t size);
 /* Set the absolute offset of the next read. */
 bool platform_file_seek(Platform_File *file, uint64_t offset);
 void platform_file_close(Platform_File *file);
+/* A missing file is success. */
+bool platform_file_remove(const char *path);
 bool platform_file_same(Platform_File_Info a, Platform_File_Info b);
 
 typedef struct Platform_State Platform_State;

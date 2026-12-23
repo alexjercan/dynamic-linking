@@ -13,6 +13,15 @@
 #define ACP_METHOD_NEW_SESSION "session/new"
 #define ACP_METHOD_RESUME_SESSION "session/resume"
 #define ACP_METHOD_LOAD_SESSION "session/load"
+#define ACP_METHOD_FORK_SESSION "session/fork"
+#define ACP_METHOD_CLOSE_SESSION "session/close"
+#define ACP_KEY_SESSION_CAPABILITIES "sessionCapabilities"
+#define ACP_KEY_FORK "fork"
+#define ACP_KEY_OPTIONS "options"
+#define ACP_KEY_PERMISSION_OPTION_ID "optionId"
+#define ACP_KEY_KIND "kind"
+#define ACP_OPTION_REJECT_ONCE "reject_once"
+#define ACP_OUTCOME_SELECTED "selected"
 #define ACP_KEY_AGENT_CAPABILITIES "agentCapabilities"
 #define ACP_KEY_LOAD_SESSION "loadSession"
 #define ACP_METHOD_SET_CONFIG "session/set_config_option"
@@ -95,7 +104,20 @@ static const char *config_current_value(Json *result, const char *id)
     return NULL;
 }
 
-static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
+/* A cancelled permission request can end the turn. Rejecting it lets a fork still answer. */
+static const char *reject_option(Json *params)
+{
+    Json *options = protocol_get(params, ACP_KEY_OPTIONS);
+    if (!json_object_is_type(options, json_type_array)) return NULL;
+    for (size_t i = 0; i < json_object_array_length(options); ++i) {
+        Json *option = json_object_array_get_idx(options, i);
+        if (protocol_eq(protocol_field(option, ACP_KEY_KIND), ACP_OPTION_REJECT_ONCE))
+            return protocol_field(option, ACP_KEY_PERMISSION_OPTION_ID);
+    }
+    return NULL;
+}
+
+static void acp_server_request(Agent_Protocol *p, const char *method, Json *id, Json *params)
 {
     Json *reply = acp_frame();
     Json *body = json_object_new_object();
@@ -103,7 +125,9 @@ static void acp_server_request(Agent_Protocol *p, const char *method, Json *id)
     if (protocol_eq(method, ACP_METHOD_PERMISSION)) {
         if (p->phase == PROTOCOL_TURN) p->state.acp.denied_permission = true;
         Json *outcome = json_object_new_object();
-        protocol_put_string(outcome, ACP_KEY_OUTCOME, ACP_OUTCOME_CANCELLED);
+        const char *reject = p->fork ? reject_option(params) : NULL;
+        protocol_put_string(outcome, ACP_KEY_OUTCOME, reject ? ACP_OUTCOME_SELECTED : ACP_OUTCOME_CANCELLED);
+        if (reject) protocol_put_string(outcome, ACP_KEY_PERMISSION_OPTION_ID, reject);
         json_object_object_add(body, ACP_KEY_OUTCOME, outcome);
         json_object_object_add(reply, JSONRPC_KEY_RESULT, body);
     } else {
@@ -138,7 +162,7 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
     const char *method = protocol_field(frame, JSONRPC_KEY_METHOD);
     if (method) {
         if (has_id) {
-            acp_server_request(p, method, id);
+            acp_server_request(p, method, id, protocol_get(frame, JSONRPC_KEY_PARAMS));
         } else if (protocol_eq(method, ACP_METHOD_UPDATE)) {
             Json *params = protocol_get(frame, JSONRPC_KEY_PARAMS);
             if (!protocol_eq(protocol_field(params, ACP_KEY_SESSION_ID), protocol_str(p->session_id))) return;
@@ -185,10 +209,16 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
         else protocol_compact_done(p, false, "The provider did not confirm a reduction in context usage.");
         return;
     }
+    if (p->phase == PROTOCOL_CLOSE_SESSION) {
+        // The answer is complete. The CLI also stops after this.
+        if (error) protocol_control_error(p, false, protocol_error_text(protocol_field(error, KEY_MESSAGE), NULL, "Could not close the forked session"));
+        protocol_done(p, false, true);
+        return;
+    }
     if (error || !json_object_is_type(result, json_type_object)) {
         // Session setup errors can echo the original request, including its headers.
         const char *message = protocol_field(error, KEY_MESSAGE);
-        const char *description = copilot ?
+        const char *description = p->fork && !copilot ? "AGY session/fork failed" : copilot ?
             (p->resume_id ? "Copilot session/load failed" : "Copilot session/new failed") :
             (p->resume_id ? "AGY session/resume failed" : "AGY session/new failed");
         if (copilot && protocol_eq(message, COPILOT_AUTH_REQUIRED)) protocol_fail(p, "Sign in with copilot login.");
@@ -206,7 +236,13 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             break;
         }
         const char *method = ACP_METHOD_NEW_SESSION;
-        if (p->resume_id) {
+        if (p->fork && !copilot) {
+            method = ACP_METHOD_FORK_SESSION;
+            if (!protocol_get(protocol_get(protocol_get(result, ACP_KEY_AGENT_CAPABILITIES), ACP_KEY_SESSION_CAPABILITIES), ACP_KEY_FORK)) {
+                protocol_fail(p, "AGY did not advertise support for forking sessions");
+                break;
+            }
+        } else if (p->resume_id) {
             method = copilot ? ACP_METHOD_LOAD_SESSION : ACP_METHOD_RESUME_SESSION;
             if (copilot && !json_object_get_boolean(protocol_get(protocol_get(result, ACP_KEY_AGENT_CAPABILITIES), ACP_KEY_LOAD_SESSION))) {
                 protocol_fail(p, "Copilot did not advertise support for loading sessions");
@@ -214,7 +250,7 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             }
         }
         Json *servers = json_object_new_array();
-        if (!protocol_mcp_append(servers, protocol_mcp_server(p->mcp, true))) {
+        if (!p->fork && !protocol_mcp_append(servers, protocol_mcp_server(p->mcp, true))) {
             json_object_put(servers);
             protocol_fail(p, "Could not prepare ACP MCP registration");
             break;
@@ -239,7 +275,7 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
         // ACP session/load identifies the session in the request only.
         const char *id = copilot && p->resume_id && !returned_id ? p->resume_id : protocol_session_field(result, ACP_KEY_SESSION_ID);
         if (!agent_protocol_valid_session(copilot ? AGENT_PROVIDER_COPILOT : AGENT_PROVIDER_AGY, id) ||
-            (p->resume_id && !protocol_eq(id, p->resume_id)) || !p->io.session(p->io.context, id)) {
+            (p->resume_id && protocol_eq(id, p->resume_id) == p->fork) || !p->io.session(p->io.context, id)) {
             protocol_fail(p, copilot ? "Copilot returned a missing, invalid, or mismatched session ID" :
                               "AGY returned a missing, invalid, or mismatched session ID");
             break;
@@ -271,7 +307,7 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             protocol_fail(p, "The provider did not return a stop reason");
             break;
         }
-        if (p->state.acp.denied_permission) protocol_text(p, copilot ? "\n[Copilot requested permission; chat did not grant it.]" :
+        if (p->state.acp.denied_permission && !p->fork) protocol_text(p, copilot ? "\n[Copilot requested permission; chat did not grant it.]" :
                                                    "\n[AGY requested permission; chat did not grant it.]", true);
         bool cancelled = protocol_eq(reason, ACP_OUTCOME_CANCELLED);
         if (!cancelled && !protocol_eq(reason, ACP_STOP_END_TURN)) {
@@ -279,7 +315,8 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             protocol_text(p, protocol_safe_error(p, reason), true);
             protocol_text(p, "]", true);
         }
-        protocol_done(p, cancelled, !cancelled);
+        if (p->fork && !cancelled) acp_request(p, PROTOCOL_CLOSE_SESSION, ACP_METHOD_CLOSE_SESSION, session_params(p));
+        else protocol_done(p, cancelled, !cancelled);
         break;
     }
     default:

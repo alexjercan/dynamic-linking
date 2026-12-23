@@ -102,6 +102,7 @@ void protocol_pi_line(Agent_Protocol *p, Json *frame)
             !protocol_present(protocol_session_field(data, PI_KEY_SESSION_FILE))) {
             protocol_fail(p, "Pi did not open the saved session");
         } else {
+            if (p->fork) p->session_file = json_object_get(protocol_get(data, PI_KEY_SESSION_FILE));
             p->phase = PROTOCOL_START_CONTEXT;
             pi_query(p, PI_COMMAND_SESSION_STATS);
         }

@@ -61,7 +61,8 @@ typedef struct {
     char *asset;
     Platform_File *file;
     size_t chunk_len, chunk_sent;
-    bool get, waiting_event;
+    bool get, waiting_event, held;
+    uint64_t ticket;
     // Reuse request storage once dispatch has finished, then for file chunks.
     char buffer[RESPONSE_LIMIT + RESPONSE_HEADER_LIMIT];
 } Client;
@@ -73,6 +74,7 @@ _Static_assert(ASSET_CHUNK <= RESPONSE_LIMIT, "file chunk must fit in the client
 struct Agent_Mcp_Http {
     Platform_Socket *listener;
     bool review;
+    uint64_t last_ticket;
     char host[sizeof(LOOPBACK_HOST ":65535")];
     char url[sizeof("http://" LOOPBACK_HOST ":65535" MCP_PATH)];
     Client clients[CLIENT_LIMIT];
@@ -479,9 +481,47 @@ static void poll_request(Agent_Mcp_Http *http, Client *client, int64_t now_ms,
         client->buffer[end] = '\0';
         const char *auth = client->auth_offset ? client->buffer + client->auth_offset : NULL;
         status = dispatch(context, auth, client->buffer + client->header_len,
-                          client->body_len, &response);
+                          client->body_len, client->ticket = ++http->last_ticket, &response);
+        if (!status) {
+            wipe_request_headers(client);
+            client->held = true;
+            return;
+        }
     }
     queue_response(client, now_ms, status, response);
+}
+
+/* The holder limits the time. Only a disconnect ends a held request here. */
+static void poll_held(Client *client)
+{
+    char extra;
+    ptrdiff_t n = platform_socket_receive(client->socket, &extra, 1, true);
+    if (n >= 0 || (!would_block() && errno != EINTR)) drop_client(client);
+}
+
+static Client *held_client(const Agent_Mcp_Http *http, uint64_t ticket)
+{
+    for (size_t i = 0; http && i < CLIENT_LIMIT; ++i) {
+        const Client *client = &http->clients[i];
+        if (client->socket && client->held && client->ticket == ticket) return (Client *)client;
+    }
+    return NULL;
+}
+
+bool agent_mcp_http_waiting(const Agent_Mcp_Http *http, uint64_t ticket)
+{
+    return held_client(http, ticket) != NULL;
+}
+
+void agent_mcp_http_respond(Agent_Mcp_Http *http, uint64_t ticket, int64_t now_ms, int status, struct json_object *json)
+{
+    Client *client = held_client(http, ticket);
+    if (!client) {
+        json_object_put(json);
+        return;
+    }
+    client->held = false;
+    queue_response(client, now_ms, status, json);
 }
 
 static void poll_response(Client *client)
@@ -535,6 +575,10 @@ static void http_tick(Agent_Mcp_Http *http, int64_t now_ms,
     for (size_t i = 0; i < CLIENT_LIMIT; ++i) {
         Client *client = &http->clients[i];
         if (!client->socket) continue;
+        if (client->held) {
+            poll_held(client);
+            continue;
+        }
         unsigned budget = client->response_len ? RESPONSE_MS : REQUEST_MS;
         if (now_ms < client->started_ms ||
             (uint64_t)now_ms - (uint64_t)client->started_ms >= budget) {

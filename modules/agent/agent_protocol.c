@@ -303,7 +303,7 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
         !io.tool || !io.control_error || !io.session || !io.compacted || !io.steer_delivered ||
         !io.steer_removed) return false;
     Agent_Protocol_Backend backend = protocol_backend_id(provider);
-    if (!protocol_valid_config(backend, model, thinking) || !protocol_valid_mcp(mcp) ||
+    if (!protocol_valid_config(backend, model, thinking) || (!p->fork && !protocol_valid_mcp(mcp)) ||
         ((backend == PROTOCOL_AGY || backend == PROTOCOL_COPILOT || backend == PROTOCOL_CODEX) && !protocol_present(cwd)) ||
         (resume_id && !agent_protocol_valid_session(provider, resume_id))) return false;
     p->backend = backend;
@@ -330,6 +330,26 @@ bool agent_protocol_start(Agent_Protocol *p, const char *provider,
     case PROTOCOL_BACKEND_NONE: return false;
     }
     return false;
+}
+
+bool agent_protocol_can_fork(const char *provider)
+{
+    return protocol_backend_id(provider) != PROTOCOL_COPILOT;
+}
+
+bool agent_protocol_start_fork(Agent_Protocol *p, const char *provider, const char *model, const char *thinking,
+                               const char *cwd, const char *source_id, const char *fork_id, Agent_Protocol_IO io)
+{
+    p->fork = true;
+    // The Pi launch copies the session, so the protocol verifies the copy.
+    const char *id = protocol_backend_id(provider) == PROTOCOL_PI ? fork_id : source_id;
+    return agent_protocol_start(p, provider, model, thinking, cwd, agent_protocol_can_fork(provider) ? id : NULL,
+                                (Agent_Mcp){0}, io);
+}
+
+const char *agent_protocol_fork_file(const Agent_Protocol *p)
+{
+    return protocol_str(p->session_file);
 }
 
 static bool send_prompt(Agent_Protocol *p, const char *prompt, Agent_Protocol_Phase phase)
@@ -432,6 +452,7 @@ void agent_protocol_line(Agent_Protocol *p, const char *line, size_t length)
 void agent_protocol_free(Agent_Protocol *p)
 {
     json_object_put(p->session_id);
+    json_object_put(p->session_file);
     switch (p->backend) {
     case PROTOCOL_CLAUDE: protocol_claude_clear_usage(p); break;
     case PROTOCOL_PI: json_object_put(p->state.pi.error); break;

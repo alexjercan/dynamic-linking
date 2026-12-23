@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const SERVER_NAME = "clanker";
 const URL_ENV = "CLANKER_MCP_URL";
+const TIMEOUT_SECONDS = 150; // AGENT_MCP_CLIENT_TIMEOUT_SECONDS
 const AUTHORIZATION_ENV = "CLANKER_MCP_AUTHORIZATION";
 
 export default function (pi: ExtensionAPI) {
@@ -16,6 +17,7 @@ export default function (pi: ExtensionAPI) {
 			url,
 			headers: { Authorization: authorization },
 			exposure: "direct",
+			timeout: TIMEOUT_SECONDS,
 		});
 	} catch {
 		throw new Error("Could not register the Clanker MCP server");

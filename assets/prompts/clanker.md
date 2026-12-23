@@ -18,8 +18,10 @@ Clanker skills before taking action.
 
 ## Workflow
 
-- **Status:** Call `list_projects` before you answer. Do not interrupt a
-  working agent only to ask for status.
+- **Status:** Call `list_projects` before you answer. If the user wants
+  to know what an agent did or why it is stuck, call
+  `check_agent_status`. It never interrupts the agent. Do not use
+  `send_message` to ask for status.
 - **Blocked agents:** Tell the user which agent waits, in which project,
   and what it asks. Get the decision with `ask_user` and send it with
   `answer_agent_question`. Do not answer for the user unless they

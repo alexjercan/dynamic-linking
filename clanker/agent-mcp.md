@@ -90,6 +90,7 @@ tools, and it cannot manage itself.
 | `edit_agent` | `project_id`, `agent_id`, the project tool's arguments, optional `auto_claim_todos` | `edited`. |
 | `delete_agent` | `project_id`, `agent_id` | `deleted`. Stops and removes the agent and its descendants, also during a turn. |
 | `send_message` | `project_id`, `agent_id`, `message` | `queued`. This is not a delivery receipt. |
+| `check_agent_status` | `project_id`, `agent_id`, optional `prompt` | The agent's `state`, `status`, a `summary` in its own words, and its `question` if it is blocked. |
 | `answer_agent_question` | `project_id`, `agent_id`, `question_id`, `answers` | `answered`. The answer starts the agent's next turn. |
 
 `ask_user`, `list_skills`, `attach_files`, and `preview_file` work as for
@@ -120,6 +121,35 @@ has `available: false` and no agents.
   delivered prompt tells the agent to end its turn with a short report.
 - Clanker's chat shows the recipient as `folder / agent`. The agent's chat
   shows **Clanker** as the sender.
+
+### Status checks
+
+`check_agent_status` asks a temporary copy of the agent's conversation. It works
+in every state, also during a turn and for a stopped agent. The agent does not
+see the question, its chat and session do not change, and its turn continues.
+A stopped agent stays stopped. Without `prompt`, the copy gives a short summary
+of its status, the work done, and any blockers.
+
+The copy runs in its own CLI process without the Clanker MCP server. It is told
+not to edit files or run commands, and it has these limits:
+
+| Harness | Copy | Limits |
+| --- | --- | --- |
+| Claude | `--resume` with `--fork-session` and `--no-session-persistence` | No tools. |
+| Pi | `--fork` with a new `--session-id` | No tools. |
+| Codex | `thread/fork` with `ephemeral` | Read-only sandbox, no approvals. |
+| AGY | `session/fork`, then `session/close` | Permission requests are rejected. |
+| Copilot | A new session with the end of the Clanker chat (96 KiB) in the prompt, then `session/close` | Permission requests are rejected. |
+
+Pi cannot fork without a session file. Clanker deletes the file of the copy
+after its CLI exits. If Clanker crashes during a check, that file stays.
+Copilot cannot copy a session, so its copy knows only what the chat shows.
+
+The call returns when the copy answers, or fails after two minutes. Up to four
+checks can run at the same time. If the caller disconnects, the copy stops.
+Each check is a provider request and uses the agent's model and account.
+
+### Answers
 
 Send one answer for each question, in order. Use the exact option text in
 `selected`, and `text` for a free-text answer. For example:
@@ -328,6 +358,7 @@ With Xvfb available, run:
 ```fish
 nix develop . --command env TMPDIR=/tmp python3 tests/test_mcp.py
 nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_mcp.py
+nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_status.py
 ```
 
 The tests use mock CLIs, not live provider accounts.

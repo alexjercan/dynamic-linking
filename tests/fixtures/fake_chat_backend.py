@@ -47,6 +47,7 @@ credential = None
 mcp_url = None
 codex_thread_id = None
 codex_turn_id = None
+codex_fork = None
 
 
 def clanker_call(tool, arguments):
@@ -100,6 +101,102 @@ def send(**message):
     print(json.dumps(message), flush=True)
 
 
+def answer_fork(source, prompt):
+    """The text of one answer from a copy of a session. The source session file does not change."""
+    turns = (SESSIONS / f"{name}-{source}").read_text() if source else "transcript"
+    (BUILD / f"fork-{PID}.json").write_text(json.dumps({"name": name, "source": source, "prompt": prompt}))
+    if "Hold the fork" in prompt:
+        wait_for_file(BUILD / "fork-release", timeout=30)
+    if "Fail the fork" in prompt:
+        sys.exit(1)
+    return "" if "Empty fork answer" in prompt else f"{name} fork after {turns}"
+
+
+def run_fork():
+    """A temporary copy of a session: one question, no MCP server, and no permissions. Codex forks in its main loop."""
+    assert MCP_URL not in os.environ and "clanker" not in " ".join(sys.argv[1:]).replace(str(AGY_POLICY), "")
+    if name == "claude":
+        source = option("--resume")
+        assert option("--tools") == "" and "--no-session-persistence" in sys.argv and "--strict-mcp-config" in sys.argv
+        assert not {"--mcp-config", "--dangerously-skip-permissions", "--session-id"} & set(sys.argv)
+        assert (option("--model"), option("--effort")) == ("test-opus", "max")
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request["type"] == "control_request":
+                send(type="control_response", response={"request_id": request["request_id"], "subtype": "success",
+                                                         "response": {"totalTokens": 1, "maxTokens": 200000}})
+                continue
+            text = answer_fork(source, request["message"]["content"])
+            if text:
+                send(type="assistant", message={"content": [{"type": "text", "text": "Discarded first message"}]})
+                send(type="assistant", message={"content": [{"type": "text", "text": text}]})
+            send(type="result", subtype="success", result=text, is_error=False)
+    elif name == "pi":
+        source, id = option("--fork"), option("--session-id")
+        assert "--no-tools" in sys.argv and not {"-e", "--session", "--no-session"} & set(sys.argv)
+        copy = SESSIONS / f"copy_{id}.jsonl"
+        copy.write_text("Pi keeps a file for the copy")
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request["type"] == "prompt":
+                text = answer_fork(source, request["message"])
+                send(type="response", command="prompt", success=True)
+                send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}] if text else []})
+                send(type="agent_settled", aborted=False)
+                continue
+            data = {"get_state": {"sessionId": id, "sessionFile": str(copy.absolute())},
+                    "get_session_stats": {"tokens": {"total": 1}, "contextUsage": {"tokens": 1, "contextWindow": 300000}}}
+            send(type="response", id=request["id"], command=request["type"], success=True, data=data[request["type"]])
+    else:
+        expected = {"agy": ["acp", "--stdio", "--sandbox=false", "--add-dir", str(AGY_POLICY)],
+                    "copilot": ["--acp", "--stdio", "--model", "auto"]}[name]
+        assert sys.argv[1:] == expected, sys.argv
+        id, source = str(uuid4()), None
+        for line in sys.stdin:
+            request = json.loads(line)
+            method, params, result = request["method"], request["params"], {}
+            if method == "initialize":
+                capabilities = {"close": {}} | ({"fork": {}} if name == "agy" else {})
+                result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": capabilities}}
+            elif method in ("session/fork", "session/new"):
+                assert method == ("session/fork" if name == "agy" else "session/new")
+                assert params["mcpServers"] == [] and Path(params["cwd"]) == Path.cwd()
+                source = params.get("sessionId")
+                result = {"sessionId": id}
+            elif method == "session/set_config_option":
+                result = {"configOptions": [{"id": params["configId"], "currentValue": params["value"]}]}
+            elif method == "session/prompt":
+                assert params["sessionId"] == id
+                send(jsonrpc="2.0", id="permission", method="session/request_permission", params={
+                    "sessionId": id, "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]})
+                outcome = json.loads(sys.stdin.readline())["result"]["outcome"]
+                assert outcome == {"outcome": "selected", "optionId": "no"}
+                send(jsonrpc="2.0", method="session/update", params={"sessionId": id, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": answer_fork(source, params["prompt"][0]["text"])},
+                }})
+                result = {"stopReason": "end_turn"}
+            else:
+                assert method == "session/close" and params["sessionId"] == id, request
+                (BUILD / f"fork-closed-{PID}").touch()
+            send(jsonrpc="2.0", id=request["id"], result=result)
+
+
+def wait_for_file(path, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if Path(path).exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"Chat turn was not released: {path}")
+
+
+FORK = {"claude": "--fork-session" in sys.argv, "pi": "--fork" in sys.argv, "codex": False,
+        "agy": "--dangerously-skip-permissions" not in sys.argv, "copilot": "--allow-all-tools" not in sys.argv}
+if FORK[name]:
+    run_fork()
+    sys.exit()
+
 with CLI_LAUNCH_LOG.open("a") as log:
     log.write(f"{name} {PID}\n")
 
@@ -144,15 +241,6 @@ if name in ("pi", "claude"):
     if not open_session(session_id, resume) and name == "claude":
         send(type="result", subtype="error_during_execution", is_error=True, errors=["Session not found"])
         sys.exit(1)
-
-
-def wait_for_file(path, timeout=10):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if Path(path).exists():
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"Chat turn was not released: {path}")
 
 
 def reply(prompt):
@@ -404,6 +492,20 @@ for line in sys.stdin:
             send(id=id, result={"userAgent": "offline-codex"})
         elif method == "initialized":
             assert id is None
+        elif method == "thread/fork":
+            assert params["ephemeral"] is True and params["excludeTurns"] is True and params["cwd"] == str(Path.cwd())
+            assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"
+            assert "mcp_servers.clanker" not in params["config"]
+            codex_fork, codex_thread_id = params["threadId"], str(uuid4())
+            send(id=id, result={"thread": {"id": codex_thread_id}})
+        elif method == "turn/start" and codex_fork:
+            scope = {"threadId": codex_thread_id, "turnId": "fork-turn"}
+            active = {"id": "fork-turn", "status": "inProgress"}
+            send(id=id, result={"turn": active})
+            send(method="turn/started", params={"threadId": codex_thread_id, "turn": active})
+            text = answer_fork(codex_fork, params["input"][0]["text"])
+            send(method="item/completed", params=scope | {"item": {"type": "agentMessage", "id": "reply", "text": text}})
+            send(method="turn/completed", params={"threadId": codex_thread_id, "turn": active | {"status": "completed"}})
         elif method in ("thread/start", "thread/resume"):
             assert params["cwd"] == str(Path.cwd())
             assert params["modelProvider"] == "openai"
@@ -412,7 +514,7 @@ for line in sys.stdin:
                 ("gpt-6.2-sol", "medium"), ("gpt-6.2-luna", "high"),
             )
             server = config["mcp_servers.clanker"]
-            assert server["default_tools_approval_mode"] == "approve"
+            assert server["default_tools_approval_mode"] == "approve" and server["tool_timeout_sec"] == 150
             assert params["approvalPolicy"] == "never" and params["sandbox"] == "danger-full-access"
             record_mcp(server["url"], server["http_headers"][AUTHORIZATION])
             reopening = method == "thread/resume"

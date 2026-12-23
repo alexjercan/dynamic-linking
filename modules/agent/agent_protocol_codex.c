@@ -4,6 +4,10 @@
 
 #define CODEX_THREAD_START "thread/start"
 #define CODEX_THREAD_RESUME "thread/resume"
+#define CODEX_THREAD_FORK "thread/fork"
+#define CODEX_EPHEMERAL "ephemeral"
+#define CODEX_SANDBOX_READ_ONLY "read-only"
+#define CODEX_TOOL_TIMEOUT "tool_timeout_sec"
 #define CODEX_TURN_START "turn/start"
 #define CODEX_TURN_INTERRUPT "turn/interrupt"
 #define CODEX_COMPACT "thread/compact/start"
@@ -91,12 +95,14 @@ static void codex_open(Agent_Protocol *p)
         protocol_mcp_add(params, KEY_MODEL, json_object_new_string(p->model)) &&
         protocol_mcp_add(params, CODEX_MODEL_PROVIDER, json_object_new_string(AGENT_MODEL_PROVIDER_CODEX)) &&
         protocol_mcp_add(params, CODEX_APPROVAL_POLICY, json_object_new_string(CODEX_APPROVAL_NEVER)) &&
-        protocol_mcp_add(params, CODEX_SANDBOX, json_object_new_string(CODEX_SANDBOX_FULL_ACCESS)) &&
+        protocol_mcp_add(params, CODEX_SANDBOX, json_object_new_string(p->fork ? CODEX_SANDBOX_READ_ONLY : CODEX_SANDBOX_FULL_ACCESS)) &&
         protocol_mcp_add(config, CODEX_REASONING_EFFORT, json_object_new_string(p->thinking)) &&
+        (p->fork ? protocol_mcp_add(params, CODEX_EPHEMERAL, json_object_new_boolean(true)) :
         protocol_mcp_add(server, KEY_URL, json_object_new_string(p->mcp.url)) &&
         protocol_mcp_add(server, CODEX_TOOL_APPROVAL_KEY, json_object_new_string(CODEX_TOOL_APPROVE)) &&
         protocol_mcp_add(server, CODEX_HTTP_HEADERS, protocol_mcp_headers(p->mcp, false)) &&
-        protocol_mcp_add(config, CODEX_MCP_SETTING, json_object_get(server)) &&
+        protocol_mcp_add(server, CODEX_TOOL_TIMEOUT, json_object_new_int(AGENT_MCP_CLIENT_TIMEOUT_SECONDS)) &&
+        protocol_mcp_add(config, CODEX_MCP_SETTING, json_object_get(server))) &&
         protocol_mcp_add(params, CODEX_CONFIG, json_object_get(config)) &&
         (!p->resume_id || (protocol_mcp_add(params, CODEX_THREAD_ID, json_object_new_string(p->resume_id)) &&
                            protocol_mcp_add(params, CODEX_EXCLUDE_TURNS, json_object_new_boolean(true))));
@@ -112,7 +118,7 @@ static void codex_open(Agent_Protocol *p)
         return;
     }
     p->phase = PROTOCOL_OPEN_SESSION;
-    codex_send(p, p->resume_id ? CODEX_THREAD_RESUME : CODEX_THREAD_START, params, true);
+    codex_send(p, p->fork ? CODEX_THREAD_FORK : p->resume_id ? CODEX_THREAD_RESUME : CODEX_THREAD_START, params, true);
 }
 
 static Json *codex_thread_params(Agent_Protocol *p)
@@ -274,7 +280,7 @@ void protocol_codex_line(Agent_Protocol *p, Json *frame)
         Json *thread_id = protocol_get(protocol_get(result, CODEX_THREAD), KEY_ID);
         const char *value = protocol_str(thread_id);
         if (!agent_protocol_valid_session(AGENT_PROVIDER_CODEX, value) ||
-            (p->resume_id && !protocol_eq(value, p->resume_id)) || !p->io.session(p->io.context, value)) {
+            (p->resume_id && protocol_eq(value, p->resume_id) == p->fork) || !p->io.session(p->io.context, value)) {
             protocol_fail(p, "Codex returned an invalid session ID");
             return;
         }

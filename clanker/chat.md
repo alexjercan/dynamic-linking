@@ -118,7 +118,8 @@ thinking level as for other agents. **Initial instructions** start with the
 `...` to edit it. To start over, send `/new` or `/clear`, or change the harness.
 
 Clanker can open and close projects, manage the agents in them, send them work,
-and answer their questions. See
+and answer their questions. It can also ask an agent for its status without a
+trace in the agent's chat, also while the agent works. See
 [Clanker agent tools](agent-mcp.md#clanker-agent-tools).
 It runs in an empty directory, not in a project. It has no to-do list or
 background jobs panel. If another Clanker instance uses it, the row is dimmed

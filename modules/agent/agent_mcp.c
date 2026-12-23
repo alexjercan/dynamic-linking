@@ -53,6 +53,9 @@
 #define MCP_OPEN_PROJECT AGENT_MCP_OPEN_PROJECT_TOOL
 #define MCP_CLOSE_PROJECT AGENT_MCP_CLOSE_PROJECT_TOOL
 #define MCP_ANSWER AGENT_MCP_ANSWER_TOOL
+#define MCP_CHECK AGENT_MCP_CHECK_TOOL
+#define ARG_PROMPT "prompt"
+#define OUT_SUMMARY "summary"
 #define ARG_PROJECT_ID AGENT_MCP_PROJECT_ARG
 #define ARG_STOP_RUNNING "stop_running"
 #define ARG_AUTO_CLAIM "auto_claim_todos"
@@ -156,6 +159,8 @@ static const char overseer_instructions[] =
     "Agent IDs are unique only within a project, so the other tools need both IDs.\n\n"
     "Give work to an agent with " MCP_SEND ". The agent cannot message you, and it cannot see your chat. "
     "Look at its state in " MCP_LIST_PROJECTS " later.\n\n"
+    "To learn what an agent did or why it is stuck, call " MCP_CHECK ". It asks a temporary copy of the agent, "
+    "so it never interrupts the agent.\n\n"
     "An agent in state " OUT_BLOCKED " waits for an answer to its question. Ask the user with " MCP_ASK
     " unless they already decided, then send the answer with " MCP_ANSWER ".\n\n"
     "Agents in a project do the work there. Do not poll for progress; end your turn instead.";
@@ -288,6 +293,10 @@ static const Tool_Spec overseer_tools[] = {
       "Include the goal, constraints, and how to verify the result. "
       "Fails if the agent is " OUT_BLOCKED " or its queue is full. Does not wait for a result.",
       FIELDS(TARGET_FIELDS, REQUIRED(RPC_MESSAGE, FIELD_TEXT)), NULL },
+    { MCP_CHECK, "Ask an agent what it did and what blocks it, in any state. A temporary read-only copy of its conversation answers, "
+      "so the agent is not interrupted and does not see the question. "
+      "Optional prompt replaces the default request for a short summary. The answer can take up to two minutes.",
+      FIELDS(TARGET_FIELDS, OPTIONAL(ARG_PROMPT, FIELD_TEXT)), SCHEMA_READ_ONLY },
     { MCP_ANSWER, "Answer the pending question of a " OUT_BLOCKED " agent. Relay the user's decision; do not decide for them. "
       "Give one answer for each question, in order. Use the exact option text in selected, "
       "and text only if the question has allowFreeform.",
@@ -734,12 +743,18 @@ static Json *question_json(const Agent_Question *question) {
     return data;
 }
 
-static const char *list_projects(const Agent_Manager *overseer, Json *data) {
+static void put_state(Json *item, const Agent_Detail *detail) {
     static const char *const states[] = {
         [AGENT_STATE_IDLE] = OUT_IDLE, [AGENT_STATE_WORKING] = OUT_WORKING,
         [AGENT_STATE_WAITING_BACKGROUND] = OUT_WAITING_BACKGROUND, [AGENT_STATE_BLOCKED] = OUT_BLOCKED,
         [AGENT_STATE_STOPPED] = OUT_STOPPED,
     };
+    put_string(item, OUT_STATE, states[detail->state]);
+    put_string(item, OUT_STATUS, detail->status);
+    if (detail->question) json_object_object_add(item, ARG_QUESTION, question_json(detail->question));
+}
+
+static const char *list_projects(const Agent_Manager *overseer, Json *data) {
     const Agent_Namespaces *spaces = agent_mcp_projects(overseer);
     Json *projects = json_object_new_array();
     json_object_object_add(data, OUT_PROJECTS, projects);
@@ -759,10 +774,8 @@ static const char *list_projects(const Agent_Manager *overseer, Json *data) {
         for (size_t j = 0; manager && agent_mcp_detail(manager, j, &detail); ++j) {
             Json *item = agent_json(&detail.info);
             if (!item) return INVALID_PI_MODEL;
-            put_string(item, OUT_STATE, states[detail.state]);
-            put_string(item, OUT_STATUS, detail.status);
+            put_state(item, &detail);
             json_object_object_add(item, ARG_AUTO_CLAIM, json_object_new_boolean(detail.info.auto_claim_todos != 0));
-            if (detail.question) json_object_object_add(item, ARG_QUESTION, question_json(detail.question));
             json_object_array_add(agents, item);
         }
     }
@@ -898,11 +911,42 @@ static bool read_answers(Json *args, const Agent_Question *question, Agent_Reque
     return true;
 }
 
+static bool find_detail(const Agent_Manager *manager, uint32_t agent, Agent_Detail *detail) {
+    for (size_t i = 0; agent_mcp_detail(manager, i, detail); ++i)
+        if (detail->info.id == agent) return true;
+    return false;
+}
+
 static const Agent_Question *pending_question(const Agent_Manager *manager, uint32_t agent, uint32_t question) {
     Agent_Detail detail;
-    for (size_t i = 0; agent_mcp_detail(manager, i, &detail); ++i)
-        if (detail.info.id == agent) return detail.question && detail.question->id == question ? detail.question : NULL;
-    return NULL;
+    return find_detail(manager, agent, &detail) && detail.question && detail.question->id == question ? detail.question : NULL;
+}
+
+Json *agent_mcp_status_reply(const Agent_Manager *overseer, uint32_t project, uint32_t target,
+                             const char *text, bool failed, Json *rpc_id) {
+    const char *error = NULL;
+    Agent_Detail detail;
+    const Agent_Manager *manager = failed ? NULL : agent_mcp_project(overseer, project, &error);
+    if (failed) error = text;
+    else if (manager && !find_detail(manager, target, &detail)) error = "The agent was deleted during the status check.";
+    if (error) return envelope(rpc_id, RPC_RESULT, tool_result(NULL, error));
+    Json *data = json_object_new_object();
+    put_id(data, ARG_PROJECT_ID, project);
+    put_id(data, ARG_AGENT_ID, target);
+    put_state(data, &detail);
+    put_string(data, OUT_SUMMARY, text);
+    return envelope(rpc_id, RPC_RESULT, tool_result(data, NULL));
+}
+
+/* False means invalid arguments. Without an error, the reply comes later. */
+static bool check_agent(Agent_Manager *overseer, Json *args, size_t count, uint64_t ticket, Json *rpc_id, const char **error) {
+    uint32_t project = arg_id(args, ARG_PROJECT_ID), target = arg_id(args, ARG_AGENT_ID);
+    Json *value;
+    bool has_prompt = json_object_object_get_ex(args, ARG_PROMPT, &value);
+    const char *prompt = has_prompt ? string(value, AGENT_MESSAGE_CAP - 1) : NULL;
+    if (!project || !target || count != (size_t)(2 + has_prompt) || (has_prompt && !valid_message(prompt))) return false;
+    *error = agent_mcp_check_status(overseer, project, target, prompt, ticket, rpc_id);
+    return true;
 }
 
 /* The tools only the overseer has, and its versions of create, edit, and delete. False means invalid arguments. */
@@ -989,8 +1033,9 @@ static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const c
     return true;
 }
 
-/* Bad tool arguments return Invalid params, not a result from a partial action. */
-static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *params) {
+/* Bad tool arguments return Invalid params, not a result from a partial action.
+ * NULL means that the reply comes later, with this ticket. */
+static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket, Json *id, Json *params) {
     const char *name = string(get(params, MCP_NAME), 32);
     Json *args = get(params, MCP_ARGUMENTS), *value;
     if (!name || (json_object_object_get_ex(params, MCP_ARGUMENTS, &value) &&
@@ -1007,7 +1052,10 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *
     }
     bool shared = !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) || !strcmp(name, MCP_ATTACH) ||
                   !strcmp(name, MCP_PREVIEW) || !strcmp(name, MCP_ASK);
-    if (agent_mcp_is_overseer(manager) && !shared) {
+    if (!strcmp(name, MCP_CHECK)) {
+        if (!check_agent(manager, args, count, ticket, id, &error)) goto invalid;
+        if (!error) return NULL;
+    } else if (agent_mcp_is_overseer(manager) && !shared) {
         if (!call_overseer_tool(manager, caller, name, args, count, &data, &error)) goto invalid;
     } else if (strcmp(name, MCP_LIST) == 0) {
         if (count) goto invalid;
@@ -1212,7 +1260,7 @@ static Json *initialize(const Agent_Manager *manager, Json *params) {
 }
 
 int agent_mcp_dispatch(void *manager, const char *authorization, const char *body,
-                       size_t length, Json **response) {
+                       size_t length, uint64_t ticket, Json **response) {
     uint32_t caller = agent_mcp_authenticate(manager, authorization);
     if (!caller) return 401;
     struct json_tokener *parser = json_tokener_new_ex(JSON_DEPTH);
@@ -1240,7 +1288,7 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
         json_object_put(frame);
         return status;
     } else if (strcmp(method, RPC_TOOLS_CALL) == 0) {
-        *response = call_tool(manager, caller, id, params);
+        *response = call_tool(manager, caller, ticket, id, params);
     } else if (strcmp(method, RPC_INITIALIZE) == 0) {
         Json *result = initialize(manager, params);
         *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32602, "Invalid protocol version");
@@ -1251,5 +1299,5 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
         *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32603, "Could not build tool list");
     } else *response = rpc_error(id, -32601, "Method not found");
     json_object_put(frame);
-    return 200;
+    return *response ? 200 : 0;
 }

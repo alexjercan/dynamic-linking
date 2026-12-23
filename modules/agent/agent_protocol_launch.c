@@ -30,7 +30,13 @@
 #define CLAUDE_ENV_DISABLE_AGENT_VIEW "CLAUDE_CODE_DISABLE_AGENT_VIEW="
 #define CLI_ARG_SESSION_ID "--session-id"
 #define CLAUDE_ARG_RESUME "--resume"
+#define CLAUDE_ARG_FORK "--fork-session"
+#define CLAUDE_ARG_NO_PERSISTENCE "--no-session-persistence"
+#define CLAUDE_ARG_TOOLS "--tools"
+#define CLAUDE_NO_TOOLS ""
 #define PI_ARG_SESSION "--session"
+#define PI_ARG_FORK "--fork"
+#define PI_ARG_NO_TOOLS "--no-tools"
 #define PI_ARG_MODE "--mode"
 #define PI_MODE_RPC "rpc"
 #define PI_ARG_NO_EXTENSIONS "--no-extensions"
@@ -193,6 +199,114 @@ void agent_protocol_free_launch(Agent_Launch *launch)
     *launch = (Agent_Launch){0};
 }
 
+/* Write the command for the Pi CLI and split provider/model. Returns the next argument, or NULL. */
+static char **pi_command(Agent_Launch *launch, char *model, char *const envp[], char **model_id)
+{
+    char *separator = strchr(model, AGENT_PI_MODEL_SEPARATOR);
+    size_t length = (size_t)(separator - model);
+    launch->pi_provider = malloc(length + 1);
+    if (!launch->pi_provider) return NULL;
+    memcpy(launch->pi_provider, model, length);
+    launch->pi_provider[length] = '\0';
+    *model_id = separator + 1;
+    char *entry = NULL;
+    for (size_t i = 0; envp[i]; ++i)
+        if (platform_environment_has(envp[i], PI_ENTRY_ENV "=")) { entry = envp[i] + sizeof PI_ENTRY_ENV; break; }
+    char **argv = launch->argv;
+    if (entry) {
+        if (!platform_path_is_absolute(entry)) return NULL;
+        Platform_File *script = platform_file_open(entry, NULL);
+        if (!script) return NULL;
+        platform_file_close(script);
+        *argv++ = PI_NODE_BIN;
+    }
+    *argv++ = entry ? entry : PI_BIN;
+    return argv;
+}
+
+static bool codex_launch(Agent_Launch *launch, char *const envp[])
+{
+    char *entry = NULL;
+    bool custom_logging = false;
+    for (size_t i = 0; envp[i]; ++i) {
+        if (platform_environment_has(envp[i], CODEX_ENTRY_ENV "="))
+            entry = envp[i] + sizeof CODEX_ENTRY_ENV;
+        if (platform_environment_has(envp[i], CODEX_LOG_ENV))
+            custom_logging = envp[i][sizeof CODEX_LOG_ENV - 1] != '\0';
+    }
+    if (entry && !platform_path_is_absolute(entry)) return false;
+    // Hide internal tool errors from stderr. Tool calls still use the app-server stream.
+    if (!custom_logging &&
+        !agent_launch_env(launch, envp, CODEX_LOG_ENV, CODEX_LOG_ENV CODEX_LOG_FILTER, NULL, NULL)) return false;
+    // The app server checks sandbox prerequisites before any thread opens.
+    SET_ARGV(launch->argv, entry ? entry : CODEX_BIN, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
+             CODEX_ARG_CONFIG, CODEX_STARTUP_SANDBOX);
+    return true;
+}
+
+static bool claude_env(Agent_Launch *launch, char *const envp[])
+{
+    return agent_launch_env(launch, envp,
+                            CLAUDE_ENV_DISABLE_BACKGROUND_TASKS, CLAUDE_ENV_DISABLE_BACKGROUND_TASKS "1",
+                            CLAUDE_ENV_DISABLE_AGENT_VIEW, CLAUDE_ENV_DISABLE_AGENT_VIEW "1");
+}
+
+static bool agy_policy(Agent_Launch *launch, const char *resources)
+{
+    // AGY starts in the agent workspace, so pass an absolute policy path.
+    if (!resources || !platform_path_is_absolute(resources) || !agy_policy_available(resources)) return false;
+    launch->config_or_extension = join_strings(resources, AGY_POLICY_DIR);
+    return launch->config_or_extension != NULL;
+}
+
+bool agent_protocol_prepare_fork(Agent_Launch *launch, const char *provider, const char *model, const char *thinking,
+                                 const char *resources, const char *source_id, const char *fork_id, char *const envp[])
+{
+    Agent_Protocol_Backend backend = protocol_backend_id(provider);
+    if (!protocol_valid_config(backend, model, thinking) || !envp ||
+        (agent_protocol_can_fork(provider) && !agent_protocol_valid_session(provider, source_id))) return false;
+    launch->envp = envp;
+    char *m = (char *)model, *t = (char *)thinking;
+    switch (backend) {
+    case PROTOCOL_BACKEND_NONE: break;
+    case PROTOCOL_CLAUDE:
+        if (!claude_env(launch, envp)) break;
+        SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
+                 CLAUDE_ARG_RESUME, (char *)source_id, CLAUDE_ARG_FORK, CLAUDE_ARG_NO_PERSISTENCE,
+                 CLAUDE_ARG_TOOLS, CLAUDE_NO_TOOLS,
+                 CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
+                 CLAUDE_ARG_OUTPUT_FORMAT, CLAUDE_STREAM_FORMAT,
+                 CLAUDE_ARG_PARTIAL_MESSAGES, CLAUDE_ARG_MODEL, m, CLAUDE_ARG_EFFORT, t,
+                 CLAUDE_ARG_STRICT_MCP_CONFIG);
+        return true;
+    case PROTOCOL_PI: {
+        char *pi_model, **argv = pi_command(launch, m, envp, &pi_model);
+        if (!argv) break;
+        // Pi cannot fork without a session file. The known ID identifies the file to delete.
+        SET_ARGV(argv, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS, PI_ARG_NO_TOOLS,
+                 PI_ARG_FORK, (char *)source_id, CLI_ARG_SESSION_ID, (char *)fork_id,
+                 PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, pi_model, PI_ARG_THINKING, t);
+        return true;
+    }
+    case PROTOCOL_CODEX:
+        if (!codex_launch(launch, envp)) break;
+        return true;
+    case PROTOCOL_AGY:
+        if (!agy_policy(launch, resources)) break;
+        SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO,
+                 AGY_ARG_NO_SANDBOX, AGY_ARG_ADD_DIR, launch->config_or_extension);
+        return true;
+    case PROTOCOL_COPILOT:
+        if (protocol_eq(thinking, AGENT_THINKING_DEFAULT))
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m);
+        else
+            SET_ARGV(launch->argv, COPILOT_BIN, COPILOT_ARG_ACP, COPILOT_ARG_STDIO, COPILOT_ARG_MODEL, m, COPILOT_ARG_EFFORT, t);
+        return true;
+    }
+    agent_protocol_free_launch(launch);
+    return false;
+}
+
 bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                                    const char *model, const char *thinking,
                                    const char *resources, const char *id, bool resume, Agent_Mcp mcp, char *const envp[])
@@ -207,9 +321,7 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
     case PROTOCOL_CLAUDE:
         launch->config_or_extension = claude_mcp_config(mcp);
         if (!launch->config_or_extension ||
-            !agent_launch_env(launch, envp,
-                              CLAUDE_ENV_DISABLE_BACKGROUND_TASKS, CLAUDE_ENV_DISABLE_BACKGROUND_TASKS "1",
-                              CLAUDE_ENV_DISABLE_AGENT_VIEW, CLAUDE_ENV_DISABLE_AGENT_VIEW "1")) break;
+            !claude_env(launch, envp)) break;
         SET_ARGV(launch->argv, CLAUDE_BIN, CLAUDE_ARG_PRINT, CLAUDE_ARG_VERBOSE,
                  CLI_ARG_SKIP_PERMISSIONS, resume ? CLAUDE_ARG_RESUME : CLI_ARG_SESSION_ID, (char *)id,
                  CLAUDE_ARG_INPUT_FORMAT, CLAUDE_STREAM_FORMAT,
@@ -220,59 +332,25 @@ bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
         return true;
     case PROTOCOL_PI: {
         if (!resources || !platform_path_is_absolute(resources)) break;
-        char *separator = strchr(m, AGENT_PI_MODEL_SEPARATOR);
-        size_t length = (size_t)(separator - m);
-        launch->pi_provider = malloc(length + 1);
-        if (launch->pi_provider) {
-            memcpy(launch->pi_provider, m, length);
-            launch->pi_provider[length] = '\0';
-        }
         launch->config_or_extension = join_strings(resources, PI_MCP_EXTENSION_PATH);
-        if (!launch->pi_provider || !launch->config_or_extension) break;
+        if (!launch->config_or_extension) break;
         Platform_File *extension = platform_file_open(launch->config_or_extension, NULL);
         if (!extension) break;
         platform_file_close(extension);
         if (!pi_mcp_env(launch, mcp, envp)) break;
-        char *entry = NULL;
-        for (size_t i = 0; envp[i]; ++i)
-            if (platform_environment_has(envp[i], PI_ENTRY_ENV "=")) { entry = envp[i] + sizeof PI_ENTRY_ENV; break; }
-        char **argv = launch->argv;
-        if (entry) {
-            if (!platform_path_is_absolute(entry)) break;
-            Platform_File *script = platform_file_open(entry, NULL);
-            if (!script) break;
-            platform_file_close(script);
-            *argv++ = PI_NODE_BIN;
-        }
-        SET_ARGV(argv, entry ? entry : PI_BIN, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
+        char *pi_model, **argv = pi_command(launch, m, envp, &pi_model);
+        if (!argv) break;
+        SET_ARGV(argv, PI_ARG_MODE, PI_MODE_RPC, PI_ARG_NO_EXTENSIONS,
                  resume ? PI_ARG_SESSION : CLI_ARG_SESSION_ID, (char *)id,
                  PI_ARG_EXTENSION, PI_BUILTIN_MCP, PI_ARG_EXTENSION, launch->config_or_extension,
-                 PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, separator + 1, PI_ARG_THINKING, t);
+                 PI_ARG_PROVIDER, launch->pi_provider, PI_ARG_MODEL, pi_model, PI_ARG_THINKING, t);
         return true;
     }
-    case PROTOCOL_CODEX: {
-        char *entry = NULL;
-        bool custom_logging = false;
-        for (size_t i = 0; envp[i]; ++i) {
-            if (platform_environment_has(envp[i], CODEX_ENTRY_ENV "="))
-                entry = envp[i] + sizeof CODEX_ENTRY_ENV;
-            if (platform_environment_has(envp[i], CODEX_LOG_ENV))
-                custom_logging = envp[i][sizeof CODEX_LOG_ENV - 1] != '\0';
-        }
-        if (entry && !platform_path_is_absolute(entry)) break;
-        // Hide internal tool errors from stderr. Tool calls still use the app-server stream.
-        if (!custom_logging &&
-            !agent_launch_env(launch, envp, CODEX_LOG_ENV, CODEX_LOG_ENV CODEX_LOG_FILTER, NULL, NULL)) break;
-        // The app server checks sandbox prerequisites before any thread opens.
-        SET_ARGV(launch->argv, entry ? entry : CODEX_BIN, CODEX_COMMAND_APP_SERVER, CODEX_ARG_STDIO,
-                 CODEX_ARG_CONFIG, CODEX_STARTUP_SANDBOX);
+    case PROTOCOL_CODEX:
+        if (!codex_launch(launch, envp)) break;
         return true;
-    }
     case PROTOCOL_AGY:
-        // AGY starts in the agent workspace, so pass an absolute policy path.
-        if (!resources || !platform_path_is_absolute(resources) || !agy_policy_available(resources)) break;
-        launch->config_or_extension = join_strings(resources, AGY_POLICY_DIR);
-        if (!launch->config_or_extension) break;
+        if (!agy_policy(launch, resources)) break;
         // AGY receives model, thinking, and MCP configuration through ACP.
         SET_ARGV(launch->argv, AGY_BIN, AGY_COMMAND_ACP, AGY_ARG_STDIO,
                  AGY_ARG_NO_SANDBOX, CLI_ARG_SKIP_PERMISSIONS, AGY_ARG_ADD_DIR, launch->config_or_extension);

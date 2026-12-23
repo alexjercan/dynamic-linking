@@ -13,6 +13,7 @@ LIST_PROJECTS = "list_projects"
 OPEN_PROJECT = "open_project"
 CLOSE_PROJECT = "close_project"
 ANSWER = "answer_agent_question"
+CHECK = "check_agent_status"
 QUEUE_LIMIT = 16
 PENDING, DELIVERED, FAILED = range(3)  # Peer row states.
 SETTINGS = {"name", "harness", "model_id", "thinking", "provider", "initial_prompt", "auto_claim_todos"}
@@ -23,6 +24,7 @@ SCHEMAS = {  # Properties and required properties.
     CLOSE_PROJECT: ({"project_id", "stop_running"}, {"project_id"}),
     CREATE_AGENT: (SETTINGS | {"project_id"}, CREATE_REQUIRED), EDIT_AGENT: (SETTINGS | TARGET, TARGET),
     DELETE_AGENT: (TARGET, TARGET), SEND: (TARGET | {"message"},) * 2, ANSWER: (TARGET | {"question_id", "answers"},) * 2,
+    CHECK: (TARGET | {"prompt"}, TARGET),
     ASK_USER: ({"questions"},) * 2, LIST_SKILLS: (set(), set()),
     ATTACH_FILES: ({"paths"},) * 2, PREVIEW_FILE: ({"path"},) * 2,
 }
@@ -43,21 +45,23 @@ def wait_state(client, project, id, state):
 def check_surface(client, project_client):
     result = client.post("initialize", {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
     instructions = result["result"]["instructions"]
-    assert all(name in instructions for name in (LIST_PROJECTS, ANSWER, SEND))
+    assert all(name in instructions for name in (LIST_PROJECTS, ANSWER, SEND, CHECK))
     assert "todo_" not in instructions and "background_" not in instructions
     tools = {tool["name"]: tool for tool in client.post("tools/list", {})["result"]["tools"]}
     assert tools.keys() == SCHEMAS.keys()
     for name, (properties, required) in SCHEMAS.items():
         schema = tools[name]["inputSchema"]
         assert schema["properties"].keys() == properties and set(schema.get("required", [])) == required, name
-    assert tools[LIST_PROJECTS]["annotations"] == {"readOnlyHint": True}
+    for name in (LIST_PROJECTS, CHECK):
+        assert tools[name]["annotations"] == {"readOnlyHint": True}
     for name in (CLOSE_PROJECT, DELETE_AGENT):
         assert tools[name]["annotations"] == {"destructiveHint": True}
     # Hidden tools cannot be called, on either side.
     for name, args in ((LIST_AGENTS, {}), (TODO_LIST, {}), (TODO_CREATE, {"title": "X"}), (BACKGROUND_START, {"argv": ["true"]})):
         assert "Invalid tool" in client.tool(name, args, error=True)
     for name, args in ((LIST_PROJECTS, {}), (CLOSE_PROJECT, {"project_id": 1}), (CREATE_AGENT, {"project_id": 1, "name": "X", **PI}),
-                       (SEND, {"project_id": OVERSEER, "agent_id": 1, "message": "Hi"})):
+                       (SEND, {"project_id": OVERSEER, "agent_id": 1, "message": "Hi"}),
+                       (CHECK, {"project_id": 1, "agent_id": 1})):
         assert "Invalid tool" in project_client.tool(name, args, error=True)
 
 

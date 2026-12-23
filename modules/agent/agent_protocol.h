@@ -87,6 +87,7 @@ typedef enum {
     PROTOCOL_IDLE,
     PROTOCOL_TURN,
     PROTOCOL_TURN_CONTEXT,
+    PROTOCOL_CLOSE_SESSION,
     PROTOCOL_COMPACT,
     PROTOCOL_COMPACT_CONTEXT,
     PROTOCOL_FAILED,
@@ -124,10 +125,12 @@ typedef struct Agent_Protocol {
     const char *resume_id;
     Agent_Mcp mcp;
     struct json_object *session_id;
+    struct json_object *session_file; // Pi fork only: the file to delete after the CLI exits.
     uint64_t compact_used, compact_capacity;
     int64_t request_id;
     Agent_Protocol_Backend backend;
     Agent_Protocol_Phase phase;
+    bool fork;
     bool streaming_text;
     bool turn_has_text;
     bool cancel_requested;
@@ -150,6 +153,14 @@ typedef struct Agent_Protocol {
 bool agent_protocol_start(Agent_Protocol *p, const char *provider,
                           const char *model, const char *thinking,
                           const char *cwd, const char *resume_id, Agent_Mcp mcp, Agent_Protocol_IO io);
+/* Open a temporary copy of the source session for one prompt. The source does not change.
+ * The copy has no MCP server, and it cannot get permissions. Copilot cannot copy a session,
+ * so it opens an empty one: put the conversation in the prompt. fork_id is a new UUID. */
+bool agent_protocol_start_fork(Agent_Protocol *p, const char *provider, const char *model, const char *thinking,
+                               const char *cwd, const char *source_id, const char *fork_id, Agent_Protocol_IO io);
+bool agent_protocol_can_fork(const char *provider);
+/* The file of a Pi fork, or NULL. Valid until free. */
+const char *agent_protocol_fork_file(const Agent_Protocol *p);
 bool agent_protocol_prompt(Agent_Protocol *p, const char *prompt);
 bool agent_protocol_can_compact(const Agent_Protocol *p);
 /* Returns an error if the request could not start. Completion is asynchronous. */
@@ -170,6 +181,9 @@ bool agent_protocol_valid_session(const char *provider, const char *id);
 bool agent_protocol_prepare_launch(Agent_Launch *launch, const char *provider,
                                    const char *model, const char *thinking,
                                    const char *resources, const char *id, bool resume, Agent_Mcp mcp, char *const envp[]);
+/* The launch for agent_protocol_start_fork, with the same rules. */
+bool agent_protocol_prepare_fork(Agent_Launch *launch, const char *provider, const char *model, const char *thinking,
+                                 const char *resources, const char *source_id, const char *fork_id, char *const envp[]);
 void agent_protocol_free_launch(Agent_Launch *launch);
 
 #endif

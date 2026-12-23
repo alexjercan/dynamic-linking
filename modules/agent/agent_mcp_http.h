@@ -14,13 +14,18 @@ void agent_mcp_http_close(Agent_Mcp_Http *);
 
 // Request pointers are valid only during dispatch. The transport takes
 // ownership of a non-NULL *response, including when dispatch returns an error.
+// A return value of zero holds the request open for agent_mcp_http_respond.
 typedef int (*Agent_Mcp_Dispatch)(void *context, const char *authorization,
                                   const char *body, size_t body_len,
-                                  struct json_object **response);
+                                  uint64_t ticket, struct json_object **response);
 
 // Use a monotonic clock that stays continuous across module handoff.
 void agent_mcp_http_tick(Agent_Mcp_Http *, int64_t now_ms,
                          Agent_Mcp_Dispatch, void *context);
+/* False after the client of a held request disconnects. */
+bool agent_mcp_http_waiting(const Agent_Mcp_Http *, uint64_t ticket);
+/* Takes ownership of json. Does nothing else if the client is gone. */
+void agent_mcp_http_respond(Agent_Mcp_Http *, uint64_t ticket, int64_t now_ms, int status, struct json_object *json);
 
 struct Platform_File;
 // Set data or file. The transport owns both and streams a file from disk,

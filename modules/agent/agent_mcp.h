@@ -35,12 +35,15 @@
 #define AGENT_MCP_SECRET_BYTES 32
 #define AGENT_MCP_AUTH_CAP (sizeof AGENT_MCP_BEARER + 2 * AGENT_MCP_SECRET_BYTES)
 #define AGENT_MCP_QUEUE_LIMIT 16
+#define AGENT_MCP_CHECK_TOOL "check_agent_status"
+#define AGENT_MCP_CHECK_TIMEOUT_SECONDS 120
+#define AGENT_MCP_CLIENT_TIMEOUT_SECONDS 150 // Longer than any tool call. agent-mcp.ts has the same value.
 
 bool agent_mcp_supports_version(const char *text, size_t length);
 
 /* HTTP dispatch. All manager operations run synchronously on the window thread. */
 int agent_mcp_dispatch(void *manager, const char *authorization, const char *body,
-                       size_t length, struct json_object **response);
+                       size_t length, uint64_t ticket, struct json_object **response);
 uint32_t agent_mcp_authenticate(Agent_Manager *, const char *authorization);
 Background_Pool *agent_mcp_background(Agent_Manager *, uint32_t caller, const char **cwd);
 void agent_mcp_list(Agent_Manager *, Agent_Reply *);
@@ -82,6 +85,13 @@ const char *agent_mcp_create_root(Agent_Manager *, const Agent_Request *, uint32
 /* Queue work from the overseer for an agent. Starts a stopped agent. */
 const char *agent_mcp_dispatch_work(Agent_Manager *overseer, uint32_t sender, uint32_t project, uint32_t target,
                                     const char *text);
+/* Ask a temporary copy of the agent's session. The agent does not change, in any state.
+ * NULL means that the held request with this ticket gets the reply later. Retains rpc_id. */
+const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, uint32_t target, const char *question,
+                                   uint64_t ticket, struct json_object *rpc_id);
+/* The JSON-RPC reply to a status check. text is the summary, or the error if failed. */
+struct json_object *agent_mcp_status_reply(const Agent_Manager *overseer, uint32_t project, uint32_t target,
+                                           const char *text, bool failed, struct json_object *rpc_id);
 bool agent_mcp_detail(const Agent_Manager *, size_t index, Agent_Detail *);
 const char *agent_mcp_answer(Agent_Manager *, const Agent_Request *);
 

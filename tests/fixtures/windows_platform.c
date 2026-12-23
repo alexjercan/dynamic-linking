@@ -299,8 +299,10 @@ static void test_files(void) {
     assert(platform_file_seek(file, 1));
     assert(platform_file_read(file, bytes, sizeof bytes) == sizeof bytes - 1 && !memcmp(bytes, FILE_CONTENT + 1, sizeof bytes - 1));
     platform_file_close(file);
+    // The removed file has a non-ASCII path. A missing file is success.
+    assert(platform_file_remove(text_path) && platform_file_remove(text_path));
+    assert(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES);
     free(text_path);
-    assert(DeleteFileW(path));
 
     Platform_State *state = platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME);
     if (!state) perror("platform_state_open");

@@ -59,7 +59,9 @@ CLAUDE = dict(harness="claude", model_id="test-opus", thinking="max")
 
 
 class Mcp:
-    def __init__(self, path, launch_index, harness):
+    def __init__(self, path, launch_index, harness, timeout=5):
+        self.timeout = timeout
+
         def launch():
             try:
                 return launches(path)[launch_index]
@@ -78,7 +80,7 @@ class Mcp:
 
     @contextmanager
     def open_post(self, length, headers):
-        with closing(HTTPConnection(self.url.hostname, self.url.port, timeout=5)) as connection:
+        with closing(HTTPConnection(self.url.hostname, self.url.port, timeout=self.timeout)) as connection:
             connection.putrequest("POST", self.url.path, skip_host="Host" in headers)
             connection.putheader("Content-Length", str(length))
             for name, value in headers.items():

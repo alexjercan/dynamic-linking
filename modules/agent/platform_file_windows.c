@@ -511,6 +511,14 @@ done:
     return ok;
 }
 
+bool platform_file_remove(const char *path) {
+    wchar_t *wide = wide_path(path);
+    bool ok = wide && (DeleteFileW(wide) || GetLastError() == ERROR_FILE_NOT_FOUND);
+    if (wide && !ok) errno = file_error(GetLastError());
+    free(wide);
+    return ok;
+}
+
 bool platform_state_remove(Platform_State *state, const char *name) {
     wchar_t *path = state_name(state->path, name);
     bool ok = path && (DeleteFileW(path) || GetLastError() == ERROR_FILE_NOT_FOUND);
