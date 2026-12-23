@@ -7,12 +7,10 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import threading
-import zlib
 
-from test_browser_review import HOST, HOST_NAME, PAGE, prompts
+from test_browser_review import HOST, HOST_NAME, PAGE, check_tall, decode_png, prompts
 from test_chat import CREATE, GET, chat_window, launches, request, until
 from test_reload import ROOT
 from test_workspace import CONFIGS, start
@@ -21,45 +19,9 @@ EXTENSION_ID = "clanker-review@clanker"
 EXTENSION = Path("build/extensions/firefox")
 TEST_PIN = ROOT / "tests" / "fixtures" / "browser_review_pin.js"
 # The driver's send steps, and text that shows Clanker delivered each one.
-DELIVERED = {"element-sent": "Make this box blue\nand round its corners", "text-sent": "Use a calmer tone"}
+DELIVERED = {"element-sent": "Make this box blue\nand round its corners", "text-sent": "Use a calmer tone",
+             "tall-sent": "Stitch this tall card"}
 BIDI_READY = re.compile(r"WebDriver BiDi listening on ws://127\.0\.0\.1:(\d+)")
-
-
-def decode_png(data):
-    """Return width, height, and an RGBA pixel reader for an 8-bit RGB or RGBA PNG."""
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    at, idat, header = 8, b"", None
-    while at < len(data):
-        length, kind = struct.unpack(">I4s", data[at:at + 8])
-        body = data[at + 8:at + 8 + length]
-        if kind == b"IHDR":
-            header = struct.unpack(">IIBB", body[:10])
-        elif kind == b"IDAT":
-            idat += body
-        at += 12 + length
-    width, height, depth, color = header
-    assert depth == 8 and color in (2, 6), header
-    channels = 4 if color == 6 else 3
-    raw, stride = zlib.decompress(idat), width * channels
-    rows, previous = [], bytearray(stride)
-    for y in range(height):
-        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            left = line[i - channels] if i >= channels else 0
-            up, corner = previous[i], previous[i - channels] if i >= channels else 0
-            if kind == 1:
-                line[i] = (line[i] + left) & 255
-            elif kind == 2:
-                line[i] = (line[i] + up) & 255
-            elif kind == 3:
-                line[i] = (line[i] + (left + up) // 2) & 255
-            elif kind == 4:
-                p = left + up - corner
-                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
-                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 255
-        rows.append(line)
-        previous = line
-    return width, height, lambda x, y: tuple(rows[y][x * channels:x * channels + channels])
 
 
 def test_browser_review_firefox(work, display, state_home):
@@ -146,16 +108,19 @@ def test_browser_review_firefox(work, display, state_home):
         assert len(selected) == 1 and "Selection in: #copy\n" in selected[0], selected
         assert "Selected text:\n> quick brown\n" in selected[0] and "Screenshot:" not in selected[0]
         assert not any("Discarded draft" in p for p in sent)
+        tall = [p for p in sent if "Stitch this tall card" in p]
+        assert len(tall) == 1 and "Element: #tall\n" in tall[0], tall
+        check_tall(Path(tall[0].split("Screenshot: ")[1].split("\n")[0]).read_bytes())
         rows = lambda agent: [r for r in request(build, GET, agent).transcript.split(b"\x1e") if r.startswith(b"You: ")]
         history, other = rows(first), rows(second)
-        for text in (b"Make this box blue", b"Use a calmer tone"):
+        for text in (b"Make this box blue", b"Use a calmer tone", b"Stitch this tall card"):
             assert len([row for row in history if text in row]) == 1 and not any(text in row for row in other), text
 
 
 def main():
     with chat_window() as args:
         test_browser_review_firefox(*args)
-    print("PASS: Firefox review pins an agent, crops, sends elements and text, and drops an Esc draft")
+    print("PASS: Firefox review pins an agent, crops, stitches tall elements, sends elements and text, and drops an Esc draft")
 
 
 if __name__ == "__main__":

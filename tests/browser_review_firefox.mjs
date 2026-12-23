@@ -128,6 +128,26 @@ await sleep(1000);
 await send('input.performActions', {context: page, actions: [keys([...typed('Use a calmer tone'), ...press(KEY.enter)])]});
 await step('text-sent');
 
+// An element taller than the window is captured by scrolling the window and stitching the tiles.
+// The Python test checks the saved screenshot.
+const TALL_SCROLL = 50;
+await evaluate(page, `new Promise(resolve => {
+    scrollTo(0, ${TALL_SCROLL});
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.scrolls = 0)));
+})`);
+const tall = await evaluate(page, `document.getElementById('tall').getBoundingClientRect().toJSON()`);
+await send('input.performActions', {context: page, actions: [pointer([
+    {type: 'pointerMove', x: Math.round(tall.x + tall.width / 2), y: Math.round(tall.y + 100)},
+    {type: 'pointerDown', button: 0}, {type: 'pointerUp', button: 0},
+])]});
+// The capture scrolls away and back, then restores the hidden banner.
+await until(() => evaluate(page, `window.scrolls > 1 && scrollY === ${TALL_SCROLL} &&
+    document.getElementById('banner').style.visibility === ''`), 'stitched capture restores the page', 20000);
+await sleep(500);
+await shot('3-tall-composer');
+await send('input.performActions', {context: page, actions: [keys([...typed('Stitch this tall card'), ...press(KEY.enter)])]});
+await step('tall-sent');
+
 console.log('DONE');
 socket.close();
 process.exit(0);

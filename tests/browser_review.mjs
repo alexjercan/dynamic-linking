@@ -130,6 +130,7 @@ async function key(name, code, modifiers = 0) {
     await page.cdp('Input.dispatchKeyEvent', {type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code, modifiers});
 }
 const ENTER = 13, ESCAPE = 27, SHIFT = 8;
+const TALL_SCROLL = 50;
 const typeText = value => page.cdp('Input.insertText', {text: value});
 
 // Decode an RGBA or RGB PNG without filters other than those zlib output uses.
@@ -262,6 +263,29 @@ await step('start-clanker');
 await key('Enter', ENTER);
 await until(async () => !(await visible('#composer')), 'composer closes after reconnecting');
 await step('reconnected-sent');
+
+// An element taller than the window is captured by scrolling the window and stitching the tiles.
+await page.evaluate(`new Promise(resolve => {
+    scrollTo(0, ${TALL_SCROLL});
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.scrolls = 0)));
+})`);
+const tall = await rect('#tall');
+const viewHeight = await page.evaluate('innerHeight');
+await click({x: tall.x + tall.width / 2, y: tall.y + 100});
+await until(() => visible('#thumb'), 'stitched thumbnail');
+assert.equal(await text('#target'), '#tall');
+const stitched = png(await attribute('#thumb', 'src'));
+assert.equal(stitched.width, Math.round(tall.width * scale));
+assert.equal(stitched.height, Math.round(tall.height * scale));
+assert(stitched.height > Math.round(viewHeight * scale), 'the screenshot must be taller than the window');
+assert.equal(await text('#status'), 'Enter sends. Shift+Enter adds a line. Esc cancels.');
+assert(await page.evaluate('window.scrolls') > 0, 'the capture must scroll the window');
+assert.equal(await page.evaluate('scrollY'), TALL_SCROLL, 'the capture must restore the scroll position');
+assert.equal(await page.evaluate("document.getElementById('banner').style.visibility"), '', 'the banner must be visible again');
+await typeText('Stitch this tall card');
+await key('Enter', ENTER);
+await until(async () => !(await visible('#composer')), 'tall composer closes');
+await step('tall-sent');
 
 worker.close();
 page.close();

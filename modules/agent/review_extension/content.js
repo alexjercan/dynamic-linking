@@ -10,6 +10,10 @@
     const COMPOSER_WIDTH = 360;
     const MARGIN = 8;
     const SENT_NOTICE_MS = 2000;
+    // At most this many window scroll positions per screenshot. Tall elements lose their bottom rows first.
+    const TILE_LIMIT = 12;
+    const TRUNCATED_NOTE = `The screenshot shows only the first ${TILE_LIMIT} screens of the element.`;
+    const OVERLAY_POSITIONS = ['fixed', 'sticky'];
     const BLOCKED_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick', 'contextmenu'];
 
     const host = document.createElement('clanker-review');
@@ -136,25 +140,104 @@
         return new Promise(resolve => requestAnimationFrame(() => resolve()));
     }
 
-    // Hide the review UI so the screenshot shows only the page. Returns {shot} or {error}; both are empty off screen.
-    async function captureRect(rect) {
+    async function ask(message) {
+        const response = await chrome.runtime.sendMessage(message);
+        if (!response) throw new Error(ClankerProtocol.ERROR.lost);
+        if (!response.ok) throw new Error(response.error);
+        return response.value;
+    }
+
+    function fixedIn(element) {
+        for (let node = element; node; node = node.parentElement)
+            if (getComputedStyle(node).position === 'fixed') return true;
+        return false;
+    }
+
+    // Hide fixed and sticky elements that are not the target or around it, so they do not repeat on each tile.
+    function hideOverlays(element) {
+        const keep = new Set([host]);
+        for (let node = element; node; node = node.parentElement) keep.add(node);
+        const hidden = [];
+        for (const node of document.querySelectorAll('*')) {
+            if (keep.has(node) || !OVERLAY_POSITIONS.includes(getComputedStyle(node).position)) continue;
+            hidden.push([node, node.style.getPropertyValue('visibility'), node.style.getPropertyPriority('visibility')]);
+            node.style.setProperty('visibility', 'hidden', 'important');
+        }
+        return hidden;
+    }
+
+    function restoreOverlays(hidden) {
+        for (const [node, value, priority] of hidden) {
+            if (value) node.style.setProperty('visibility', value, priority);
+            else node.style.removeProperty('visibility');
+        }
+    }
+
+    // Plan the window scroll positions that show the element. Each tile is in document CSS pixels.
+    // A fixed element, or one that fits in the window, is one tile of its visible part at the current scroll.
+    function planTiles(element) {
+        const rect = element.getBoundingClientRect();
+        const view = {width: document.documentElement.clientWidth, height: document.documentElement.clientHeight};
+        const fits = rect.left >= 0 && rect.top >= 0 && rect.right <= view.width && rect.bottom <= view.height;
+        if (fits || fixedIn(element)) {
+            const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+            const width = Math.min(view.width, rect.right) - left, height = Math.min(view.height, rect.bottom) - top;
+            return {size: {width, height}, tiles: [{x: left + scrollX, y: top + scrollY, width, height}], scroll: false, truncated: false};
+        }
+        const page = {width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight};
+        const left = Math.max(0, rect.left + scrollX), top = Math.max(0, rect.top + scrollY);
+        let width = Math.min(page.width, rect.right + scrollX) - left, height = Math.min(page.height, rect.bottom + scrollY) - top;
+        const columns = Math.ceil(width / view.width), rows = Math.ceil(height / view.height);
+        const keptColumns = Math.min(columns, TILE_LIMIT), keptRows = Math.min(rows, Math.max(1, Math.floor(TILE_LIMIT / keptColumns)));
+        width = Math.min(width, keptColumns * view.width);
+        height = Math.min(height, keptRows * view.height);
+        const tiles = [];
+        for (let row = 0; row < keptRows; ++row) {
+            for (let column = 0; column < keptColumns; ++column) {
+                const x = left + column * view.width, y = top + row * view.height;
+                tiles.push({x, y, width: Math.min(view.width, left + width - x), height: Math.min(view.height, top + height - y)});
+            }
+        }
+        return {size: {width, height}, tiles, scroll: true, truncated: keptColumns < columns || keptRows < rows};
+    }
+
+    // Scroll the window to each tile and let the background script stitch them into one PNG.
+    // Hide the review UI so the screenshot shows only the page. Returns {shot, truncated} or {error};
+    // both are empty when nothing of the element can be shown.
+    async function captureElement(element) {
+        const {size, tiles, scroll, truncated} = planTiles(element);
+        if (size.width < 1 || size.height < 1) return {};
         const viewport = {width: innerWidth, height: innerHeight};
-        const box = {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
-        if (box.width < 1 || box.height < 1 || rect.right <= 0 || rect.bottom <= 0 || rect.x >= innerWidth || rect.y >= innerHeight)
-            return {};
+        const origin = {left: scrollX, top: scrollY};
+        let hidden = [];
         host.style.visibility = 'hidden';
-        await nextFrame();
-        await nextFrame();
         try {
-            const response = await chrome.runtime.sendMessage({type: MESSAGE.capture, rect: box, viewport});
-            if (!response) return {error: ClankerProtocol.ERROR.lost};
-            return response.ok ? {shot: response.value} : {error: response.error};
+            await ask({type: MESSAGE.captureStart, size, viewport});
+            for (const [index, tile] of tiles.entries()) {
+                if (index === 1) hidden = hideOverlays(element);
+                if (scroll) window.scrollTo({left: tile.x, top: tile.y, behavior: 'instant'});
+                await nextFrame();
+                await nextFrame();
+                const rect = {x: tile.x - scrollX, y: tile.y - scrollY, width: tile.width, height: tile.height};
+                const view = document.documentElement;
+                if (rect.x < -1 || rect.y < -1 || rect.x + rect.width > view.clientWidth + 1 || rect.y + rect.height > view.clientHeight + 1)
+                    throw new Error(ClankerProtocol.ERROR.captureScroll);
+                await ask({type: MESSAGE.captureTile, rect, at: {x: tile.x - tiles[0].x, y: tile.y - tiles[0].y}});
+            }
+            const shot = await ask({type: MESSAGE.captureFinish});
+            return shot ? {shot, truncated} : {};
+        } catch (error) {
+            // Drop any tiles the background script still holds for this tab.
+            await ask({type: MESSAGE.captureFinish}).catch(() => {});
+            return {error: error.message};
         } finally {
+            restoreOverlays(hidden);
+            if (scroll) window.scrollTo({left: origin.left, top: origin.top, behavior: 'instant'});
             host.style.visibility = '';
         }
     }
 
-    async function openComposer(target, rect, visual) {
+    async function openComposer(target, rect, element = null) {
         outline.style.display = 'none';
         draft = {target, rect, image: null, nonce: newNonce(), sending: false};
         const own = draft;
@@ -164,10 +247,11 @@
         prompt.value = '';
         prompt.disabled = false;
         setStatus('Enter sends. Shift+Enter adds a line. Esc cancels.');
-        if (visual) {
-            const {shot, error} = await captureRect(rect);
+        if (element) {
+            const {shot, error, truncated} = await captureElement(element);
             if (draft !== own) return;
             if (error) setStatus(error, true);
+            if (truncated) setStatus(TRUNCATED_NOTE);
             if (shot) {
                 draft.image = shot.image;
                 $('thumb').src = shot.image;
@@ -282,9 +366,9 @@
         // An open draft stays until the user sends it or presses Esc.
         if (draft || !event.isTrusted) return;
         const selected = selectionTarget();
-        if (selected) return openComposer(selected.target, selected.rect, false);
+        if (selected) return openComposer(selected.target, selected.rect);
         const element = event.target instanceof Element ? event.target : null;
-        if (element && element !== document.documentElement) openComposer(elementTarget(element), element.getBoundingClientRect(), true);
+        if (element && element !== document.documentElement) openComposer(elementTarget(element), element.getBoundingClientRect(), element);
     }
 
     // Listen on the textarea. Outside the closed shadow root, the event path stops at the host.

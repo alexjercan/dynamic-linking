@@ -5,7 +5,14 @@ if (typeof importScripts === 'function') importScripts('protocol.js');
 const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, ERROR} = ClankerProtocol;
 const PIN_PREFIX = 'pin:';
 const CAPTURE_TYPE = 'image/png';
-const CAPTURE_EDGE_LIMIT = 2000;
+// Stitched screenshots shrink to fit all three limits. A tall element stays readable along its short edge.
+const CAPTURE_SHORT_EDGE_LIMIT = 2000;
+const CAPTURE_LONG_EDGE_LIMIT = 8000;
+const CAPTURE_PIXEL_LIMIT = 8_000_000;
+// Matches IMAGE_LIMIT in modules/agent/agent_browser.c. Clanker rejects a larger data URL.
+const CAPTURE_URL_LIMIT = 8 * 1024 * 1024;
+// Chromium allows a fixed number of visible tab captures per second. The margin absorbs timer jitter.
+const CAPTURE_WINDOW_MS = 1050;
 
 const pinKey = tabId => PIN_PREFIX + tabId;
 
@@ -71,29 +78,71 @@ function bytesToBase64(bytes) {
     return btoa(text);
 }
 
-// Crop the visible tab to a CSS pixel rectangle. Large crops are scaled down to keep the message small.
-async function capture(windowId, rect, viewport) {
-    const shot = await chrome.tabs.captureVisibleTab(windowId, {format: 'png'});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Captures run one at a time. Where the browser limits the rate, wait for a free slot instead of failing.
+const captureTimes = [];
+let captureQueue = Promise.resolve();
+function captureVisible(windowId) {
+    const run = captureQueue.then(async () => {
+        const limit = chrome.tabs.MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND;
+        if (limit) {
+            while (captureTimes.length && Date.now() - captureTimes[0] >= CAPTURE_WINDOW_MS) captureTimes.shift();
+            if (captureTimes.length >= limit) await sleep(captureTimes.shift() + CAPTURE_WINDOW_MS - Date.now());
+            captureTimes.push(Date.now());
+        }
+        return chrome.tabs.captureVisibleTab(windowId, {format: 'png'});
+    });
+    captureQueue = run.catch(() => {});
+    return run;
+}
+
+// One screenshot in progress per tab, keyed by tab ID.
+const stitches = new Map();
+
+// size is the element area in CSS pixels. viewport is the window size that captureVisibleTab covers.
+function captureStart(tabId, size, viewport) {
+    stitches.set(tabId, {size, viewport, canvas: null, context: null, scale: 0, shrink: 0});
+}
+
+// Copy a CSS pixel rectangle of the visible tab to offset at (CSS pixels) in the element.
+async function captureTile(tabId, windowId, rect, at) {
+    const stitch = stitches.get(tabId);
+    if (!stitch) throw new Error(ERROR.captureOrder);
+    const shot = await captureVisible(windowId);
     const bitmap = await createImageBitmap(await (await fetch(shot)).blob());
-    const scale = bitmap.width / viewport.width;
-    const left = Math.max(0, Math.floor(rect.x * scale));
-    const top = Math.max(0, Math.floor(rect.y * scale));
-    const right = Math.min(bitmap.width, Math.ceil((rect.x + rect.width) * scale));
-    const bottom = Math.min(bitmap.height, Math.ceil((rect.y + rect.height) * scale));
-    if (right <= left || bottom <= top) return null;
-    const width = right - left, height = bottom - top;
-    const shrink = Math.min(1, CAPTURE_EDGE_LIMIT / Math.max(width, height));
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * shrink)), Math.max(1, Math.round(height * shrink)));
-    // A GPU canvas in the service worker reads back as transparent with ANGLE on Vulkan. Keep it on the CPU.
-    const context = canvas.getContext('2d', {willReadFrequently: true});
-    context.drawImage(bitmap, left, top, width, height, 0, 0, canvas.width, canvas.height);
+    if (!stitch.canvas) {
+        stitch.scale = bitmap.width / stitch.viewport.width;
+        const width = stitch.size.width * stitch.scale, height = stitch.size.height * stitch.scale;
+        stitch.shrink = Math.min(1, CAPTURE_SHORT_EDGE_LIMIT / Math.min(width, height),
+            CAPTURE_LONG_EDGE_LIMIT / Math.max(width, height), Math.sqrt(CAPTURE_PIXEL_LIMIT / (width * height)));
+        stitch.canvas = new OffscreenCanvas(Math.max(1, Math.round(width * stitch.shrink)),
+            Math.max(1, Math.round(height * stitch.shrink)));
+        // A GPU canvas in the service worker reads back as transparent with ANGLE on Vulkan. Keep it on the CPU.
+        stitch.context = stitch.canvas.getContext('2d', {willReadFrequently: true});
+    }
+    const {scale, shrink} = stitch;
+    const left = Math.max(0, Math.round(rect.x * scale));
+    const top = Math.max(0, Math.round(rect.y * scale));
+    const right = Math.min(bitmap.width, Math.round((rect.x + rect.width) * scale));
+    const bottom = Math.min(bitmap.height, Math.round((rect.y + rect.height) * scale));
+    if (right <= left || bottom <= top) return;
+    const x = Math.round(at.x * scale * shrink), y = Math.round(at.y * scale * shrink);
+    stitch.context.drawImage(bitmap, left, top, right - left, bottom - top, x, y,
+        Math.round((at.x * scale + right - left) * shrink) - x, Math.round((at.y * scale + bottom - top) * shrink) - y);
+}
+
+async function captureFinish(tabId) {
+    const stitch = stitches.get(tabId);
+    stitches.delete(tabId);
+    if (!stitch) throw new Error(ERROR.captureOrder);
+    if (!stitch.canvas) return null;
+    const {canvas, context} = stitch;
     if (transparent(context, canvas)) throw new Error(ERROR.capture);
     const blob = await canvas.convertToBlob({type: CAPTURE_TYPE});
-    return {
-        image: `data:${CAPTURE_TYPE};base64,` + bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
-        width: canvas.width,
-        height: canvas.height,
-    };
+    const image = `data:${CAPTURE_TYPE};base64,` + bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+    if (image.length > CAPTURE_URL_LIMIT) throw new Error(ERROR.captureSize);
+    return {image, width: canvas.width, height: canvas.height};
 }
 
 function transparent(context, canvas) {
@@ -106,8 +155,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const run = async () => {
         // Extension pages manage pins. Content scripts can only ask for a capture of their own tab.
         const page = sender.url?.startsWith(chrome.runtime.getURL(''));
-        if (message?.type === MESSAGE.capture && sender.tab && !page)
-            return capture(sender.tab.windowId, message.rect, message.viewport);
+        if (sender.tab && !page) {
+            const tab = sender.tab;
+            switch (message?.type) {
+            case MESSAGE.captureStart: return captureStart(tab.id, message.size, message.viewport);
+            case MESSAGE.captureTile: return captureTile(tab.id, tab.windowId, message.rect, message.at);
+            case MESSAGE.captureFinish: return captureFinish(tab.id);
+            }
+        }
         if (message?.type === MESSAGE.unpin && sender.tab && !page) return unpin(sender.tab.id);
         if (!page) throw new Error('Unsupported request.');
         switch (message?.type) {
@@ -164,4 +219,7 @@ chrome.runtime.onConnect.addListener(port => {
     });
 });
 
-chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove(pinKey(tabId)));
+chrome.tabs.onRemoved.addListener(tabId => {
+    stitches.delete(tabId);
+    chrome.storage.session.remove(pinKey(tabId));
+});

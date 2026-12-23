@@ -56,9 +56,25 @@ package has them in `share/clanker/build/extensions`.
 4. Type in the composer. **Enter** sends. **Shift+Enter** adds a line. **Esc**
    cancels the draft.
 
-An element comment includes a screenshot of the visible element by default.
+An element comment includes a screenshot of the whole element by default.
 Click **Remove** next to the thumbnail to send it without the screenshot. A
 text selection sends the selected text and nearby text instead.
+
+If the element does not fit in the window, the extension scrolls the window
+to each part of it, captures each part, and stitches them into one PNG. Then
+it scrolls back. After the first part, it hides fixed and sticky elements
+that are not the element or around it, so headers and banners do not repeat.
+It shows them again when it finishes. Only the window scrolls. Parts that are
+hidden inside a scrolled box on the page stay hidden. An element that is fixed
+to the window gives a screenshot of its visible part only.
+
+A screenshot takes at most 12 window-sized parts. For a larger element, the
+composer says that the screenshot shows only the first 12 screens. Chromium
+allows two captures per second, so a tall element takes a few seconds. The
+image shrinks to fit 2000 pixels on its short edge, 8000 pixels on its long
+edge, and 8 million pixels in total. If the PNG is still larger than the 8 MB
+that Clanker accepts, the composer shows an error. Press Enter to send the
+comment without the screenshot.
 
 Click **Stop** on the badge, or **Stop** in the toolbar popup, to leave review
 mode. Click the toolbar button again after you navigate to another page.

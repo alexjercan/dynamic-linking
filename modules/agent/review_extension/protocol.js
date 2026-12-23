@@ -23,7 +23,10 @@ globalThis.ClankerProtocol = Object.freeze({
         pinned: 'clanker-pinned',
         activate: 'clanker-activate',
         deactivate: 'clanker-deactivate',
-        capture: 'clanker-capture',
+        // A screenshot is one start, one tile per scroll position, and one finish.
+        captureStart: 'clanker-capture-start',
+        captureTile: 'clanker-capture-tile',
+        captureFinish: 'clanker-capture-finish',
     }),
     // Kinds of review target in a send request.
     TARGET: Object.freeze({
@@ -37,5 +40,8 @@ globalThis.ClankerProtocol = Object.freeze({
         lost: 'Lost the connection to Clanker. Check that Clanker is running and try again.',
         unpinned: 'Choose a Clanker agent for this tab first.',
         capture: 'The screenshot came back empty. Enter sends the comment without it.',
+        captureOrder: 'The screenshot tiles arrived out of order. Click the element again.',
+        captureScroll: 'The page did not scroll to the next part of the element. Enter sends the comment without a screenshot.',
+        captureSize: 'The screenshot is larger than Clanker accepts. Enter sends the comment without it.',
     }),
 });

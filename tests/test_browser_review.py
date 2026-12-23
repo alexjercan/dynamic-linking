@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import threading
+import zlib
 
 from test_chat import CREATE, GET, chat_window, launches, request, until
 from test_reload import ROOT
@@ -19,12 +21,69 @@ EXTENSION = Path("build/extensions/chromium")
 INSTALLED_EXTENSION = Path("clanker/extensions/chromium")
 HOST = Path("build/clanker-browser-host")
 PAGE = "browser_review.html"
+# #tall in the fixture: CSS size, and the color each band shows above its end row.
+# The fixed banner covers the first rows in the first tile only.
+TALL_SIZE = (200, 2500)
+TALL_BANDS = ((30, (255, 136, 0)), (900, (0, 255, 0)), (1700, (255, 0, 255)), (2500, (0, 255, 255)))
+WINDOW_HEIGHT = 600
 
 
 def prompts(build, pid):
     log = build / f"mcp-input-{pid}.jsonl"
     entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
     return [value for kind, value in entries if kind in ("prompt", "steer")]
+
+
+def decode_png(data):
+    """Return width, height, and an RGBA pixel reader for an 8-bit RGB or RGBA PNG."""
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    at, idat, header = 8, b"", None
+    while at < len(data):
+        length, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBB", body[:10])
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + length
+    width, height, depth, color = header
+    assert depth == 8 and color in (2, 6), header
+    channels = 4 if color == 6 else 3
+    raw, stride = zlib.decompress(idat), width * channels
+    rows, previous = [], bytearray(stride)
+    for y in range(height):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            left = line[i - channels] if i >= channels else 0
+            up, corner = previous[i], previous[i - channels] if i >= channels else 0
+            if kind == 1:
+                line[i] = (line[i] + left) & 255
+            elif kind == 2:
+                line[i] = (line[i] + up) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (left + up) // 2) & 255
+            elif kind == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 255
+        rows.append(line)
+        previous = line
+    return width, height, lambda x, y: tuple(rows[y][x * channels:x * channels + channels])
+
+
+def check_tall(data):
+    """Check a stitched #tall screenshot: full height, exact bands at the seams, and the banner only on top."""
+    width, height, pixel = decode_png(data)
+    scale = width / TALL_SIZE[0]
+    assert height == round(TALL_SIZE[1] * scale) and height > WINDOW_HEIGHT * scale, (width, height)
+    edges = [round(end * scale) for end, _ in TALL_BANDS]
+    for y in range(height):
+        # Scaled rows at a band edge can blend two colors.
+        if scale != 1 and any(abs(y - edge) <= 1 for edge in edges):
+            continue
+        expected = next(color for end, color in TALL_BANDS if y < end * scale)
+        for x in (1, width // 2, width - 2):
+            assert pixel(x, y)[:3] == expected and pixel(x, y)[3:] in ((), (255,)), (x, y, pixel(x, y))
 
 
 def test_browser_review(work, display, state_home):
@@ -82,7 +141,7 @@ def test_browser_review(work, display, state_home):
                         step = line.split()[1]
                         if step == "switch-agent":
                             assert request(build, GET, second).selected == second
-                        elif step in ("element-sent", "no-screenshot-sent", "text-sent", "reconnected-sent"):
+                        elif step in ("element-sent", "no-screenshot-sent", "text-sent", "reconnected-sent", "tall-sent"):
                             pass
                         elif step == "stop-clanker":
                             session.__exit__(None, None, None)
@@ -114,11 +173,15 @@ def test_browser_review(work, display, state_home):
         assert "Screenshot:" not in selected[0]
         assert len([p for p in sent if "Sent after reconnecting" in p]) == 1, sent
         assert not any("Discarded draft" in p for p in sent)
+        tall = [p for p in sent if "Stitch this tall card" in p]
+        assert len(tall) == 1 and "Element: #tall\n" in tall[0], tall
+        check_tall(Path(tall[0].split("Screenshot: ")[1].split("\n")[0]).read_bytes())
         def user_rows(agent):
             rows = request(build, GET, agent).transcript.split(b"\x1e")
             return [row for row in rows if row.startswith(b"You: ")]
         history, other = user_rows(first), user_rows(second)
-        for text in (b"Make this box blue", b"No screenshot here", b"Use a calmer tone", b"Sent after reconnecting"):
+        for text in (b"Make this box blue", b"No screenshot here", b"Use a calmer tone", b"Sent after reconnecting",
+                     b"Stitch this tall card"):
             assert len([row for row in history if text in row]) == 1 and not any(text in row for row in other), text
     finally:
         if session:
@@ -129,7 +192,7 @@ def test_browser_review(work, display, state_home):
 def main():
     with chat_window() as args:
         test_browser_review(*args)
-    print("PASS: browser review pins an agent, outlines, crops, sends elements and text, and reconnects")
+    print("PASS: browser review pins an agent, outlines, crops, stitches tall elements, sends elements and text, and reconnects")
 
 
 if __name__ == "__main__":
