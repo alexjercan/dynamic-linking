@@ -49,6 +49,27 @@
 #define MCP_BG_LIST AGENT_MCP_BACKGROUND_LIST_TOOL
 #define MCP_BG_STOP AGENT_MCP_BACKGROUND_STOP_TOOL
 #define MCP_BG_DELETE AGENT_MCP_BACKGROUND_DELETE_TOOL
+#define MCP_LIST_PROJECTS AGENT_MCP_LIST_PROJECTS_TOOL
+#define MCP_OPEN_PROJECT AGENT_MCP_OPEN_PROJECT_TOOL
+#define MCP_CLOSE_PROJECT AGENT_MCP_CLOSE_PROJECT_TOOL
+#define MCP_ANSWER AGENT_MCP_ANSWER_TOOL
+#define ARG_PROJECT_ID "project_id"
+#define ARG_STOP_RUNNING "stop_running"
+#define ARG_AUTO_CLAIM "auto_claim_todos"
+#define ARG_QUESTION_ID "question_id"
+#define ARG_ANSWERS "answers"
+#define ARG_SELECTED "selected"
+#define ARG_TEXT "text"
+#define OUT_PROJECTS "projects"
+#define OUT_AVAILABLE "available"
+#define OUT_STATUS "status"
+#define OUT_WORKING "working"
+#define OUT_WAITING_BACKGROUND "waiting_background"
+#define OUT_BLOCKED "blocked"
+#define OUT_OPENED "opened"
+#define OUT_ALREADY_OPEN "already_open"
+#define OUT_CLOSED "closed"
+#define OUT_ANSWERED "answered"
 #define ARG_ARGV "argv"
 #define ARG_TIMEOUT "timeout_seconds"
 #define ARG_PATHS "paths"
@@ -73,7 +94,7 @@
 #define OUT_DESCRIPTION "description"
 #define OUT_SELF "self_id"
 #define OUT_PARENT "parent_id"
-#define OUT_QUESTION "question_id"
+#define OUT_QUESTION ARG_QUESTION_ID
 #define OUT_WAITING "waiting_for_user"
 #define OUT_INSTRUCTIONS "instructions"
 #define MCP_QUESTION_GUIDANCE "If list_agents shows a parent_id for your agent, send questions to that parent " \
@@ -111,6 +132,7 @@
 #define SCHEMA_BOOLEAN "boolean"
 #define SCHEMA_NULL "null"
 #define JSON_DEPTH 16
+#define INVALID_PI_MODEL "A Pi agent has an invalid model ID. Expected provider/model."
 #define RPC_ID_MAX 128
 
 typedef struct json_object Json;
@@ -127,10 +149,19 @@ static const char server_instructions[] =
     "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n"
     MCP_QUESTION_GUIDANCE;
 
+static const char overseer_instructions[] =
+    "Clanker lets you manage all of the user's projects and the agents in them. You have no project of your own.\n\n"
+    "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n"
+    "Call " MCP_LIST_PROJECTS " to see the open projects, their agents, and what each agent does. "
+    "Agent IDs are unique only within a project, so the other tools need both IDs.\n\n"
+    "An agent in state " OUT_BLOCKED " waits for an answer to its question. Ask the user with " MCP_ASK
+    " unless they already decided, then send the answer with " MCP_ANSWER ".\n\n"
+    "Agents in a project do the work there. Do not poll for progress; end your turn instead.";
+
 typedef enum {
     FIELD_ID, FIELD_NULLABLE_ID, FIELD_TEXT, FIELD_STRING, FIELD_BOOL, FIELD_HARNESS,
     FIELD_TODO_STATUS, FIELD_PATHS, FIELD_ARGV, FIELD_ARGUMENT, FIELD_TIMEOUT,
-    FIELD_QUESTIONS, FIELD_QUESTION, FIELD_OPTIONS,
+    FIELD_QUESTIONS, FIELD_QUESTION, FIELD_OPTIONS, FIELD_ANSWERS, FIELD_ANSWER,
 } Field_Type;
 
 typedef struct {
@@ -159,9 +190,20 @@ static const Tool_Field question_fields[] = {
     OPTIONAL(ARG_MULTIPLE, FIELD_BOOL), OPTIONAL(ARG_FREEFORM, FIELD_BOOL), {0},
 };
 
+static const Tool_Field answer_fields[] = {
+    OPTIONAL(ARG_SELECTED, FIELD_OPTIONS), OPTIONAL(ARG_TEXT, FIELD_TEXT), {0},
+};
+
+// Tools that work the same for project agents and the overseer.
+#define SKILLS_SPEC { AGENT_MCP_LIST_SKILLS_TOOL, "List your agent's attached skills and read their playbooks.", NULL, SCHEMA_READ_ONLY }
+#define ATTACH_SPEC { MCP_ATTACH, "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.", \
+      FIELDS(REQUIRED(ARG_PATHS, FIELD_PATHS)), NULL }
+#define PREVIEW_SPEC { MCP_PREVIEW, "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.", \
+      FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL }
+
 static const Tool_Spec tools[] = {
     { MCP_LIST, "List Clanker agents, including your own ID.", NULL, SCHEMA_READ_ONLY },
-    { AGENT_MCP_LIST_SKILLS_TOOL, "List your agent's attached skills and read their playbooks.", NULL, SCHEMA_READ_ONLY },
+    SKILLS_SPEC,
     { MCP_SEND, "Queue a message to another Clanker agent. "
       "When delegating, send the shared to-do ID and scope. Read assigned work with " TODO_GET_TOOL ". "
       "Use the received message ID as reply_to to link a reply. Does not wait for a reply.",
@@ -176,10 +218,8 @@ static const Tool_Spec tools[] = {
       "Model and thinking changes reopen the existing conversation. Changing harness clears the conversation and starts a fresh session. "
       "A restart requires an idle agent and discards queued messages.",
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), AGENT_FIELDS(OPTIONAL)), NULL },
-    { MCP_ATTACH, "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",
-      FIELDS(REQUIRED(ARG_PATHS, FIELD_PATHS)), NULL },
-    { MCP_PREVIEW, "Present a single file as a large inline preview. Prefer this when the visual content is an important part of the response.",
-      FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
+    ATTACH_SPEC,
+    PREVIEW_SPEC,
     { MCP_BG_START, "Start an executable in your workspace and return a job ID immediately. "
       "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
       "The job wakes only your agent after completion; check it with " BACKGROUND_OUTPUT_TOOL ". "
@@ -217,6 +257,46 @@ static const Tool_Spec tools[] = {
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID)), SCHEMA_DESTRUCTIVE },
 };
 
+#define TARGET_FIELDS REQUIRED(ARG_PROJECT_ID, FIELD_ID), REQUIRED(ARG_AGENT_ID, FIELD_ID)
+
+// The overseer has no to-dos and no background jobs.
+static const Tool_Spec overseer_tools[] = {
+    { MCP_LIST_PROJECTS, "List the open projects and their agents. An agent's state is "
+      OUT_IDLE ", " OUT_WORKING ", " OUT_WAITING_BACKGROUND " (its turn ended and its background jobs still run), "
+      OUT_BLOCKED " (it waits for an answer to the included question), or " OUT_STOPPED ".", NULL, SCHEMA_READ_ONLY },
+    { MCP_OPEN_PROJECT, "Open a folder as a project in the sidebar. Use an absolute path. "
+      "A folder that is already open returns its project ID.",
+      FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
+    { MCP_CLOSE_PROJECT, "Close a project. Its files, agents, and conversations are kept and return when it is opened again. "
+      "Fails if agents run, including idle ones, unless stop_running is true.",
+      FIELDS(REQUIRED(ARG_PROJECT_ID, FIELD_ID), OPTIONAL(ARG_STOP_RUNNING, FIELD_BOOL)), SCHEMA_DESTRUCTIVE },
+    { MCP_CREATE, "Create an agent in a project. Prefer an existing idle agent if one fits. "
+      "Optional initial_prompt instructions are sent with the first request. "
+      "With auto_claim_todos, the agent takes pending project to-dos when it is idle. "
+      "For Pi, supply provider and its model_id, or use provider/model as the model_id.",
+      FIELDS(REQUIRED(ARG_PROJECT_ID, FIELD_ID), AGENT_FIELDS(REQUIRED), OPTIONAL(ARG_AUTO_CLAIM, FIELD_BOOL)), NULL },
+    { MCP_EDIT, "Edit an agent in a project. Omitted settings stay unchanged. "
+      "An empty initial_prompt clears the saved instructions. "
+      "Model and thinking changes reopen the existing conversation. Changing harness clears the conversation and starts a fresh session. "
+      "A restart requires an idle agent and discards queued messages.",
+      FIELDS(TARGET_FIELDS, AGENT_FIELDS(OPTIONAL), OPTIONAL(ARG_AUTO_CLAIM, FIELD_BOOL)), NULL },
+    { MCP_DELETE, "Stop and remove an agent in a project and all its descendants, with their conversations and active work.",
+      FIELDS(TARGET_FIELDS), SCHEMA_DESTRUCTIVE },
+    { MCP_ANSWER, "Answer the pending question of a " OUT_BLOCKED " agent. Relay the user's decision; do not decide for them. "
+      "Give one answer for each question, in order. Use the exact option text in selected, "
+      "and text only if the question has allowFreeform.",
+      FIELDS(TARGET_FIELDS, REQUIRED(ARG_QUESTION_ID, FIELD_ID), REQUIRED(ARG_ANSWERS, FIELD_ANSWERS)), NULL },
+    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers.",
+      FIELDS(REQUIRED(ARG_QUESTIONS, FIELD_QUESTIONS)), NULL },
+    SKILLS_SPEC,
+    ATTACH_SPEC,
+    PREVIEW_SPEC,
+};
+
+#undef TARGET_FIELDS
+#undef SKILLS_SPEC
+#undef ATTACH_SPEC
+#undef PREVIEW_SPEC
 #undef FIELDS
 #undef REQUIRED
 #undef OPTIONAL
@@ -328,6 +408,8 @@ static Json *field_schema(Field_Type type) {
     case FIELD_QUESTIONS: return array_schema(FIELD_QUESTION, AGENT_QUESTION_LIMIT);
     case FIELD_QUESTION: return object_schema(question_fields);
     case FIELD_OPTIONS: return array_schema(FIELD_TEXT, AGENT_OPTION_LIMIT);
+    case FIELD_ANSWERS: return array_schema(FIELD_ANSWER, AGENT_QUESTION_LIMIT);
+    case FIELD_ANSWER: return object_schema(answer_fields);
     }
     return NULL;
 }
@@ -352,10 +434,25 @@ fail:
     return NULL;
 }
 
-static Json *build_tool_list(void) {
+static const Tool_Spec *tool_specs(const Agent_Manager *manager, size_t *count) {
+    bool overseer = agent_mcp_is_overseer(manager);
+    *count = overseer ? sizeof overseer_tools / sizeof *overseer_tools : sizeof tools / sizeof *tools;
+    return overseer ? overseer_tools : tools;
+}
+
+static const Tool_Spec *find_tool(const Agent_Manager *manager, const char *name) {
+    size_t count;
+    const Tool_Spec *specs = tool_specs(manager, &count);
+    for (size_t i = 0; i < count; ++i) if (!strcmp(specs[i].name, name)) return &specs[i];
+    return NULL;
+}
+
+static Json *build_tool_list(const Agent_Manager *manager) {
+    size_t count;
+    const Tool_Spec *specs = tool_specs(manager, &count);
     Json *list = json_object_new_array();
-    for (size_t i = 0; i < sizeof tools / sizeof *tools; ++i) {
-        if (!schema_append(list, tool_schema(&tools[i]))) {
+    for (size_t i = 0; i < count; ++i) {
+        if (!schema_append(list, tool_schema(&specs[i]))) {
             json_object_put(list);
             return NULL;
         }
@@ -569,37 +666,100 @@ static Json *tool_result(Json *data, const char *error) {
     return result;
 }
 
+/* The fields common to both agent lists. NULL means that a Pi agent has an invalid model ID. */
+static Json *agent_json(const Agent_Summary *agent) {
+    bool pi = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0;
+    const char *separator = pi ? strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
+    if (pi && (!separator || separator == agent->model || !separator[1])) return NULL;
+    Json *item = json_object_new_object();
+    put_id(item, ARG_AGENT_ID, agent->id);
+    if (agent->parent_id) put_id(item, OUT_PARENT, agent->parent_id);
+    put_string(item, MCP_NAME, agent->name);
+    put_string(item, ARG_HARNESS, agent->provider);
+    if (separator) {
+        json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)(separator - agent->model)));
+    } else {
+        const char *provider = native_model_provider(agent->provider);
+        if (provider) put_string(item, ARG_PROVIDER, provider);
+    }
+    put_string(item, ARG_MODEL_ID, agent->model);
+    put_string(item, ARG_THINKING, agent->thinking);
+    return item;
+}
+
 static const char *list_agents(Agent_Manager *manager, uint32_t caller, Json *data) {
     Agent_Reply reply;
     agent_mcp_list(manager, &reply);
     Json *list = json_object_new_array();
     for (size_t i = 0; i < reply.count; ++i) {
         const Agent_Summary *agent = &reply.agents[i];
-        bool pi = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0;
-        const char *separator = pi ? strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
-        if (pi && (!separator || separator == agent->model || !separator[1])) {
+        Json *item = agent_json(agent);
+        if (!item) {
             json_object_put(list);
-            return "A Pi agent has an invalid model ID. Expected provider/model.";
+            return INVALID_PI_MODEL;
         }
-        Json *item = json_object_new_object();
-        put_id(item, ARG_AGENT_ID, agent->id);
-        if (agent->parent_id) put_id(item, OUT_PARENT, agent->parent_id);
-        put_string(item, MCP_NAME, agent->name);
-        put_string(item, ARG_HARNESS, agent->provider);
-        if (separator) {
-            json_object_object_add(item, ARG_PROVIDER, json_object_new_string_len(agent->model, (int)(separator - agent->model)));
-        } else {
-            const char *provider = native_model_provider(agent->provider);
-            if (provider) put_string(item, ARG_PROVIDER, provider);
-        }
-        put_string(item, ARG_MODEL_ID, agent->model);
-        put_string(item, ARG_THINKING, agent->thinking);
         put_string(item, OUT_STATE, agent->waiting ? OUT_WAITING :
                    !agent->running ? OUT_STOPPED : agent->busy ? OUT_ACTIVE : OUT_IDLE);
         json_object_array_add(list, item);
     }
     put_id(data, OUT_SELF, caller);
     json_object_object_add(data, OUT_AGENTS, list);
+    return NULL;
+}
+
+static Json *question_json(const Agent_Question *question) {
+    Json *data = json_object_new_object(), *list = json_object_new_array();
+    put_id(data, ARG_QUESTION_ID, question->id);
+    json_object_object_add(data, ARG_QUESTIONS, list);
+    for (uint32_t i = 0; i < question->count; ++i) {
+        const Agent_Question_Item *item = &question->items[i];
+        Json *entry = json_object_new_object();
+        put_string(entry, ARG_QUESTION, item->text);
+        if (item->count) {
+            Json *options = json_object_new_array();
+            for (uint32_t j = 0; j < item->count; ++j)
+                json_object_array_add(options, json_object_new_string(item->options[j]));
+            json_object_object_add(entry, ARG_OPTIONS, options);
+        }
+        json_object_object_add(entry, ARG_MULTIPLE, json_object_new_boolean(item->multiple != 0));
+        json_object_object_add(entry, ARG_FREEFORM, json_object_new_boolean(item->freeform != 0));
+        json_object_array_add(list, entry);
+    }
+    return data;
+}
+
+static const char *list_projects(const Agent_Manager *overseer, Json *data) {
+    static const char *const states[] = {
+        [AGENT_STATE_IDLE] = OUT_IDLE, [AGENT_STATE_WORKING] = OUT_WORKING,
+        [AGENT_STATE_WAITING_BACKGROUND] = OUT_WAITING_BACKGROUND, [AGENT_STATE_BLOCKED] = OUT_BLOCKED,
+        [AGENT_STATE_STOPPED] = OUT_STOPPED,
+    };
+    const Agent_Namespaces *spaces = agent_mcp_projects(overseer);
+    Json *projects = json_object_new_array();
+    json_object_object_add(data, OUT_PROJECTS, projects);
+    for (size_t i = 0; i < agent_namespaces_count(spaces); ++i) {
+        uint32_t id = agent_namespaces_at(spaces, i);
+        Agent_Namespace_View folder = agent_namespaces_view(spaces, id);
+        if (folder.closed) continue;
+        Json *project = json_object_new_object(), *agents = json_object_new_array();
+        json_object_array_add(projects, project);
+        put_id(project, ARG_PROJECT_ID, id);
+        put_string(project, ARG_PATH, folder.path);
+        json_object_object_add(project, OUT_AVAILABLE, json_object_new_boolean(folder.available));
+        json_object_object_add(project, OUT_AGENTS, agents);
+        const char *unavailable;
+        const Agent_Manager *manager = agent_mcp_project(overseer, id, &unavailable);
+        Agent_Detail detail;
+        for (size_t j = 0; manager && agent_mcp_detail(manager, j, &detail); ++j) {
+            Json *item = agent_json(&detail.info);
+            if (!item) return INVALID_PI_MODEL;
+            put_string(item, OUT_STATE, states[detail.state]);
+            put_string(item, OUT_STATUS, detail.status);
+            json_object_object_add(item, ARG_AUTO_CLAIM, json_object_new_boolean(detail.info.auto_claim_todos != 0));
+            if (detail.question) json_object_object_add(item, ARG_QUESTION, question_json(detail.question));
+            json_object_array_add(agents, item);
+        }
+    }
     return NULL;
 }
 
@@ -687,23 +847,158 @@ static const char *list_skills(Json *result, const Agent_Skill_Set *attached, co
     return NULL;
 }
 
+/* An absent optional boolean leaves value unchanged and does not count as known. */
+static bool read_bool(Json *args, const char *key, bool *value, size_t *known) {
+    Json *field;
+    if (!json_object_object_get_ex(args, key, &field)) return true;
+    if (!json_object_is_type(field, json_type_boolean)) return false;
+    *value = json_object_get_boolean(field);
+    ++*known;
+    return true;
+}
+
+/* Answers borrow text from args. Option texts become choice bits of the pending question. */
+static bool read_answers(Json *args, const Agent_Question *question, Agent_Request *r, const char **error) {
+    Json *answers = get(args, ARG_ANSWERS), *value;
+    if (!json_object_is_type(answers, json_type_array)) return false;
+    size_t count = json_object_array_length(answers);
+    if (!count || count > AGENT_QUESTION_LIMIT) return false;
+    for (size_t i = 0; i < count; ++i) {
+        Json *entry = json_object_array_get_idx(answers, i);
+        if (!json_object_is_type(entry, json_type_object)) return false;
+        const Agent_Question_Item *item = &question->items[i];
+        size_t known = 0;
+        if (json_object_object_get_ex(entry, ARG_TEXT, &value)) {
+            r->answers[i].text = string(value, INT_MAX);
+            if (!valid_message(r->answers[i].text)) return false;
+            ++known;
+        }
+        if (json_object_object_get_ex(entry, ARG_SELECTED, &value)) {
+            if (!json_object_is_type(value, json_type_array) || !json_object_array_length(value) ||
+                json_object_array_length(value) > AGENT_OPTION_LIMIT) return false;
+            for (size_t j = 0; j < json_object_array_length(value); ++j) {
+                const char *text = string(json_object_array_get_idx(value, j), INT_MAX);
+                if (!text) return false;
+                uint32_t option = 0;
+                while (option < item->count && strcmp(item->options[option], text)) ++option;
+                if (option == item->count) *error = "A selected option is not in the question. Use the exact option text.";
+                else r->answers[i].choices |= 1u << option;
+            }
+            ++known;
+        }
+        if (!known || known != (size_t)json_object_object_length(entry)) return false;
+    }
+    if (count != question->count) *error = "Give one answer for each question.";
+    return true;
+}
+
+static const Agent_Question *pending_question(const Agent_Manager *manager, uint32_t agent, uint32_t question) {
+    Agent_Detail detail;
+    for (size_t i = 0; agent_mcp_detail(manager, i, &detail); ++i)
+        if (detail.info.id == agent) return detail.question && detail.question->id == question ? detail.question : NULL;
+    return NULL;
+}
+
+/* The tools only the overseer has, and its versions of create, edit, and delete. False means invalid arguments. */
+static bool call_overseer_tool(Agent_Manager *overseer, const char *name, Json *args, size_t count,
+                               Json **data, const char **error) {
+    if (!strcmp(name, MCP_LIST_PROJECTS)) {
+        if (count) return false;
+        *data = json_object_new_object();
+        *error = list_projects(overseer, *data);
+        return true;
+    }
+    if (!strcmp(name, MCP_OPEN_PROJECT)) {
+        const char *path = string(get(args, ARG_PATH), PATH_MAX - 1);
+        if (count != 1 || !path) return false;
+        uint32_t project = 0;
+        bool opened = false;
+        *error = agent_mcp_open_project(overseer, path, &project, &opened);
+        *data = json_object_new_object();
+        put_id(*data, ARG_PROJECT_ID, project);
+        put_string(*data, OUT_STATE, opened ? OUT_OPENED : OUT_ALREADY_OPEN);
+        return true;
+    }
+    uint32_t project = arg_id(args, ARG_PROJECT_ID);
+    if (!project) return false;
+    size_t known = 1;
+    if (!strcmp(name, MCP_CLOSE_PROJECT)) {
+        bool stop = false;
+        if (!read_bool(args, ARG_STOP_RUNNING, &stop, &known) || known != count) return false;
+        *error = agent_mcp_close_project(overseer, project, stop);
+        *data = json_object_new_object();
+        put_id(*data, ARG_PROJECT_ID, project);
+        put_string(*data, OUT_STATE, OUT_CLOSED);
+        return true;
+    }
+    const char *state = NULL;
+    Agent_Manager *manager = agent_mcp_project(overseer, project, error);
+    Agent_Request r = {.id = arg_id(args, ARG_AGENT_ID)};
+    bool create = !strcmp(name, MCP_CREATE);
+    if (!create && !r.id) return false;
+    bool auto_claim = false;
+    if (create) {
+        r.compact_threshold = AGENT_AUTO_COMPACT_DEFAULT;
+        // read_creation and read_edit count the arguments that a project agent has.
+        if (!read_bool(args, ARG_AUTO_CLAIM, &auto_claim, &known) || !read_creation(args, count - known, &r)) return false;
+        r.auto_claim_todos = auto_claim;
+        if (manager) *error = agent_mcp_create_root(manager, &r, &r.id);
+        state = OUT_CREATED;
+    } else if (!strcmp(name, MCP_EDIT)) {
+        const char *provider = NULL;
+        if (!read_bool(args, ARG_AUTO_CLAIM, &auto_claim, &known) || !read_edit(args, count - known, &r, &provider)) return false;
+        Agent_Summary current;
+        if (manager && !agent_mcp_get(manager, r.id, &current)) *error = "Unknown agent";
+        else if (manager) {
+            if (!merge_edit(&r, &current, provider)) return false;
+            if (known > 1) r.auto_claim_todos = auto_claim;
+            *error = agent_mcp_edit(manager, &r);
+        }
+        state = OUT_EDITED;
+    } else if (!strcmp(name, MCP_DELETE)) {
+        if (count != 2) return false;
+        if (manager) *error = agent_mcp_delete(manager, r.id);
+        state = OUT_DELETED;
+    } else {
+        r.command = AGENT_ANSWER;
+        r.question_id = arg_id(args, ARG_QUESTION_ID);
+        if (count != 4 || !r.question_id) return false;
+        const Agent_Question *question = manager ? pending_question(manager, r.id, r.question_id) : NULL;
+        if (manager && !question) *error = "That question is no longer pending. Call " MCP_LIST_PROJECTS " again.";
+        else if (question) {
+            if (!read_answers(args, question, &r, error)) return false;
+            if (!*error) *error = agent_mcp_answer(manager, &r);
+        }
+        state = OUT_ANSWERED;
+    }
+    *data = json_object_new_object();
+    put_id(*data, ARG_PROJECT_ID, project);
+    put_id(*data, ARG_AGENT_ID, r.id);
+    put_string(*data, OUT_STATE, state);
+    return true;
+}
+
 /* Bad tool arguments return Invalid params, not a result from a partial action. */
 static Json *call_tool(Agent_Manager *manager, uint32_t caller, Json *id, Json *params) {
     const char *name = string(get(params, MCP_NAME), 32);
     Json *args = get(params, MCP_ARGUMENTS), *value;
     if (!name || (json_object_object_get_ex(params, MCP_ARGUMENTS, &value) &&
                   !json_object_is_type(args, json_type_object))) goto invalid;
+    const Tool_Spec *spec = find_tool(manager, name);
+    if (!spec) goto invalid;
     size_t count = args ? json_object_object_length(args) : 0;
     const char *error = NULL;
-    Json *data;
+    Json *data = NULL;
     Agent_Summary self;
-    bool read_only = !strcmp(name, MCP_LIST) || !strcmp(name, MCP_BG_LIST) || !strcmp(name, BACKGROUND_OUTPUT_TOOL) ||
-                     !strcmp(name, TODO_GET_TOOL) || !strcmp(name, TODO_LIST_TOOL) ||
-                     !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL);
+    bool read_only = spec->hint && !strcmp(spec->hint, SCHEMA_READ_ONLY);
     if (!read_only && agent_mcp_get(manager, caller, &self) && self.waiting) {
         return envelope(id, RPC_RESULT, tool_result(NULL, AGENT_STATUS_QUESTION));
     }
-    if (strcmp(name, MCP_LIST) == 0) {
+    bool shared = !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) || !strcmp(name, MCP_ATTACH) ||
+                  !strcmp(name, MCP_PREVIEW) || !strcmp(name, MCP_ASK);
+    if (agent_mcp_is_overseer(manager) && !shared) {
+        if (!call_overseer_tool(manager, name, args, count, &data, &error)) goto invalid;
+    } else if (strcmp(name, MCP_LIST) == 0) {
         if (count) goto invalid;
         data = json_object_new_object();
         error = list_agents(manager, caller, data);
@@ -890,13 +1185,13 @@ bool agent_mcp_supports_version(const char *text, size_t length) {
     return false;
 }
 
-static Json *initialize(Json *params) {
+static Json *initialize(const Agent_Manager *manager, Json *params) {
     const char *requested = string(get(params, MCP_PROTOCOL), 32);
     if (!requested) return NULL;
     const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_DEFAULT_VERSION;
     Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
     put_string(value, MCP_PROTOCOL, version);
-    put_string(value, OUT_INSTRUCTIONS, server_instructions);
+    put_string(value, OUT_INSTRUCTIONS, agent_mcp_is_overseer(manager) ? overseer_instructions : server_instructions);
     put_string(info, MCP_NAME, AGENT_MCP_NAME);
     put_string(info, MCP_SERVER_VERSION_KEY, MCP_SERVER_VERSION);
     json_object_object_add(rules, MCP_TOOLS, json_object_new_object());
@@ -936,12 +1231,12 @@ int agent_mcp_dispatch(void *manager, const char *authorization, const char *bod
     } else if (strcmp(method, RPC_TOOLS_CALL) == 0) {
         *response = call_tool(manager, caller, id, params);
     } else if (strcmp(method, RPC_INITIALIZE) == 0) {
-        Json *result = initialize(params);
+        Json *result = initialize(manager, params);
         *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32602, "Invalid protocol version");
     } else if (strcmp(method, RPC_PING) == 0) {
         *response = envelope(id, RPC_RESULT, json_object_new_object());
     } else if (strcmp(method, RPC_TOOLS_LIST) == 0) {
-        Json *result = build_tool_list();
+        Json *result = build_tool_list(manager);
         *response = result ? envelope(id, RPC_RESULT, result) : rpc_error(id, -32603, "Could not build tool list");
     } else *response = rpc_error(id, -32601, "Method not found");
     json_object_put(frame);

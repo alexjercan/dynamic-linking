@@ -70,8 +70,9 @@ def test_lifecycle(work, display, state_home, state):
             refused = overseer(build, DELETE, id)
             assert not refused.ok and b"cannot be deleted" in refused.status and refused.count == 1
         client = Mcp(records, 0, "pi")
-        assert "cannot be deleted" in client.tool(DELETE_AGENT, {"agent_id": 1}, error=True)
-        assert "already configured" in client.tool(CREATE_AGENT, {"name": "Child", **PI}, error=True)
+        own = {"project_id": OVERSEER}
+        assert client.tool(DELETE_AGENT, own | {"agent_id": 1}, error=True) == "Unknown project"
+        assert client.tool(CREATE_AGENT, own | {"name": "Child", **PI}, error=True) == "Unknown project"
 
         # Compact, cancel, question, and reset use the normal conversation rules.
         assert overseer(build, COMPACT, 1).ok
@@ -122,8 +123,8 @@ def test_lifecycle(work, display, state_home, state):
         contender = work.parent / "contender"
         prepare_chat_workspace(contender)
         with start(contender, display, "overseer-contender", state_home) as (_, contender_log):
-            assert "Clanker is unavailable" in contender_log.read_text(errors="replace")
             denied = overseer(contender / "build", GET)
+            assert "Clanker is unavailable" in contender_log.read_text(errors="replace")
             assert not denied.ok and b"unavailable" in denied.status and denied.namespace_id != OVERSEER
             assert request(contender / "build", CREATE, name=b"Works", **CONFIGS["pi"]).ok
         assert overseer(build, GET).agent(1).running

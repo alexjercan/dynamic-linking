@@ -68,7 +68,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
-LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_overseer test_overseer_ui test_mcp test_peer_messages \
+LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor

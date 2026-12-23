@@ -21,6 +21,10 @@
 #define AGENT_MCP_BACKGROUND_LIST_TOOL "background_list"
 #define AGENT_MCP_BACKGROUND_STOP_TOOL "background_stop"
 #define AGENT_MCP_BACKGROUND_DELETE_TOOL "background_delete"
+#define AGENT_MCP_LIST_PROJECTS_TOOL "list_projects"
+#define AGENT_MCP_OPEN_PROJECT_TOOL "open_project"
+#define AGENT_MCP_CLOSE_PROJECT_TOOL "close_project"
+#define AGENT_MCP_ANSWER_TOOL "answer_agent_question"
 #define AGENT_MCP_MESSAGE_ARG "message"
 #define AGENT_MCP_TARGET_ARG "agent_id"
 #define AGENT_MCP_REPLY_ARG "reply_to"
@@ -53,5 +57,28 @@ const Agent_Skill_Set *agent_mcp_skills(Agent_Manager *, uint32_t caller, const 
 const char *agent_mcp_edit(Agent_Manager *, const Agent_Request *);
 const char *agent_mcp_ask(Agent_Manager *, uint32_t id, Agent_Question *);
 const char *agent_mcp_delete(Agent_Manager *, uint32_t id);
+
+/* Cross-project access of the Clanker overseer. */
+typedef enum {
+    AGENT_STATE_IDLE, AGENT_STATE_WORKING, AGENT_STATE_WAITING_BACKGROUND, AGENT_STATE_BLOCKED, AGENT_STATE_STOPPED,
+} Agent_State;
+typedef struct {
+    Agent_Summary info;
+    Agent_State state;
+    const char *status; // Borrowed.
+    const Agent_Question *question; // Borrowed. NULL unless blocked.
+} Agent_Detail;
+
+bool agent_mcp_is_overseer(const Agent_Manager *);
+const Agent_Namespaces *agent_mcp_projects(const Agent_Manager *overseer);
+/* Manager of an open project, for the functions above. NULL sets error. */
+Agent_Manager *agent_mcp_project(const Agent_Manager *overseer, uint32_t project, const char **error);
+/* opened is false if the folder was open before. */
+const char *agent_mcp_open_project(Agent_Manager *overseer, const char *path, uint32_t *project, bool *opened);
+const char *agent_mcp_close_project(Agent_Manager *overseer, uint32_t project, bool stop_running);
+/* An agent without a parent, as if the user created it. The project's selection stays. */
+const char *agent_mcp_create_root(Agent_Manager *, const Agent_Request *, uint32_t *id);
+bool agent_mcp_detail(const Agent_Manager *, size_t index, Agent_Detail *);
+const char *agent_mcp_answer(Agent_Manager *, const Agent_Request *);
 
 #endif

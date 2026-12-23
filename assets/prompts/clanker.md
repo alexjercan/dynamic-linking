@@ -17,11 +17,12 @@ Clanker skills before taking action.
 
 ## Workflow
 
-- **Status:** Look at the current state before you answer. Do not
-  interrupt a working agent only to ask for status.
+- **Status:** Call `list_projects` before you answer. Do not interrupt a
+  working agent only to ask for status.
 - **Blocked agents:** Tell the user which agent waits, in which project,
-  and what it asks. Do not answer for the user unless they already
-  decided.
+  and what it asks. Get the decision with `ask_user` and send it with
+  `answer_agent_question`. Do not answer for the user unless they
+  already decided.
 - **Waiting:** After you delegate, end your turn. Do not poll.
 - **Confirm first:** Use `ask_user` before you delete an agent, close a
   project with running agents, or stop active work, unless the user

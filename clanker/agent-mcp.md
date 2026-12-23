@@ -7,6 +7,9 @@ registration. The loader does not register Agents or start its listener.
 
 ## Tools
 
+These are the tools of project agents. The [Clanker agent](#clanker-agent-tools)
+has its own list.
+
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `list_agents` | None | Your `self_id` and the registry of Clanker agents, with their `agent_id`, name, harness, model provider, model ID, thinking level, and state. |
@@ -71,6 +74,52 @@ Check the agent's state before sending new work.
 
 A compatible hot reload updates the server's tool list without stopping active
 sessions. Clients that cache the list may need to refresh it to see new tools.
+
+## Clanker agent tools
+
+The [Clanker agent](chat.md#clanker-agent) manages all open projects. It gets
+these tools instead of the project tools. It has no `todo_*` or `background_*`
+tools, and it cannot manage itself.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_projects` | None | The open `projects` in sidebar order, each with `project_id`, `path`, `available`, and its `agents`. |
+| `open_project` | `path`: an absolute folder path | The `project_id` and `opened` or `already_open`. |
+| `close_project` | `project_id`, optional `stop_running` | `closed`. Fails if an agent's CLI runs, also an idle one, unless `stop_running` is true. |
+| `create_agent` | `project_id`, the project tool's arguments, optional `auto_claim_todos` | The new `agent_id` and `created`. |
+| `edit_agent` | `project_id`, `agent_id`, the project tool's arguments, optional `auto_claim_todos` | `edited`. |
+| `delete_agent` | `project_id`, `agent_id` | `deleted`. Stops and removes the agent and its descendants, also during a turn. |
+| `answer_agent_question` | `project_id`, `agent_id`, `question_id`, `answers` | `answered`. The answer starts the agent's next turn. |
+
+`ask_user`, `list_skills`, `attach_files`, and `preview_file` work as for
+project agents. Relative file paths start at Clanker's empty directory, so use
+absolute paths.
+
+Agent IDs are unique only within a project. Project IDs stay the same while
+Clanker runs, but can change after a restart. A folder that Clanker cannot open
+has `available: false` and no agents.
+
+`list_projects` gives the same agent settings as `list_agents`, and also
+`auto_claim_todos`, the `status` text, and one of these states:
+
+| State | Meaning |
+| --- | --- |
+| `idle` | Ready for work. |
+| `working` | Starting, in a turn, or compacting. |
+| `waiting_background` | The turn ended, and background jobs still run. |
+| `blocked` | Waits for an answer. `question` has the `question_id` and the `questions` with their options. |
+| `stopped` | The CLI does not run. |
+
+Send one answer for each question, in order. Use the exact option text in
+`selected`, and `text` for a free-text answer. For example:
+
+```json
+{"project_id":1,"agent_id":2,"question_id":3,"answers":[{"selected":["Unit tests"]},{"text":"Use the release branch"}]}
+```
+
+An agent that Clanker creates has no parent. It appears at the top level of the
+project and can ask the user directly. Clanker's actions do not change which
+agent the window shows, unless they close or delete it.
 
 ## Recommended agent workflow
 
@@ -267,6 +316,7 @@ With Xvfb available, run:
 
 ```fish
 nix develop . --command env TMPDIR=/tmp python3 tests/test_mcp.py
+nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_mcp.py
 ```
 
-The test uses mock CLIs, not live provider accounts.
+The tests use mock CLIs, not live provider accounts.

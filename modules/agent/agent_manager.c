@@ -56,6 +56,7 @@
 #define UNKNOWN_AGENT "Unknown agent"
 #define OVERSEER_EXISTS "Clanker is already configured."
 #define OVERSEER_DELETE "Clanker cannot be deleted. Edit it or clear its conversation."
+#define UNKNOWN_PROJECT "Unknown project"
 #define OVERSEER_RENAME "The name Clanker is fixed."
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
@@ -161,6 +162,7 @@ struct Agent_Manager {
     Agent_Prompt_Preset presets[AGENT_PRESET_LIMIT];
     size_t preset_count;
     bool overseer; // Holds at most one agent, which cannot be deleted.
+    Agent_Namespaces *spaces; // Set for the overseer only.
 };
 
 typedef struct {
@@ -1589,22 +1591,42 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
     return error;
 }
 
-const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agent_Request *r,
-                             uint32_t *id) {
-    if (!find_agent(&manager->agents, sender)) return UNKNOWN_AGENT;
+static const char *launch_agent(Agent_Manager *manager, uint32_t parent, const Agent_Request *r, uint32_t *id) {
     const char *error = validate_create(manager, r);
     if (!error) error = agent_protocol_unavailable(r->provider, manager->resources);
     if (error) return error;
     *id = ++manager->last_id;
     Agent *a = create_agent(manager, r, *id);
     if (!a) return AGENT_ALLOCATION_FAILED;
-    a->info.parent_id = sender;
+    a->info.parent_id = parent;
     if (!start_agent(a)) {
         aids_log(AIDS_ERROR, "Agents: %s", a->status);
         remove_agent(manager, a);
         return "Could not launch agent; see the Clanker terminal";
     }
     return NULL;
+}
+
+const char *agent_mcp_create(Agent_Manager *manager, uint32_t sender, const Agent_Request *r, uint32_t *id) {
+    return find_agent(&manager->agents, sender) ? launch_agent(manager, sender, r, id) : UNKNOWN_AGENT;
+}
+
+const char *agent_mcp_create_root(Agent_Manager *manager, const Agent_Request *r, uint32_t *id) {
+    const char *error = launch_agent(manager, 0, r, id);
+    // The first agent of an empty project has no other selection to keep.
+    if (!error && manager->selected == AGENT_SELECTED_ID) manager->selected = *id;
+    return error;
+}
+
+bool agent_mcp_detail(const Agent_Manager *manager, size_t index, Agent_Detail *detail) {
+    if (index >= manager->agents.count) return false;
+    const Agent *a = ((Agent *const *)manager->agents.items)[index];
+    *detail = (Agent_Detail){.info = a->info, .status = a->status, .question = a->question.id ? &a->question : NULL};
+    detail->state = a->question.id ? AGENT_STATE_BLOCKED :
+                    !a->info.running ? AGENT_STATE_STOPPED :
+                    a->info.busy || a->starting ? AGENT_STATE_WORKING :
+                    a->info.background_active ? AGENT_STATE_WAITING_BACKGROUND : AGENT_STATE_IDLE;
+    return true;
 }
 
 bool agent_mcp_get(Agent_Manager *manager, uint32_t id, Agent_Summary *summary) {
@@ -1694,6 +1716,11 @@ static const char *answer_question(Agent *a, const Agent_Request *r) {
         a->question_reply = true;
     }
     return error;
+}
+
+const char *agent_mcp_answer(Agent_Manager *manager, const Agent_Request *r) {
+    Agent *a = find_agent(&manager->agents, r->id);
+    return a ? answer_question(a, r) : UNKNOWN_AGENT;
 }
 
 static bool save_project(Agent_Manager *, const Todo_Tree *, uint32_t deleted_root, uint32_t selected);
@@ -2599,8 +2626,10 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
     }
     // Projects stay usable when another instance owns the overseer. agent_manager_create logs the reason.
     spaces->overseer.manager = agent_manager_create(NULL, spaces->resources);
-    if (spaces->overseer.manager) spaces->overseer.path = spaces->overseer.manager->cwd;
-    else aids_log(AIDS_ERROR, "Agents: " OVERSEER_UNAVAILABLE);
+    if (spaces->overseer.manager) {
+        spaces->overseer.path = spaces->overseer.manager->cwd;
+        spaces->overseer.manager->spaces = spaces;
+    } else aids_log(AIDS_ERROR, "Agents: " OVERSEER_UNAVAILABLE);
     if (!saved_selection && !namespace_at(spaces, spaces->launch)->closed) active = spaces->launch;
     if (active && namespace_at(spaces, active)->manager) spaces->active = active;
     else if (active && !namespace_at(spaces, active)->closed && namespace_at(spaces, spaces->launch)->manager)
@@ -2831,6 +2860,37 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
     folder->closed = true;
     if (clear_selection) spaces->active = 0;
     return NULL;
+}
+
+bool agent_mcp_is_overseer(const Agent_Manager *manager) { return manager->overseer; }
+
+const Agent_Namespaces *agent_mcp_projects(const Agent_Manager *overseer) { return overseer->spaces; }
+
+Agent_Manager *agent_mcp_project(const Agent_Manager *overseer, uint32_t project, const char **error) {
+    const Namespace *folder = project == AGENT_OVERSEER_NAMESPACE ? NULL : namespace_at(overseer->spaces, project);
+    *error = !folder || folder->closed ? UNKNOWN_PROJECT : folder->manager ? NULL : "Project is unavailable.";
+    return *error ? NULL : folder->manager;
+}
+
+const char *agent_mcp_open_project(Agent_Manager *overseer, const char *path, uint32_t *project, bool *opened) {
+    Agent_Namespaces *spaces = overseer->spaces;
+    char canonical[PATH_MAX];
+    if (!platform_path_is_absolute(path)) return "Use an absolute folder path.";
+    if (!canonical_folder(path, canonical)) return "Could not open the folder.";
+    *project = namespace_find(spaces, canonical);
+    *opened = !*project || namespace_at(spaces, *project)->closed;
+    const char *error = *opened ? namespace_add(spaces, canonical) : NULL;
+    if (!error) *project = namespace_find(spaces, canonical);
+    return error;
+}
+
+const char *agent_mcp_close_project(Agent_Manager *overseer, uint32_t project, bool stop_running) {
+    Agent_Namespaces *spaces = overseer->spaces;
+    Namespace *folder = project == AGENT_OVERSEER_NAMESPACE ? NULL : namespace_at(spaces, project);
+    if (!folder || folder->closed) return UNKNOWN_PROJECT;
+    if (!stop_running && namespace_running(folder))
+        return "The project has running agents. Set stop_running to true to stop them.";
+    return namespace_close(spaces, folder, project, true);
 }
 
 static bool folder_command(uint32_t command) {
