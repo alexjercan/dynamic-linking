@@ -1,6 +1,7 @@
 """Exercise the live Clanker MCP listener with fake CLIs and an Xvfb window."""
 
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 from itertools import count
 import json
@@ -681,8 +682,9 @@ def test_mcp(work, display, state_home):
             assert request(path, GET, claude_id).transcript == b""  # Another harness starts empty.
             send(app, f"unregister {CHAT_FIXTURE}\n")
             wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
-            state_file, = state_home.glob("clanker/*/agents.json")
-            parents = {entry["id"]: entry["parentId"] for entry in json.loads(state_file.read_bytes())["agents"]}
+            key = sha256(os.fsencode(work.resolve())).hexdigest()
+            saved = json.loads((state_home / "clanker" / key / "agents.json").read_bytes())["agents"]
+            parents = {entry["id"]: entry["parentId"] for entry in saved}
             assert parents[pi_id] == 0 and parents[claude_id] == pi_id and parents[created_id] == claude_id
         except AssertionError as error:
             error.add_note(log.read_text(errors="replace"))

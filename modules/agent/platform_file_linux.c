@@ -373,6 +373,13 @@ bool platform_state_path(Platform_State *state, const char *name, char *out, siz
     return true;
 }
 
+bool platform_state_directory(Platform_State *state, const char *name, char *out, size_t capacity) {
+    int directory = descend(fcntl(state->directory, F_DUPFD_CLOEXEC, 0), name, true);
+    if (directory < 0) return false;
+    close(directory);
+    return platform_state_path(state, name, out, capacity);
+}
+
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit) {
     *data = NULL;
     *size = 0;

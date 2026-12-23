@@ -419,6 +419,17 @@ bool platform_state_path(Platform_State *state, const char *name, char *out, siz
     return ok;
 }
 
+bool platform_state_directory(Platform_State *state, const char *name, char *out, size_t capacity) {
+    wchar_t *path = state_name(state->path, name);
+    if (!path) return false;
+    SECURITY_ATTRIBUTES security = {.nLength = sizeof security, .lpSecurityDescriptor = state->security};
+    HANDLE directory = private_directory(state, path, &security);
+    free(path);
+    if (directory == INVALID_HANDLE_VALUE) return false;
+    file_close(directory);
+    return platform_state_path(state, name, out, capacity);
+}
+
 // Chromium reads native host registrations from the registry. Clanker does not install them on Windows yet.
 int platform_browser_host_install(Platform_Browser family, const char *name, const char *manifest, size_t size) {
     (void)family;

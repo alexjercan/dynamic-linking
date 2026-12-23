@@ -346,6 +346,13 @@ has its own agent IDs and MCP group. A workspace lock prevents a second
 instance from opening the same agent store. A listed folder that Clanker
 cannot open, such as a missing or locked folder, is dimmed.
 
+The **Clanker** overseer agent is separate from the folders. Its state is in the
+`overseer/` subdirectory, and its harness runs in the empty `overseer/cwd/`
+directory, not in a project. There is only one, and it cannot be deleted.
+Opening, closing, or moving folders does not affect it. Only one Clanker
+instance can use it at a time. In a second instance, projects still work, but
+the overseer is unavailable. The sidebar does not show it yet.
+
 Clanker saves sidebar changes when they occur. It replaces each folder's
 `agents.json` atomically on clean exit. These files contain chat text and tool
 details; do not share them. Clanker reports save errors in the terminal.

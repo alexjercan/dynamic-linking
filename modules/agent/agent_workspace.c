@@ -12,6 +12,8 @@
 #define WORKSPACE_LOCK "agents.lock"
 #define WORKSPACE_STATE "agents.json"
 #define WORKSPACE_TEMP "agents.tmp"
+#define OVERSEER_KEY "overseer"
+#define OVERSEER_CWD "cwd"
 #define CATALOG_LOCK "namespaces.lock"
 #define CATALOG_STATE "namespaces.json"
 #define CATALOG_TEMP "namespaces.tmp"
@@ -35,6 +37,11 @@ bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd) {
     if (!workspace_key(cwd, key)) return false;
     workspace->state = platform_state_open(APP_STATE_DIRECTORY, key, WORKSPACE_LOCK);
     return workspace->state != NULL;
+}
+
+bool agent_overseer_workspace_open(Agent_Workspace *workspace, char *cwd, size_t capacity) {
+    *workspace = (Agent_Workspace){.state = platform_state_open(APP_STATE_DIRECTORY, OVERSEER_KEY, WORKSPACE_LOCK)};
+    return workspace->state && platform_state_directory(workspace->state, OVERSEER_CWD, cwd, capacity);
 }
 
 bool agent_namespace_catalog_open(Agent_Workspace *workspace) {

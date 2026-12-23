@@ -13,6 +13,8 @@ typedef struct {
 
 /* Use the canonical absolute working directory as the workspace identity. */
 bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd);
+/* Lock the overseer state and create its empty working directory. cwd receives the absolute path. */
+bool agent_overseer_workspace_open(Agent_Workspace *workspace, char *cwd, size_t capacity);
 /* Lock the shared sidebar catalog for a short read/update transaction. */
 bool agent_namespace_catalog_open(Agent_Workspace *workspace);
 bool agent_workspace_read(Agent_Workspace workspace, struct json_object **state);

@@ -54,6 +54,11 @@
 #define AGENT_LIMIT_REACHED "Agent limit reached"
 #define AGENT_ALLOCATION_FAILED "Could not allocate agent"
 #define UNKNOWN_AGENT "Unknown agent"
+#define OVERSEER_EXISTS "Clanker is already configured."
+#define OVERSEER_DELETE "Clanker cannot be deleted. Edit it or clear its conversation."
+#define OVERSEER_NOT_FOLDER "Clanker is not a folder."
+#define OVERSEER_NO_TODOS "Clanker has no to-dos."
+#define OVERSEER_UNAVAILABLE "Clanker is unavailable. Another instance may be using it. See the terminal."
 #define TODO_AUTO_PROMPT "Clanker automatically claimed project to-do #%" PRIu32 " for you.\n" \
     "Use " TODO_GET_TOOL " with this ID to read its scope and parent context. Verify that it is still assigned to you. " \
     "Work on this to-do. Use " TODO_UPDATE_TOOL " to mark it completed after verification or blocked with the reason. " \
@@ -154,6 +159,7 @@ struct Agent_Manager {
     Agent_Workspace workspace;
     Agent_Prompt_Preset presets[AGENT_PRESET_LIMIT];
     size_t preset_count;
+    bool overseer; // Holds at most one agent, which cannot be deleted.
 };
 
 typedef struct {
@@ -1341,6 +1347,7 @@ static Agent *find_agent(const Aids_Array *agents, uint32_t id) {
 }
 
 static const char *validate_create(const Agent_Manager *manager, const Agent_Request *r) {
+    if (manager->overseer && manager->agents.count) return OVERSEER_EXISTS;
     if (manager->agents.count >= AGENT_LIMIT || manager->last_id == UINT32_MAX) {
         return AGENT_LIMIT_REACHED;
     }
@@ -1755,6 +1762,7 @@ const char *agent_mcp_todo_change(Agent_Manager *manager, const Todo_Change *cha
 const char *agent_mcp_delete(Agent_Manager *manager, uint32_t id) {
     Agent *a = find_agent(&manager->agents, id);
     if (!a) return UNKNOWN_AGENT;
+    if (manager->overseer) return OVERSEER_DELETE;
     return delete_agent_with_tasks(manager, a);
 }
 
@@ -1830,7 +1838,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         id = *selected;
         a = find_agent(agents, id);
     } else if (r->command == AGENT_DELETE) {
-        if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
+        if (manager->overseer) error = OVERSEER_DELETE;
+        else if (r->id == AGENT_SELECTED_ID || a == NULL) error = "Unknown agent";
         else {
             error = agent_tree_delete_error(manager, a);
             if (!error) error = delete_agent_with_tasks(manager, a);
@@ -2168,17 +2177,20 @@ static void free_manager(Agent_Manager *manager) {
     free(manager);
 }
 
+/* A NULL cwd opens the overseer, which runs in its own state directory. */
 static Agent_Manager *agent_manager_create(const char *cwd, const char *resources) {
     Agent_Manager *manager = calloc(1, sizeof *manager);
     if (!manager) {
         aids_log(AIDS_ERROR, "Agents: Could not allocate the registry");
         return NULL;
     }
-    memcpy(manager->cwd, cwd, strlen(cwd) + 1);
+    if (cwd) memcpy(manager->cwd, cwd, strlen(cwd) + 1);
+    manager->overseer = !cwd;
     manager->resources = resources;
     aids_array_init(&manager->agents, sizeof(Agent *));
     aids_array_init(&manager->todos.tasks, sizeof(Todo));
-    if (!agent_workspace_open(&manager->workspace, manager->cwd)) {
+    if (!(cwd ? agent_workspace_open(&manager->workspace, manager->cwd)
+              : agent_overseer_workspace_open(&manager->workspace, manager->cwd, sizeof manager->cwd))) {
         aids_log(AIDS_ERROR, "Agents: Could not lock workspace state: %s", strerror(errno));
         goto failed;
     }
@@ -2341,6 +2353,7 @@ static void agent_manager_finish(Agent_Manager *manager) {
 #define NAMESPACE_EXPANDED "expanded"
 #define NAMESPACE_CLOSED "closed"
 #define NAMESPACE_SELECTED "selectedFolder"
+#define NAMESPACE_SELECTED_OVERSEER "overseer" // Folder values are absolute paths.
 #define NAMESPACE_LIMIT 64u
 
 typedef struct {
@@ -2351,6 +2364,7 @@ typedef struct {
 
 struct Agent_Namespaces {
     Aids_Array folders;
+    Namespace overseer; // Not in folders or order. The manager is NULL if its state is unavailable.
     Aids_Array closing; // Agent_Manager * of closed folders whose children still shut down.
     char resources[PATH_MAX];
     uint32_t launch, active;
@@ -2359,6 +2373,7 @@ struct Agent_Namespaces {
 };
 
 static Namespace *namespace_at(const Agent_Namespaces *spaces, uint32_t id) {
+    if (spaces && id == AGENT_OVERSEER_NAMESPACE) return (Namespace *)&spaces->overseer;
     return spaces && id && id <= spaces->folders.count ? (Namespace *)spaces->folders.items + id - 1 : NULL;
 }
 
@@ -2395,11 +2410,13 @@ bool agent_namespaces_capture(Agent_Namespaces *spaces, uint32_t ns, const char 
 }
 
 const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *spaces, uint32_t ns) {
+    if (ns == AGENT_OVERSEER_NAMESPACE) return NULL;
     Namespace *folder = namespace_at(spaces, ns);
     return folder && folder->manager ? &folder->manager->todos : NULL;
 }
 
 const char *agent_namespaces_todo_change(Agent_Namespaces *spaces, uint32_t ns, const Todo_Change *change) {
+    if (ns == AGENT_OVERSEER_NAMESPACE) return OVERSEER_NO_TODOS;
     Namespace *folder = namespace_at(spaces, ns);
     uint32_t id;
     return folder && folder->manager ? agent_mcp_todo_change(folder->manager, change, &id) : "Project is not open.";
@@ -2555,7 +2572,8 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         const char *path;
         size_t length;
         saved_selection = read_string(json_field(entry, NAMESPACE_SELECTED), &path, &length);
-        if (saved_selection) active = namespace_find(spaces, path);
+        if (saved_selection) active = strcmp(path, NAMESPACE_SELECTED_OVERSEER) ? namespace_find(spaces, path)
+                                                                              : AGENT_OVERSEER_NAMESPACE;
     }
     json_object_put(document);
     agent_workspace_close(store);
@@ -2571,6 +2589,10 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
             folder->manager = agent_manager_create(folder->path, spaces->resources);
         if (id == spaces->launch && !folder->manager) goto failed;
     }
+    // Projects stay usable when another instance owns the overseer. agent_manager_create logs the reason.
+    spaces->overseer.manager = agent_manager_create(NULL, spaces->resources);
+    if (spaces->overseer.manager) spaces->overseer.path = spaces->overseer.manager->cwd;
+    else aids_log(AIDS_ERROR, "Agents: " OVERSEER_UNAVAILABLE);
     if (!saved_selection && !namespace_at(spaces, spaces->launch)->closed) active = spaces->launch;
     if (active && namespace_at(spaces, active)->manager) spaces->active = active;
     else if (active && !namespace_at(spaces, active)->closed && namespace_at(spaces, spaces->launch)->manager)
@@ -2619,7 +2641,7 @@ static void tick_closing(Agent_Namespaces *spaces) {
 void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     if (!spaces) return;
     agent_browser_close(spaces->browser);
-    bool children = false;
+    bool children = agent_manager_stop(spaces->overseer.manager);
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         children |= agent_manager_stop(namespace_at(spaces, id)->manager);
     if (children || spaces->closing.count) wait_for_provider_shutdown();
@@ -2628,6 +2650,7 @@ void agent_namespaces_destroy(Agent_Namespaces *spaces) {
         agent_manager_finish(folder->manager);
         free(folder->path);
     }
+    agent_manager_finish(spaces->overseer.manager);
     Agent_Manager **closing = (Agent_Manager **)spaces->closing.items;
     for (size_t i = 0; i < spaces->closing.count; ++i) finish_closing(closing[i]);
     aids_array_free(&spaces->closing);
@@ -2640,6 +2663,7 @@ void agent_namespaces_tick(Agent_Namespaces *spaces) {
         Agent_Manager *manager = namespace_at(spaces, id)->manager;
         if (manager) agent_manager_tick(manager);
     }
+    if (spaces->overseer.manager) agent_manager_tick(spaces->overseer.manager);
     tick_closing(spaces);
     agent_browser_tick(spaces->browser, spaces, now_ms());
 }
@@ -2801,11 +2825,17 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
     return NULL;
 }
 
+static bool folder_command(uint32_t command) {
+    return command == AGENT_CLOSE_FOLDER || command == AGENT_STOP_CLOSE_FOLDER || command == AGENT_MOVE_FOLDER ||
+           command == AGENT_TOGGLE_FOLDER;
+}
+
 static void namespace_select(Agent_Namespaces *spaces, uint32_t id) {
     if (spaces->active == id) return;
     spaces->active = id;
     if (!catalog_update(namespace_at(spaces, spaces->launch)->path, false, NAMESPACE_SELECTED,
-                        json_object_new_string(namespace_at(spaces, id)->path)))
+                        json_object_new_string(id == AGENT_OVERSEER_NAMESPACE ? NAMESPACE_SELECTED_OVERSEER
+                                                                               : namespace_at(spaces, id)->path)))
         aids_log(AIDS_ERROR, "Agents: Could not save the selected namespace");
 }
 
@@ -2819,6 +2849,9 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     bool snapshot = false;
     if (request->command == AGENT_ADD_FOLDER) {
         error = namespace_add(spaces, request->prompt);
+        snapshot = true;
+    } else if (id == AGENT_OVERSEER_NAMESPACE && folder_command(request->command)) {
+        error = OVERSEER_NOT_FOLDER;
         snapshot = true;
     } else if (request->command == AGENT_CLOSE_FOLDER || request->command == AGENT_STOP_CLOSE_FOLDER) {
         error = namespace_close(spaces, folder, id, request->command == AGENT_STOP_CLOSE_FOLDER);
@@ -2834,7 +2867,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         snapshot = true;
     } else if (!folder || !folder->manager) {
         if (id || (request->command != AGENT_GET && request->command != AGENT_LIST) || request->id)
-            error = "Folder is unavailable.";
+            error = id == AGENT_OVERSEER_NAMESPACE ? OVERSEER_UNAVAILABLE : "Folder is unavailable.";
         snapshot = true;
     } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
                                         request->command == AGENT_TOGGLE_TREE || request->command == AGENT_MOVE_AGENT)) {

@@ -26,6 +26,7 @@
 #define FILE_CONTENT "clanker file fixture"
 #define STATE_APP "clanker-windows-file-test"
 #define STATE_KEY "workspace"
+#define STATE_FOLDER "cwd"
 #define STATE_NAME "agents.json"
 #define STATE_TEMP "agents.tmp"
 #define LOCK_NAME "agents.lock"
@@ -305,6 +306,10 @@ static void test_files(void) {
     if (!state) perror("platform_state_open");
     assert(state);
     assert(!platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME) && errno == EBUSY);
+    char folder[4 * NAME_CAP];
+    for (int i = 0; i < 2; ++i) // An existing directory is success.
+        assert(platform_state_directory(state, STATE_FOLDER, folder, sizeof folder) &&
+               platform_path_is_absolute(folder) && platform_path_is_directory(folder));
     char *data;
     size_t length;
     assert(platform_state_read(state, STATE_NAME, &data, &length, 1024) && !data && !length);

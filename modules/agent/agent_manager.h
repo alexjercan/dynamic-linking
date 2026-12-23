@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 35u
+#define AGENT_MANAGER_STATE_VERSION 36u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -66,6 +66,10 @@
 
 /* A request with this id targets the selected agent. */
 #define AGENT_SELECTED_ID 0u
+
+/* Namespace of the single Clanker overseer agent. It is not a folder: it has no sidebar
+ * position or to-dos, and folder commands reject it. CREATE configures it once; DELETE fails. */
+#define AGENT_OVERSEER_NAMESPACE UINT32_MAX
 
 #define AGENT_PROVIDER_CLAUDE "claude"
 #define AGENT_PROVIDER_PI "pi"
