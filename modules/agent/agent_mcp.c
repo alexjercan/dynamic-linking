@@ -56,6 +56,8 @@
 #define MCP_CHECK AGENT_MCP_CHECK_TOOL
 #define ARG_PROMPT "prompt"
 #define OUT_SUMMARY "summary"
+#define OUT_OLD_STATE "old_state"
+#define OUT_NEW_STATE "new_state"
 #define ARG_PROJECT_ID AGENT_MCP_PROJECT_ARG
 #define ARG_STOP_RUNNING "stop_running"
 #define ARG_AUTO_CLAIM "auto_claim_todos"
@@ -158,12 +160,14 @@ static const char overseer_instructions[] =
     "Call " MCP_LIST_PROJECTS " to see the open projects, their agents, and what each agent does. "
     "Agent IDs are unique only within a project, so the other tools need both IDs.\n\n"
     "Give work to an agent with " MCP_SEND ". The agent cannot message you, and it cannot see your chat. "
-    "Look at its state in " MCP_LIST_PROJECTS " later.\n\n"
+    "You get a project update when it ends its work, asks a question, or fails.\n\n"
+    "Project updates come from all projects, also for work that you did not start. "
+    "Act only if an update is related to what you do for the user. Otherwise, end your turn without a tool call.\n\n"
     "To learn what an agent did or why it is stuck, call " MCP_CHECK ". It asks a temporary copy of the agent, "
     "so it never interrupts the agent.\n\n"
     "An agent in state " OUT_BLOCKED " waits for an answer to its question. Ask the user with " MCP_ASK
     " unless they already decided, then send the answer with " MCP_ANSWER ".\n\n"
-    "Agents in a project do the work there. Do not poll for progress; end your turn instead.";
+    "Agents in a project do the work there. Do not poll for progress; end your turn and wait for an update.";
 
 typedef enum {
     FIELD_ID, FIELD_NULLABLE_ID, FIELD_TEXT, FIELD_STRING, FIELD_BOOL, FIELD_HARNESS,
@@ -743,15 +747,30 @@ static Json *question_json(const Agent_Question *question) {
     return data;
 }
 
-static void put_state(Json *item, const Agent_Detail *detail) {
+static const char *state_name(Agent_State state) {
     static const char *const states[] = {
         [AGENT_STATE_IDLE] = OUT_IDLE, [AGENT_STATE_WORKING] = OUT_WORKING,
         [AGENT_STATE_WAITING_BACKGROUND] = OUT_WAITING_BACKGROUND, [AGENT_STATE_BLOCKED] = OUT_BLOCKED,
         [AGENT_STATE_STOPPED] = OUT_STOPPED,
     };
-    put_string(item, OUT_STATE, states[detail->state]);
+    return states[state];
+}
+
+static void put_state(Json *item, const char *key, const Agent_Detail *detail) {
+    put_string(item, key, state_name(detail->state));
     put_string(item, OUT_STATUS, detail->status);
     if (detail->question) json_object_object_add(item, ARG_QUESTION, question_json(detail->question));
+}
+
+Json *agent_mcp_update(uint32_t project, const char *path, const Agent_Detail *detail, Agent_State old_state) {
+    Json *update = json_object_new_object();
+    put_id(update, ARG_PROJECT_ID, project);
+    put_string(update, ARG_PATH, path);
+    put_id(update, ARG_AGENT_ID, detail->info.id);
+    put_string(update, MCP_NAME, detail->info.name);
+    put_string(update, OUT_OLD_STATE, state_name(old_state));
+    put_state(update, OUT_NEW_STATE, detail);
+    return update;
 }
 
 static const char *list_projects(const Agent_Manager *overseer, Json *data) {
@@ -774,7 +793,7 @@ static const char *list_projects(const Agent_Manager *overseer, Json *data) {
         for (size_t j = 0; manager && agent_mcp_detail(manager, j, &detail); ++j) {
             Json *item = agent_json(&detail.info);
             if (!item) return INVALID_PI_MODEL;
-            put_state(item, &detail);
+            put_state(item, OUT_STATE, &detail);
             json_object_object_add(item, ARG_AUTO_CLAIM, json_object_new_boolean(detail.info.auto_claim_todos != 0));
             json_object_array_add(agents, item);
         }
@@ -933,7 +952,7 @@ Json *agent_mcp_status_reply(const Agent_Manager *overseer, uint32_t project, ui
     Json *data = json_object_new_object();
     put_id(data, ARG_PROJECT_ID, project);
     put_id(data, ARG_AGENT_ID, target);
-    put_state(data, &detail);
+    put_state(data, OUT_STATE, &detail);
     put_string(data, OUT_SUMMARY, text);
     return envelope(rpc_id, RPC_RESULT, tool_result(data, NULL));
 }

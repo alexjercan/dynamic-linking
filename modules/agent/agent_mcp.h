@@ -63,6 +63,7 @@ const char *agent_mcp_ask(Agent_Manager *, uint32_t id, Agent_Question *);
 const char *agent_mcp_delete(Agent_Manager *, uint32_t id);
 
 /* Cross-project access of the Clanker overseer. */
+#define AGENT_UPDATE_NAME "Project update"
 typedef enum {
     AGENT_STATE_IDLE, AGENT_STATE_WORKING, AGENT_STATE_WAITING_BACKGROUND, AGENT_STATE_BLOCKED, AGENT_STATE_STOPPED,
 } Agent_State;
@@ -92,6 +93,8 @@ const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, ui
 /* The JSON-RPC reply to a status check. text is the summary, or the error if failed. */
 struct json_object *agent_mcp_status_reply(const Agent_Manager *overseer, uint32_t project, uint32_t target,
                                            const char *text, bool failed, struct json_object *rpc_id);
+/* The automatic notice about a state change. */
+struct json_object *agent_mcp_update(uint32_t project, const char *path, const Agent_Detail *, Agent_State old_state);
 bool agent_mcp_detail(const Agent_Manager *, size_t index, Agent_Detail *);
 const char *agent_mcp_answer(Agent_Manager *, const Agent_Request *);
 

@@ -149,6 +149,31 @@ The call returns when the copy answers, or fails after two minutes. Up to four
 checks can run at the same time. If the caller disconnects, the copy stops.
 Each check is a provider request and uses the agent's model and account.
 
+### Project updates
+
+Clanker watches the agents in all open projects. These changes start a turn of
+the Clanker agent:
+
+| `new_state` | When |
+| --- | --- |
+| `idle` | The agent ended its work, and no background job or queued message continues it. |
+| `blocked` | The agent asked a new question. |
+| `stopped` | The CLI failed. A stop by the user or by Clanker causes no update. |
+
+An agent in `waiting_background` causes no update. Its update comes when it is
+`idle` after the job. The prompt has one JSON line for each agent:
+
+```json
+{"project_id":1,"path":"/home/me/app","agent_id":2,"name":"Worker","old_state":"working","new_state":"idle","status":"Ready"}
+```
+
+A blocked agent also has its `question`. An update never interrupts a turn or a
+pending question of Clanker. It waits until Clanker is idle, and one turn gets
+the updates of up to 16 agents. Only the last change of each agent is kept, and
+it is dropped if the agent works again before the delivery. Changes that occur
+while the Clanker agent's CLI does not run are not kept. Clanker's chat shows
+each update as a **Project update** row, not as a user message.
+
 ### Answers
 
 Send one answer for each question, in order. Use the exact option text in
@@ -359,6 +384,7 @@ With Xvfb available, run:
 nix develop . --command env TMPDIR=/tmp python3 tests/test_mcp.py
 nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_mcp.py
 nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_status.py
+nix develop . --command env TMPDIR=/tmp python3 tests/test_overseer_updates.py
 ```
 
 The tests use mock CLIs, not live provider accounts.

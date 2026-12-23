@@ -57,6 +57,13 @@
 #define CHECK_TRANSCRIPT_END "\n</transcript>\n\n"
 #define CHECK_TRANSCRIPT_LIMIT (96u * 1024u)
 #define CHECK_LIMIT 4u
+#define UPDATE_HEADER "Automatic project update from Clanker, not a message from the user. " \
+    "One agent per line changed its state:\n\n"
+#define UPDATE_FOOTER "\nDecide if this is related to work that you started or that the user asked you about. " \
+    "If it is not, end your turn now: do not call a tool, and do not report it. " \
+    "If it is, find out why the state changed. Use " AGENT_MCP_CHECK_TOOL " for the result or the problem, " \
+    "and tell the user what matters. For a pending question, get the user's decision with " AGENT_MCP_ASK_TOOL "."
+#define UPDATE_BATCH 16u // More agents wait for the next turn.
 #define UNKNOWN_PEER_NAME "Unknown agent"
 #define PEER_LABEL_CAP (PATH_MAX + AGENT_NAME_CAP + 4)
 
@@ -101,7 +108,8 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_NOTIFICATION, ROW_TODO_IN } History_Kind;
+               ROW_NOTIFICATION,
+               ROW_EVENT /* A tool row records it. Initial instructions apply. */ } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
     [ROW_USER] = AGENT_TRANSCRIPT_USER,
@@ -214,6 +222,13 @@ typedef struct {
     Agent_Protocol protocol;
     Child *child;
     bool failed;
+    struct {
+        Agent_State state;     // At the last tick.
+        bool worked, failed;   // A prompt was sent, or the CLI failed, since the last settled state.
+        uint32_t question;     // The last question that was seen.
+        bool pending;          // Clanker does not know about new_state yet.
+        Agent_State old_state, new_state;
+    } watch;
     bool starting;
     bool resume, resuming;
     bool start_on_select;
@@ -823,7 +838,7 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
         recorded = aids_array_append(&a->steering, peer) == AIDS_OK;
         if (recorded) peer->text = (Aids_String_Builder){0};
     } else if (peer) recorded = append_peer_record(&a->transcript, peer);
-    else recorded = origin == ROW_NOTIFICATION || origin == ROW_TODO_IN || (steer ? add_text_row(&a->steering, origin, prompt) :
+    else recorded = origin == ROW_NOTIFICATION || origin == ROW_EVENT || (steer ? add_text_row(&a->steering, origin, prompt) :
                     append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt)));
     if (!recorded) {
         aids_string_builder_free(&combined);
@@ -849,6 +864,7 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
     else redact_history(a, &a->transcript, start);
     a->resume = true;
     a->info.busy = AGENT_ACTIVE;
+    a->watch.worked = true;
     a->last_output = now_ms();
     status(a, AGENT_STATUS_WORKING);
     return NULL;
@@ -954,6 +970,7 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 }
 
 static void stop_agent(Agent *a) {
+    a->watch.failed = a->failed;
     a->turn_revision = 0;
     if (!a->question.id) drop_peer_queue(a);
     finish_handoff(a, AGENT_TOOL_FAILED);
@@ -1314,7 +1331,7 @@ static void dispatch_todo(Agent *a, int64_t now) {
             redact_history(a, &a->transcript, start);
             snprintf(prompt, sizeof prompt, TODO_AUTO_PROMPT, id);
             a->protocol.io = protocol_io(a);
-            error = submit_prompt(a, prompt, false, ROW_TODO_IN);
+            error = submit_prompt(a, prompt, false, ROW_EVENT);
             a->protocol.io = (Agent_Protocol_IO){0};
         } else {
             history_error(a);
@@ -1688,14 +1705,17 @@ const char *agent_mcp_create_root(Agent_Manager *manager, const Agent_Request *r
     return error;
 }
 
-bool agent_mcp_detail(const Agent_Manager *manager, size_t index, Agent_Detail *detail) {
-    if (index >= manager->agents.count) return false;
-    const Agent *a = ((Agent *const *)manager->agents.items)[index];
+static void agent_detail(const Agent *a, Agent_Detail *detail) {
     *detail = (Agent_Detail){.info = a->info, .status = a->status, .question = a->question.id ? &a->question : NULL};
     detail->state = a->question.id ? AGENT_STATE_BLOCKED :
                     !a->info.running ? AGENT_STATE_STOPPED :
                     a->info.busy || a->starting ? AGENT_STATE_WORKING :
                     a->info.background_active ? AGENT_STATE_WAITING_BACKGROUND : AGENT_STATE_IDLE;
+}
+
+bool agent_mcp_detail(const Agent_Manager *manager, size_t index, Agent_Detail *detail) {
+    if (index >= manager->agents.count) return false;
+    agent_detail(((Agent *const *)manager->agents.items)[index], detail);
     return true;
 }
 
@@ -2807,12 +2827,99 @@ static void tick_checks(Agent_Namespaces *spaces, int64_t now) {
     }
 }
 
+/* Find the end of work, a new question, or a failure. A stop by the user or by Clanker is none of these,
+ * and an agent that waits for a background job continues later. */
+static void watch_agent(Agent *a, const Agent_Detail *detail, bool listening) {
+    Agent_State state = detail->state, old = a->watch.state;
+    bool changed = state == AGENT_STATE_BLOCKED ? a->question.id != a->watch.question :
+                   state == AGENT_STATE_STOPPED ? a->watch.failed :
+                   state == AGENT_STATE_IDLE && a->watch.worked;
+    if (state != AGENT_STATE_WORKING && state != AGENT_STATE_WAITING_BACKGROUND) a->watch.worked = false;
+    a->watch.failed = false;
+    a->watch.question = a->question.id;
+    a->watch.state = state;
+    if (changed) {
+        a->watch.pending = true;
+        a->watch.new_state = state;
+        a->watch.old_state = old == state ? AGENT_STATE_WORKING : old; // A turn can end within one tick.
+    }
+    // Clanker gets only what is still true. Later work ends with its own update.
+    if (!listening || state != a->watch.new_state) a->watch.pending = false;
+}
+
+static bool record_update(Agent *to, uint32_t project, const Agent_Detail *detail, Json *update) {
+    char label[PEER_LABEL_CAP], summary[PEER_LABEL_CAP + 16];
+    Tool_Call call = {.serial = ++to->tool_serial, .duration_ms = -1, .elapsed_ms = -1, .output = update,
+        .state = detail->state == AGENT_STATE_STOPPED ? AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE};
+    snprintf(call.name, sizeof call.name, "%s", AGENT_UPDATE_NAME);
+    snprintf(summary, sizeof summary, "%s: %s", peer_label(to, project, detail->info.id, label),
+             detail->state == AGENT_STATE_BLOCKED ? "asks a question" :
+             detail->state == AGENT_STATE_STOPPED ? "failed" : "is idle");
+    copy_preview(call.preview, summary);
+    return append_tool(&to->transcript, &call, false, to->info.provider);
+}
+
+/* Tell an idle Clanker about all pending changes in one turn. */
+static void deliver_updates(Agent_Namespaces *spaces, Agent *to) {
+    if (to->starting || to->info.busy || to->question.id || to->question_reply || to->opening_prompt ||
+        to->messages.count || to->pending_at != to->pending.items.count) return;
+    Aids_String_Builder prompt = {.items.item_size = 1};
+    size_t start = to->transcript.items.count;
+    uint32_t count = 0;
+    bool ok = append_text(&prompt, UPDATE_HEADER);
+    for (size_t i = 0; i < agent_namespaces_count(spaces); ++i) {
+        uint32_t project = agent_namespaces_at(spaces, i);
+        const Namespace *folder = namespace_at(spaces, project);
+        Agent **agents = folder->manager ? (Agent **)folder->manager->agents.items : NULL;
+        for (size_t j = 0; ok && agents && j < folder->manager->agents.count && count < UPDATE_BATCH; ++j) {
+            Agent *a = agents[j];
+            if (!a->watch.pending) continue;
+            a->watch.pending = false;
+            Agent_Detail detail;
+            agent_detail(a, &detail);
+            Json *update = agent_mcp_update(project, folder->path, &detail, a->watch.old_state);
+            ok = update && record_update(to, project, &detail, update) &&
+                 append_text(&prompt, json_object_to_json_string_ext(update, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE)) &&
+                 append_text(&prompt, "\n");
+            json_object_put(update);
+            ++count;
+        }
+    }
+    if (count) {
+        ok = ok && append_text(&prompt, UPDATE_FOOTER) && aids_string_builder_appendc(&prompt, '\0') == AIDS_OK;
+        redact_history(to, &to->transcript, start);
+        to->protocol.io = protocol_io(to);
+        const char *error = ok ? submit_prompt(to, (const char *)prompt.items.items, false, ROW_EVENT) : PROMPT_ALLOCATION_FAILED;
+        to->protocol.io = (Agent_Protocol_IO){0};
+        if (error && error != to->status) status(to, error);
+        if (to->failed) stop_agent(to);
+    }
+    aids_string_builder_free(&prompt);
+}
+
+static void tick_updates(Agent_Namespaces *spaces) {
+    const Agent_Manager *overseer = spaces->overseer.manager;
+    Agent *to = overseer && overseer->agents.count ? *(Agent **)overseer->agents.items : NULL;
+    bool listening = to && to->info.running && !to->history_failed;
+    for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
+        Agent_Manager *manager = namespace_at(spaces, id)->manager;
+        for (size_t i = 0; manager && i < manager->agents.count; ++i) {
+            Agent *a = ((Agent **)manager->agents.items)[i];
+            Agent_Detail detail;
+            agent_detail(a, &detail);
+            watch_agent(a, &detail, listening);
+        }
+    }
+    if (listening) deliver_updates(spaces, to);
+}
+
 void agent_namespaces_tick(Agent_Namespaces *spaces) {
     for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
         Agent_Manager *manager = namespace_at(spaces, id)->manager;
         if (manager) agent_manager_tick(manager);
     }
     if (spaces->overseer.manager) agent_manager_tick(spaces->overseer.manager);
+    tick_updates(spaces);
     tick_checks(spaces, now_ms());
     tick_closing(spaces);
     agent_browser_tick(spaces->browser, spaces, now_ms());
