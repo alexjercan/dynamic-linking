@@ -39,8 +39,8 @@ def test_tree(work, display, state_home):
             subprocess.run(["xdotool", *args], env=env, check=True, timeout=5)
 
         def click(x, row):
-            # Default 960px window: 360px sidebar, first row center y=76, 39px stride.
-            xdo("mousemove", "--window", window, str(x), str(76 + row * 39),
+            # Default 960px window: 360px sidebar, first row center y=115, 39px stride.
+            xdo("mousemove", "--window", window, str(x), str(115 + row * 39),
                 "mousedown", "1", "sleep", "0.1", "mouseup", "1")
 
         xdo("windowfocus", window)

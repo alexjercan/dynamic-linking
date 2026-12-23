@@ -86,7 +86,7 @@ def test_prompts(work, display, state_home):
             key("Return")
 
         xdo("windowfocus", window)
-        click(895, 76)
+        click(895, 115)
         type_text("Planner")
         click(220, 385)
         type_text(PLANNER)
@@ -99,14 +99,14 @@ def test_prompts(work, display, state_home):
         planner_mcp = Mcp(build, 0, "codex")
         assert inputs(build, planner_mcp, "turn/start") == []
 
-        click(895, 76)
+        click(895, 115)
         type_text("Planner copy")
         choose_template(3)  # Saved Planner, distinct from the built-in Planner.
         click(755, 545)
         until(lambda: agents().count == 2, "create a second agent from the saved preset")
         planner_copy = Mcp(build, 1, "codex").tool("list_agents", {})["self_id"]
 
-        click(929, 115)
+        click(929, 154)
         choose_template(3)
         key("ctrl+a")
         type_text(PLANNER_UPDATED)
@@ -114,7 +114,7 @@ def test_prompts(work, display, state_home):
         click(755, 545)
         assert saved_prompt.read_text() == PLANNER_UPDATED
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
-        click(929, 115)
+        click(929, 154)
         key("ctrl+a")
         type_text("Planner resized")
         click(755, 305)
@@ -191,7 +191,7 @@ def test_prompts(work, display, state_home):
         assert todo_prompt.startswith(combined(WORKER, f"Clanker automatically claimed project to-do #{task}"))
         until(lambda: completed(build, auto, MARKER), "auto claim instructions applied")
 
-        click(895, 76)
+        click(895, 115)
         type_text("Restored template")
         choose_template(3)
         click(755, 545)
@@ -204,25 +204,25 @@ def test_prompts(work, display, state_home):
             template = (Path(__file__).resolve().parents[1] / "assets" / "prompts" / f"{name}.md").read_text(
                 encoding="utf-8"
             ).strip()
-            click(929, 271)  # Edit the last agent in the project.
+            click(929, 310)  # Edit the last agent in the project.
             choose_template(index)
             click(755, 545)
             request_text = f"Default template {index}"
             turn(restored_client, restored, request_text, combined(template, request_text), kind="turn/start")
 
-        click(929, 271)
+        click(929, 310)
         saved_prompt.write_text("Edited outside Clanker while the agent editor is open.")
         choose_template(3)
         click(755, 545)
         turn(restored_client, restored, "Read changed template",
              combined(saved_prompt.read_text(), "Read changed template"), kind="turn/start")
-        click(929, 271)
+        click(929, 310)
         choose_template(4)
         click(755, 545)
         turn(restored_client, restored, "Read project template",
              combined(legacy["text"], "Read project template"), kind="turn/start")
 
-        click(929, 271)
+        click(929, 310)
         for i in range(1, 17):
             (saved_prompt.parent / f"Team template {i:02}.md").write_text(f"Team instructions {i}")
         choose_template(19)  # The last new file is below the first page of the dropdown.

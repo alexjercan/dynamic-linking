@@ -70,6 +70,7 @@
 /* Namespace of the single Clanker overseer agent. It is not a folder: it has no sidebar
  * position or to-dos, and folder commands reject it. CREATE configures it once; DELETE fails. */
 #define AGENT_OVERSEER_NAMESPACE UINT32_MAX
+#define AGENT_OVERSEER_NAME "Clanker" // CREATE and EDIT reject other names.
 
 #define AGENT_PROVIDER_CLAUDE "claude"
 #define AGENT_PROVIDER_PI "pi"

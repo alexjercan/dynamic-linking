@@ -16,7 +16,8 @@ typedef struct {
     char *description, *text;
 } Agent_Content;
 
-extern const Agent_Content_Entry agent_prompt_templates[3];
+/* The last template is for the Clanker overseer only. */
+extern const Agent_Content_Entry agent_prompt_templates[4];
 #define AGENT_PROMPT_TEMPLATE_COUNT (sizeof agent_prompt_templates / sizeof *agent_prompt_templates)
 
 /* Skill IDs attached to an agent, in attachment order. Fixed size so it survives a module reload. */

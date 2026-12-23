@@ -175,6 +175,7 @@ static void probe_composer(void) {
     const char *status = chat_status();
     int cy = (int)composer_layout.rect.y + FIELD_HEIGHT / 2;
     probe_int(result, "agent", view.id);
+    probe_int(result, "ns", view.namespace_id);
     probe_int(result, "opening_queued", view.opening_queued);
     probe_int(result, "focused", draft_edit.focused);
     probe_int(result, "left_clicks", left_clicks);
@@ -189,6 +190,13 @@ static void probe_composer(void) {
         json_object_array_add(slots, slot);
     }
     json_object_object_add(result, "sidebar", slots);
+    struct json_object *editor = json_object_new_object();
+    probe_int(editor, "open", agent_editor.open);
+    probe_int(editor, "ns", agent_editor.namespace_id);
+    probe_int(editor, "id", agent_editor.id);
+    json_object_object_add(editor, "name", json_object_new_string(agent_editor.name));
+    json_object_object_add(editor, "initial_prompt", json_object_new_string(agent_editor.initial_prompt));
+    json_object_object_add(result, "editor", editor);
     struct json_object *drag = json_object_new_object();
     probe_int(drag, "phase", sidebar_drag.phase);
     probe_int(drag, "valid", sidebar_drag.valid);

@@ -54,6 +54,8 @@ def test_lifecycle(work, display, state_home, state):
         assert project.ok and project.namespace_id == 1
         created = overseer(build, CREATE, name=NAME, **CONFIGS["pi"])
         assert created.ok and created.namespace_id == OVERSEER and created.count == created.id == 1
+        renamed = overseer(build, EDIT, 1, name=b"Renamed", **CONFIGS["pi"])
+        assert not renamed.ok and b"fixed" in renamed.status and renamed.agent(1).name == NAME
         assert not overseer(build, CREATE, name=b"Second", **CONFIGS["pi"]).ok
         ready(build)
         assert overseer(build, GET).count == 1

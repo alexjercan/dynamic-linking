@@ -4,9 +4,9 @@ from test_chat import CREATE, GET, chat_window, request, until
 from test_drafts import Ui
 from test_workspace import CONFIGS, start
 
-# Default 960px window: sidebar rows start at y=76 with a 39px stride. Row 0 is the folder.
+# Default 960px window: sidebar rows start at y=115 with a 39px stride. Row 0 is the folder.
 SIDEBAR_X = 720
-ROW_Y = (76 + 39, 76 + 2 * 39)
+ROW_Y = (115 + 39, 115 + 2 * 39)
 
 
 def test_paint_latency(work, display, state_home):

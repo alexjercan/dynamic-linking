@@ -69,7 +69,7 @@ def test_project_editor(work, display, state_home):
             assert request(build, ADD_FOLDER, prompt=os.fsencode(extra)).ok
             before = entries()
 
-            click(929, 76)  # Dots open Edit Project directly.
+            click(929, 115)  # Dots open Edit Project directly.
             click(620, 425)  # Save Changes is disabled, so the editor stays open.
             click(480, 329)
             until(marker.exists, "default file manager invoked")
@@ -85,16 +85,16 @@ def test_project_editor(work, display, state_home):
             assert entries() == before
 
             # Escape dismisses the editor. An outside click cannot toggle the project.
-            click(929, 76)
+            click(929, 115)
             key("Escape")
-            click(929, 76)
-            click(715, 76)
+            click(929, 115)
+            click(715, 115)
             click(313, 425)  # Cancel.
             assert entries() == before
             assert list_agents().selected == root
 
             # An idle project also requires confirmation.
-            click(929, 193)
+            click(929, 232)
             click(402, 425)
             assert not entries()[1].get("closed")
             click(670, 368)
@@ -114,7 +114,7 @@ def test_project_editor(work, display, state_home):
             until(lambda: b"Partial answer" in request(build, GET, leaf).transcript, "nested agent is active")
             assert not request(build, CLOSE_FOLDER, namespace_id=1).ok
 
-            click(929, 76)
+            click(929, 115)
             click(402, 425)
             click(266, 368)
             assert list_agents().count == 3 and list_agents().agent(leaf).busy

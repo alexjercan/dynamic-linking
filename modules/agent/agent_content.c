@@ -18,7 +18,7 @@
 #define SKILL_MAX_BYTES (32u * 1024u)
 
 const Agent_Content_Entry agent_prompt_templates[] = {
-    {"planner", "Planner"}, {"worker", "Worker"}, {"reviewer", "Reviewer"},
+    {"planner", "Planner"}, {"worker", "Worker"}, {"reviewer", "Reviewer"}, {"clanker", "Orchestrator"},
 };
 
 static GFileInputStream *open_content(const char *path, GError **error) {

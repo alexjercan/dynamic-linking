@@ -2762,6 +2762,17 @@ static const Agent_Skill *catalog_skill(const char *id) {
     return NULL;
 }
 
+static bool editing_overseer(void) {
+    return agent_editor.namespace_id == AGENT_OVERSEER_NAMESPACE;
+}
+
+/* Built-in templates offered in the open editor. Only the overseer gets the last one. */
+static size_t prompt_template_count(void) {
+    return AGENT_PROMPT_TEMPLATE_COUNT - !editing_overseer();
+}
+
+static void select_template(const Agent_Prompt_Preset *saved, size_t index, size_t count);
+
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     load_prompt_templates();
     load_skill_content();
@@ -2822,6 +2833,13 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     }
     size_t end = strlen(agent_editor.name);
     agent_editor.name_edit = (Editor){.focused = true, .caret = end, .anchor = end, .blink_start = GetTime()};
+    if (editing_overseer()) {
+        memcpy(agent_editor.name, AGENT_OVERSEER_NAME, sizeof AGENT_OVERSEER_NAME);
+        if (!agent) select_template(NULL, prompt_template_count() - 1, prompt_template_count());
+        // The name is fixed. Without a focused field, Enter submits.
+        agent_editor.name_edit.focused = agent_editor.prompt_edit.focused = false;
+        agent_editor.prompt_edit.caret = agent_editor.prompt_edit.anchor = 0;
+    }
     notice = NULL;
 }
 
@@ -2959,9 +2977,9 @@ typedef struct {
 } Prompt_Choice;
 
 static Prompt_Choice template_at(const Agent_Prompt_Preset *saved, size_t index) {
-    if (index < AGENT_PROMPT_TEMPLATE_COUNT)
+    if (index < prompt_template_count())
         return (Prompt_Choice){agent_prompt_templates[index].name, builtin_prompts[index].text, false};
-    index -= AGENT_PROMPT_TEMPLATE_COUNT;
+    index -= prompt_template_count();
     if (index < user_prompts.count) {
         const Agent_Prompt_Preset *prompt = (const Agent_Prompt_Preset *)user_prompts.items + index;
         return (Prompt_Choice){prompt->name, prompt->text, false};
@@ -2972,7 +2990,7 @@ static Prompt_Choice template_at(const Agent_Prompt_Preset *saved, size_t index)
 
 static const char *template_label(const Agent_Prompt_Preset *saved, size_t index) {
     Prompt_Choice prompt = template_at(saved, index);
-    if (index < AGENT_PROMPT_TEMPLATE_COUNT) return prompt.name;
+    if (index < prompt_template_count()) return prompt.name;
     return TextFormat("%s (%s)", prompt.name, prompt.project ? "project" : "saved");
 }
 
@@ -2980,18 +2998,18 @@ static size_t refresh_prompt_choices(const Agent_Prompt_Preset *saved, size_t co
     size_t choice = agent_editor.template_choice;
     char name[AGENT_NAME_CAP] = {0};
     bool project = false;
-    bool builtin = choice >= TEMPLATE_FIRST && choice - TEMPLATE_FIRST < AGENT_PROMPT_TEMPLATE_COUNT;
+    bool builtin = choice >= TEMPLATE_FIRST && choice - TEMPLATE_FIRST < prompt_template_count();
     if (choice >= TEMPLATE_FIRST) {
         Prompt_Choice before = template_at(saved, choice - TEMPLATE_FIRST);
         g_strlcpy(name, before.name, sizeof name);
         project = before.project;
     }
     load_prompt_templates();
-    size_t total = AGENT_PROMPT_TEMPLATE_COUNT + user_prompts.count + count;
+    size_t total = prompt_template_count() + user_prompts.count + count;
     if (choice == TEMPLATE_NONE) return 0;
     for (size_t i = 0; choice >= TEMPLATE_FIRST && i < total; ++i) {
         Prompt_Choice after = template_at(saved, i);
-        if (project == after.project && builtin == (i < AGENT_PROMPT_TEMPLATE_COUNT) &&
+        if (project == after.project && builtin == (i < prompt_template_count()) &&
             !strcmp(name, after.name) && after.text && !strcmp(after.text, agent_editor.initial_prompt)) {
             agent_editor.template_choice = TEMPLATE_FIRST + i;
             return i;
@@ -3018,7 +3036,7 @@ static void select_template(const Agent_Prompt_Preset *saved, size_t index, size
         size_t length = strlen(text);
         memcpy(agent_editor.initial_prompt, text, length + 1);
         agent_editor.preset_name[0] = '\0';
-        if (index >= AGENT_PROMPT_TEMPLATE_COUNT) {
+        if (index >= prompt_template_count()) {
             g_strlcpy(agent_editor.preset_name, prompt.name, sizeof agent_editor.preset_name);
         }
         agent_editor.prompt_edit = (Editor){.caret = length, .anchor = length};
@@ -3032,7 +3050,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
     bool templates = agent_editor.menu == TEMPLATE_MENU;
     size_t preset_count;
     const Agent_Prompt_Preset *presets = agent_namespaces_presets(manager, agent_editor.namespace_id, &preset_count);
-    size_t template_count = AGENT_PROMPT_TEMPLATE_COUNT + user_prompts.count + preset_count;
+    size_t template_count = prompt_template_count() + user_prompts.count + preset_count;
     size_t count = harness ? available_harness_count : templates ? template_count + 1 : model_count();
     if (!count) return;
     const int row_height = 30;
@@ -3116,7 +3134,7 @@ static void save_prompt_template(void) {
     const Agent_Prompt_Preset *prompts = (const Agent_Prompt_Preset *)user_prompts.items;
     for (size_t i = 0; i < user_prompts.count; ++i) {
         if (strcmp(prompts[i].name, agent_editor.preset_name)) continue;
-        agent_editor.template_choice = TEMPLATE_FIRST + AGENT_PROMPT_TEMPLATE_COUNT + i;
+        agent_editor.template_choice = TEMPLATE_FIRST + prompt_template_count() + i;
         focus_agent_field(&agent_editor.prompt_edit);
         break;
     }
@@ -3361,7 +3379,8 @@ static void draw_editor(int bottom, bool accept_input) {
         Editor *next = agent_editor.name_edit.focused ? &agent_editor.threshold_edit :
                        agent_editor.threshold_edit.focused ? &agent_editor.prompt_edit :
                        agent_editor.prompt_edit.focused && agent_editor.template_choice == TEMPLATE_CUSTOM ?
-                           &agent_editor.preset_name_edit : &agent_editor.name_edit;
+                           &agent_editor.preset_name_edit :
+                       editing_overseer() ? &agent_editor.threshold_edit : &agent_editor.name_edit;
         focus_agent_field(next);
         int top = y + header + label_row, span = field;
         if (next == &agent_editor.prompt_edit) {
@@ -3387,8 +3406,10 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     int effort_y = (int)model.y + field + label_row;
     Rectangle dialog = {x, y, w, height};
-    const char *title = agent_editor.id ? "Edit Agent" : "New Agent";
-    const char *scope = agent_namespaces_view(manager, agent_editor.namespace_id).path;
+    bool overseer = editing_overseer();
+    const char *title = overseer ? agent_editor.id ? "Edit Clanker" : "Set Up Clanker" :
+                        agent_editor.id ? "Edit Agent" : "New Agent";
+    const char *scope = overseer ? NULL : agent_namespaces_view(manager, agent_editor.namespace_id).path;
     bool closed = draw_editor_header(dialog, bottom, header, title, scope ? folder_name(scope) : NULL, controls);
     BeginScissorMode((int)body.x, (int)body.y, (int)body.width, (int)body.height);
     control_clip = editing.clip = &body;
@@ -3397,7 +3418,8 @@ static void draw_editor(int bottom, bool accept_input) {
     int threshold_width = text_width(threshold_label, DIALOG_LABEL_SIZE) + DIALOG_PADDING;
     int threshold_x = right - threshold_width;
     editor_field(&agent_editor.name_edit, agent_editor.name, sizeof agent_editor.name, "Agent name",
-                 (Rectangle){left, first_y, threshold_x - left - 12, field}, controls, controls, editable);
+                 (Rectangle){left, first_y, threshold_x - left - 12, field}, controls && !overseer,
+                 controls && !overseer, editable && !overseer);
     editor_field(&agent_editor.threshold_edit, agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, "Off",
                  (Rectangle){threshold_x, first_y, threshold_width, field}, controls, controls, editable);
     label(threshold_label, threshold_x, first_y - label_gap - DIALOG_LABEL_SIZE / 2,
@@ -3410,15 +3432,17 @@ static void draw_editor(int bottom, bool accept_input) {
         label(fields[i].name, fields[i].x, fields[i].y - label_gap - DIALOG_LABEL_SIZE / 2,
               DIALOG_LABEL_SIZE, clanker_gruber.muted);
     }
-    const char *auto_claim = agent_editor.auto_claim_todos ? "[x] Auto-claim to-dos" : "[ ] Auto-claim to-dos";
-    int auto_width = text_width(auto_claim, SMALL_TEXT_SIZE);
-    int auto_y = effort_y - label_gap - DIALOG_LABEL_SIZE / 2;
-    int auto_height = DIALOG_LABEL_SIZE + 4;
-    Rectangle auto_box = {right - auto_width, auto_y - auto_height / 2, auto_width, auto_height};
-    bool auto_hover = control_hover(auto_box, controls);
-    label(auto_claim, (int)auto_box.x, auto_y, SMALL_TEXT_SIZE,
-          auto_hover || agent_editor.auto_claim_todos ? clanker_gruber.accent : clanker_gruber.muted);
-    if (click(auto_hover)) agent_editor.auto_claim_todos = !agent_editor.auto_claim_todos;
+    if (!overseer) { // Clanker has no to-dos.
+        const char *auto_claim = agent_editor.auto_claim_todos ? "[x] Auto-claim to-dos" : "[ ] Auto-claim to-dos";
+        int auto_width = text_width(auto_claim, SMALL_TEXT_SIZE);
+        int auto_y = effort_y - label_gap - DIALOG_LABEL_SIZE / 2;
+        int auto_height = DIALOG_LABEL_SIZE + 4;
+        Rectangle auto_box = {right - auto_width, auto_y - auto_height / 2, auto_width, auto_height};
+        bool auto_hover = control_hover(auto_box, controls);
+        label(auto_claim, (int)auto_box.x, auto_y, SMALL_TEXT_SIZE,
+              auto_hover || agent_editor.auto_claim_todos ? clanker_gruber.accent : clanker_gruber.muted);
+        if (click(auto_hover)) agent_editor.auto_claim_todos = !agent_editor.auto_claim_todos;
+    }
     size_t h = agent_editor.harness;
     const char *unavailable = h < COUNT_OF(harnesses) ? harness_unavailable[h] :
                               "No harness CLI available. See Settings.";
@@ -3481,10 +3505,10 @@ static void draw_editor(int bottom, bool accept_input) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, warning ? clanker_gruber.accent : clanker_gruber.muted);
     }
-    const char *submit_text = agent_editor.id ? "Save Changes" : "Create Agent";
+    const char *submit_text = agent_editor.id ? "Save Changes" : overseer ? "Start Clanker" : "Create Agent";
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
     Editor_Actions buttons = draw_editor_footer(dialog, bottom, submit_text,
-        BUTTON_PRIMARY, agent_editor.id ? "Delete" : NULL, controls, can_submit);
+        BUTTON_PRIMARY, agent_editor.id && !overseer ? "Delete" : NULL, controls, can_submit);
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness :
@@ -4573,12 +4597,42 @@ static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int 
         (Agent_Tooltip){.task = task, .assignee = assigned, .y = y} : (Agent_Tooltip){0};
 }
 
+/* The pinned row between the Projects title and the scrolling list. It is not a sidebar slot, so it cannot be dragged or be a drop target. */
+static Agent_Tooltip draw_overseer_row(int left, int right, int y, bool enabled, bool interactive) {
+    int cy = y + SIDEBAR_ROW_HEIGHT / 2;
+    bool narrow = GetScreenWidth() <= NARROW_WIDTH, available = agent_namespaces_view(manager, AGENT_OVERSEER_NAMESPACE).available;
+    const Agent_Summary *agent = agent_namespaces_agent(manager, AGENT_OVERSEER_NAMESPACE, 0);
+    bool selected = agent && view.namespace_id == AGENT_OVERSEER_NAMESPACE;
+    Rectangle row = {left, y, right - left, SIDEBAR_ROW_HEIGHT}, dots = sidebar_dots(right, cy);
+    bool hover = control_hover(row, interactive);
+    bool dot_hover = available && hover && CheckCollisionPointRec(ui_mouse_position(), dots);
+    if (selected || (hover && available)) DrawRectangleRec(row, selected ? clanker_gruber.selected : clanker_gruber.hover);
+    int gap = narrow ? 4 : 9, status_x = left + 9, name_x = status_x + 4 + gap;
+    DrawCircle(status_x, cy, 3.5f, agent ? agent_activity(agent).color : available ? RED : clanker_gruber.disabled);
+    const char *detail = agent ? model_info(agent).model : available ? "" : "Unavailable";
+    int end = available ? (int)dots.x - gap : right - gap, name_width = text_width(AGENT_OVERSEER_NAME, LABEL_SIZE);
+    int detail_width = clamp(text_width(detail, SMALL_TEXT_SIZE), 0, clamp(end - name_x - name_width - gap, 0, INT_MAX));
+    fitted_label(AGENT_OVERSEER_NAME, name_x, cy, end - name_x, LABEL_SIZE,
+                 selected ? clanker_gruber.accent : available ? clanker_gruber.text : clanker_gruber.disabled);
+    fitted_label(detail, end - detail_width, cy, detail_width, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    if (available) draw_sidebar_dots(dots, dot_hover);
+    if (enabled && available && click(hover)) {
+        if (!agent || dot_hover) open_editor(AGENT_OVERSEER_NAMESPACE, agent);
+        else if (!selected && queue_action(AGENT_GET, agent->id)) queued.namespace_id = AGENT_OVERSEER_NAMESPACE;
+    }
+    if (!hover || dot_hover) return (Agent_Tooltip){0};
+    if (agent) return (Agent_Tooltip){.agent = agent, .y = y};
+    return (Agent_Tooltip){.text = available ? "Set up the agent that works across all projects." :
+                                   "Another Clanker instance may be using it. See the terminal.", .y = y};
+}
+
 static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     Agent_Tooltip tip = {0};
     if (!sidebar_open) { sidebar_drag.phase = DRAG_NONE; return tip; }
     int x = GetScreenWidth() - sidebar_width, left = x + SIDEBAR_PADDING;
-    int list_y = SIDEBAR_PADDING + MENU_HEIGHT + 18, width = sidebar_width - 2 * SIDEBAR_PADDING;
     int stride = SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
+    int overseer_y = SIDEBAR_PADDING + MENU_HEIGHT + 18;
+    int list_y = overseer_y + stride, width = sidebar_width - 2 * SIDEBAR_PADDING;
     size_t namespaces = agent_namespaces_count(manager);
     int total = 0, max_depth = 0;
     for (size_t index = 0; index < namespaces; ++index) {
@@ -4598,6 +4652,7 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     bool enabled = manager && interactive && !action_pending() && !voice_active(&voice);
     sidebar_drag_begin_frame(manager && interactive && !voice_active(&voice));
     sidebar_slot_count = 0;
+    if (manager) tip = draw_overseer_row(left, left + width, overseer_y, enabled, interactive);
     int add_y = list_y + rows * stride + SETTINGS_GAP;
     if (action_button((Rectangle){left, add_y, width, SETTINGS_BUTTON_HEIGHT},
                       "+ Add Project", enabled, BUTTON_NORMAL)) open_folder_picker(aids_string_slice_from_cstr(GetWorkingDirectory()));
@@ -5349,6 +5404,7 @@ static Job_Text *job_detail_text(uint32_t ns, uint32_t agent, const Background_J
 }
 
 static void measure_job_panel(Job_Panel_Layout *panel, int bottom, int workspace_bottom) {
+    if (view.namespace_id == AGENT_OVERSEER_NAMESPACE) return; // Clanker has no background jobs.
     const Background_Pool *pool = agent_namespaces_background(manager, view.namespace_id, view.id);
     const Background_Job *first = background_first(pool);
     if (!first) {

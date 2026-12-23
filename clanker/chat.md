@@ -27,7 +27,8 @@ an agent. Choose **Planner**, **Worker**, **Reviewer**, or a saved template
 from the toolbar to copy its text into the editor. Choose **Custom** to keep
 your draft and show the template name field and **Save** button. Save under
 the same name to update a saved template for future use. Saved templates
-are shared across projects. Existing templates stored with a project
+are shared across projects. The **Orchestrator** template is offered only for
+the [Clanker agent](#clanker-agent). Existing templates stored with a project
 remain in its picker. Agent instructions are separate copies in private
 workspace state.
 
@@ -61,7 +62,7 @@ that names the missing skill. Remove it in Edit Agent.
 ### Edit the shipped files
 
 The app ships skills in `share/clanker/assets/skills/<id>/SKILL.md` and the
-Planner, Worker, and Reviewer templates in `share/clanker/assets/prompts/*.md`.
+Planner, Worker, Reviewer, and Orchestrator (`clanker.md`) templates in `share/clanker/assets/prompts/*.md`.
 The repository keeps them in `assets/skills/` and `assets/prompts/`.
 To customize a file per user, copy it without the `assets/` prefix under
 `$XDG_CONFIG_HOME/clanker` (normally `~/.config/clanker` on Linux or
@@ -104,6 +105,21 @@ frontmatter below the rendered body. Open the file to see its original
 source. Other file types show metadata and file actions. Text previews show
 at most 64 KiB. Images up to 16 MiB and 12 Mi pixels
 can be previewed, subject to a maximum dimension of 8192 pixels.
+
+## Clanker agent
+
+The **Clanker** row stays directly below the **Projects** title, above the project
+list, and does not scroll. It is one agent for all projects. You cannot drag, rename, or delete it.
+
+A red status dot means that it is not set up. Click the row to set it up. Choose a harness, model, and
+thinking level as for other agents. **Initial instructions** start with the
+**Orchestrator** template. You can edit them or choose another template. Click
+**Start Clanker** to save. After that, click the row to open its chat, or its
+`...` to edit it. To start over, send `/new` or `/clear`, or change the harness.
+
+Clanker runs in an empty directory, not in a project. It has no to-do list or
+background jobs panel. If another Clanker instance uses it, the row is dimmed
+and shows **Unavailable**.
 
 ## Folders and agents
 
@@ -351,7 +367,7 @@ The **Clanker** overseer agent is separate from the folders. Its state is in the
 directory, not in a project. There is only one, and it cannot be deleted.
 Opening, closing, or moving folders does not affect it. Only one Clanker
 instance can use it at a time. In a second instance, projects still work, but
-the overseer is unavailable. The sidebar does not show it yet.
+the overseer is unavailable.
 
 Clanker saves sidebar changes when they occur. It replaces each folder's
 `agents.json` atomically on clean exit. These files contain chat text and tool

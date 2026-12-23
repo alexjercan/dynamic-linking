@@ -15,14 +15,14 @@ TAPS = 20
 TEXT = "The quick brown fox jumps over"  # 30 characters
 AFTER_AGENT_CLICK = "typed after agent click"
 AFTER_TEXT_CLICK = "typed after text click"
-# Default 960px window: sidebar rows start at y=76 with a 39px stride. Row 0 is the folder.
+# Default 960px window: sidebar rows start at y=115 with a 39px stride. Row 0 is the folder.
 SIDEBAR_X = 720
 FRAME_BUDGET_US = 16_700
 SLOW_FRAME_US = 50_000
 
 
 def row_y(row):
-    return 76 + 39 * row
+    return 115 + 39 * row
 
 
 class Session(Ui):

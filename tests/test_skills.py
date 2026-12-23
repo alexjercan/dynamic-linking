@@ -90,7 +90,7 @@ def test_skills(work, display, state_home):
     with start(work, display, "create-skills", state_home, config_home=config):
         window = locate()
         xdo("windowfocus", window)
-        click(895, 76)
+        click(895, 115)
         type_text("Skill owner")
         click(732, 467)
         click(480, 217)
@@ -126,7 +126,7 @@ def test_skills(work, display, state_home):
         other_mcp.tool(LIST_SKILLS, {"agent_id": owner}, error=True)
 
         def remove_two():
-            click(929, 115)
+            click(929, 154)
             click(330, 467)  # Remove the first skill by clicking the row.
             click(774, 497)  # Remove Background jobs by clicking its X.
 
@@ -134,7 +134,7 @@ def test_skills(work, display, state_home):
         click(211, 558)  # Cancel discards both removals.
         assert [skill["id"] for skill in skills(owner_mcp)] == ATTACHED
 
-        click(929, 115)
+        click(929, 154)
         click(730, 437)
         click(675, 129)  # Close the picker with X, with the original skills still attached.
         click(330, 467)
@@ -144,7 +144,7 @@ def test_skills(work, display, state_home):
         owner_mcp.tool(EDIT_AGENT, {"agent_id": owner, "name": "Skill owner"})
         assert [skill["id"] for skill in skills(owner_mcp)] == [ATTACHED[1]]
 
-        click(929, 154)  # Edit the separate agent with an empty skill list.
+        click(929, 193)  # Edit the separate agent with an empty skill list.
         click(732, 467)
         scroll(480, 420, 1)
         click(480, 437)  # The last skill is accessible after scrolling the results.
@@ -155,7 +155,7 @@ def test_skills(work, display, state_home):
 
         xdo("windowsize", window, "960", "360", "sleep", "0.2")
         frame()
-        click(895, 76)
+        click(895, 115)
         type_text("Short window")
         key("Tab")
         key("Tab")  # Reveal the prompt and focus it via the keyboard.

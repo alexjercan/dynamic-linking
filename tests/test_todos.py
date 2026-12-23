@@ -54,7 +54,7 @@ def test_todos(work, display, state_home):
         owner = request(build, CREATE, name=b"Owner", **CONFIGS["pi"]).id
         root = Mcp(build, 0, "pi")
         assert listed(root) == []
-        click(904, 154)  # The empty To-dos header follows the project and its first agent.
+        click(904, 193)  # The empty To-dos header follows the project and its first agent.
         xdo("type", "--delay", "45", "Prototype review")
         key("Return")
         plan = until(lambda: listed(root), "create a root to-do from the sidebar")[0]["id"]
@@ -67,7 +67,7 @@ def test_todos(work, display, state_home):
         # In progress, so the idle worker does not start it before it gets a subtask.
         branch = create(worker, "Branch", parent_id=plan, assigned_to=worker_id, status="in_progress",
                         description="Worker brief")
-        click(904, 271)  # The nested row's plus lines up with the header plus.
+        click(904, 310)  # The nested row's plus lines up with the header plus.
         xdo("type", "--delay", "45", "Leaf")
         click(620, 399)  # Status field in Add sub-to-do.
         click(620, 484)  # Completed.
@@ -86,16 +86,16 @@ def test_todos(work, display, state_home):
         root.tool(TODO_UPDATE, {"id": plan, "parent_id": leaf}, error=True)
         root.tool(TODO_DELETE, {"id": plan}, error=True)
 
-        click(715, 193)
+        click(715, 232)
         until(lambda: disk()["collapsed"], "collapse the selected project's task section")
-        click(715, 193)
+        click(715, 232)
         until(lambda: not disk()["collapsed"], "expand the task section")
-        click(639, 232)
+        click(639, 271)
         until(lambda: disk()["tasks"][0]["collapsed"], "collapse a task subtree")
-        click(639, 232)
+        click(639, 271)
         until(lambda: not disk()["tasks"][0]["collapsed"], "expand a task subtree")
 
-        click(929, 232)  # Open Edit directly.
+        click(929, 271)  # Open Edit directly.
         key("ctrl+a")
         xdo("type", "--delay", "45", "Revised prototype")
         click(240, 260)
@@ -117,20 +117,20 @@ def test_todos(work, display, state_home):
         assert changed["description"] == "First line\nSecond line"
         assert changed["status"] == "blocked" and changed["assigned_to"] == worker_id
 
-        click(929, 232)
+        click(929, 271)
         key("ctrl+a")
         xdo("type", "--delay", "45", "Discard this title")
         click(266, 472)  # Cancel the form.
         assert todo(root, plan) == changed
 
         temporary = create(worker, "Temporary", parent_id=branch)
-        click(929, 349)  # Edit dots stay aligned across all rows.
+        click(929, 388)  # Edit dots stay aligned across all rows.
         click(355, 455)
         click(681, 362)
         until(lambda: temporary not in [t["id"] for t in listed(root)], "confirmed leaf deletion")
         assert todo(root, leaf)["parent_id"] == branch
 
-        click(929, 232)
+        click(929, 271)
         click(355, 472)
         click(681, 362)
         until(lambda: not listed(root), "confirmed subtree deletion through the sidebar")
@@ -175,7 +175,7 @@ def test_todos(work, display, state_home):
             reply = request(build, LIST, namespace_id=1)
             return {agent.id: agent.name for agent in reply.agents[:reply.count]}
 
-        click(929, 154)  # Edit Worker.
+        click(929, 193)  # Edit Worker.
         key("ctrl+a")
         xdo("type", "--delay", "45", "Renamed Worker")
         click(300, 545)  # Open confirmation.
@@ -185,14 +185,14 @@ def test_todos(work, display, state_home):
         click(720, 545)  # Save the retained draft.
         until(lambda: agents().get(worker_id) == b"Renamed Worker", "save the agent draft after cancelling deletion")
 
-        click(929, 154)
+        click(929, 193)
         click(300, 545)
         click(681, 368)  # Confirm deletion of Worker and its child.
         until(lambda: not {worker_id, child_id} & agents().keys(), "confirm agent subtree deletion")
         assert "assigned_to" not in todo(root, deepest) and todo(root, deepest)["status"] == "completed"
-        click(639, 193)  # The root task follows the To-dos header once Worker is gone.
+        click(639, 232)  # The root task follows the To-dos header once Worker is gone.
         until(lambda: disk()["tasks"][0]["collapsed"], "save a collapsed task before closing")
-        click(715, 154)
+        click(715, 193)
         until(lambda: disk()["collapsed"], "save a collapsed section before closing")
         saved = disk()
         assert all(not t["assigned_to"] for t in saved["tasks"])
@@ -229,7 +229,7 @@ def test_todos(work, display, state_home):
 
 # Claim test sidebar: First, Second, the To-dos header, then three finished to-dos.
 # The edit dialog lists Unassigned, First, and Second.
-EDITED_ROW = 349
+EDITED_ROW = 388
 SECOND_OPTION = 472
 
 
@@ -327,7 +327,7 @@ def test_todo_claim(work, display, state_home):
         assert request(build, PROMPT, first, prompt=b"Wait for cancellation").ok
         until(lambda: b"Partial answer" in request(build, GET, first).transcript, "busy worker")
         xdo("windowfocus", window)
-        click(929, 115)  # Edit the first agent.
+        click(929, 154)  # Edit the first agent.
         click(730, 253)  # Enable Auto-claim to-dos.
         xdo("keydown", "Return", "sleep", "0.10", "keyup", "Return")
         until(lambda: request(build, GET, first).agent(first).auto_claim_todos, "save the worker setting")

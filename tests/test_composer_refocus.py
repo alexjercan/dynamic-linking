@@ -4,9 +4,9 @@ from test_chat import CREATE, GET, PROMPT, chat_window, request, until
 from test_drafts import Ui
 from test_workspace import CONFIGS, start
 
-# Default 960px window: the sidebar rows start at y=76 with a 39px stride. Row 0 is the folder.
+# Default 960px window: the sidebar rows start at y=115 with a 39px stride. Row 0 is the folder.
 SIDEBAR_X = 720
-FIRST_AGENT_Y = 76 + 39
+FIRST_AGENT_Y = 115 + 39
 TEXT = "typed after a click"
 
 

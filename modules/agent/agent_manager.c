@@ -56,6 +56,7 @@
 #define UNKNOWN_AGENT "Unknown agent"
 #define OVERSEER_EXISTS "Clanker is already configured."
 #define OVERSEER_DELETE "Clanker cannot be deleted. Edit it or clear its conversation."
+#define OVERSEER_RENAME "The name Clanker is fixed."
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
 #define OVERSEER_UNAVAILABLE "Clanker is unavailable. Another instance may be using it. See the terminal."
@@ -1346,12 +1347,18 @@ static Agent *find_agent(const Aids_Array *agents, uint32_t id) {
     return NULL;
 }
 
+static bool valid_overseer_name(const Agent_Manager *manager, Aids_String_Slice name) {
+    Aids_String_Slice fixed = aids_string_slice_from_cstr(AGENT_OVERSEER_NAME);
+    return !manager->overseer || (name.len == fixed.len && !memcmp(name.str, fixed.str, fixed.len));
+}
+
 static const char *validate_create(const Agent_Manager *manager, const Agent_Request *r) {
     if (manager->overseer && manager->agents.count) return OVERSEER_EXISTS;
     if (manager->agents.count >= AGENT_LIMIT || manager->last_id == UINT32_MAX) {
         return AGENT_LIMIT_REACHED;
     }
     if (!submitted_name(r->name).len) return INVALID_AGENT_NAME;
+    if (!valid_overseer_name(manager, submitted_name(r->name))) return OVERSEER_RENAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
@@ -1411,6 +1418,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!a) return UNKNOWN_AGENT;
     Aids_String_Slice name = submitted_name(r->name);
     if (!name.len) return INVALID_AGENT_NAME;
+    if (!valid_overseer_name(a->manager, name)) return OVERSEER_RENAME;
     if (!agent_protocol_valid_config(r->provider, r->model, r->thinking)) return INVALID_AGENT_CONFIG;
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;

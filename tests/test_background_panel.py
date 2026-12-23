@@ -64,7 +64,7 @@ def test_panel(work, display, state_home):
         root = Mcp(build, 0, "pi")
         child_id = root.tool(CREATE_AGENT, PI | {"name": "Child"})["agent_id"]
         child = Mcp(build, 1, "pi")
-        choose(owner, 115)
+        choose(owner, 154)
         assert "header_y" not in snapshot()
         held = launch(root, "import time; print('initial output \\u03a9', end='', flush=True); time.sleep(60)")
         assert held == 1
@@ -92,7 +92,7 @@ def test_panel(work, display, state_home):
         click(190, snapshot()["header_y"])
         panel(lambda p: p["body_height"] == 0, "entire panel collapsed")
 
-        choose(child_id, 154)
+        choose(child_id, 193)
         assert "header_y" not in snapshot()
         command = ("import time; from pathlib import Path\n"
                    "print('child only', flush=True)\n"
@@ -111,7 +111,7 @@ def test_panel(work, display, state_home):
         xdo("mousemove", "--window", window, "220", str(p["rows"][0]["detail_y"] + 12), "click", "5")
         panel(lambda p: p["rows"][0]["scroll"] > 0, "inner output scrolling")
 
-        choose(owner, 115)
+        choose(owner, 154)
         assert snapshot()["body_height"] == 0  # Child expansion did not open the owner's panel.
         click(190, snapshot()["header_y"])
         owner_row = row(held)
@@ -161,7 +161,7 @@ def test_panel(work, display, state_home):
         assert request(build, PROMPT, child_id, prompt=b"Wait for cancellation").ok
         until(lambda: b"Partial answer" in request(build, GET, child_id).transcript, "child still in a foreground turn")
         (work / "panel-finish").touch()
-        choose(child_id, 154)
+        choose(child_id, 193)
         panel(lambda p: p["rows"][0]["status"] == "Done", "child finished while not selected")
         done = row(child_job)
         assert done["expanded"] and done["duration"] >= 0
