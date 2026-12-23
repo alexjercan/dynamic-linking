@@ -53,6 +53,7 @@
 #define TOOL_ROW_HEIGHT 30
 #define TOOL_ICON_SLOT 24
 #define TOOL_ROW_PAD 8
+#define BTW_PREVIEW_LIMIT 512u // Bytes. A row shows one line.
 #define TOOL_DETAILS_PAD 6
 #define TOOL_DIFF_NUMBER_CELLS 6
 #define TOOL_DIFF_SIGN_CELLS 2
@@ -170,7 +171,7 @@ typedef struct {
     size_t byte, end, glyph_at, glyph_count, tool_at, tool_len;
     struct json_object *payload;
     int y, height, markdown_rows;
-    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES } kind;
+    enum { TRANSCRIPT_TEXT, TRANSCRIPT_GROUP, TRANSCRIPT_TOOL, TRANSCRIPT_BACKGROUND, TRANSCRIPT_FILES, TRANSCRIPT_BTW } kind;
     union {
         Tool_Group group;
         struct { size_t header; Tool_Display display; } call;
@@ -618,8 +619,16 @@ static void restore_unsent(Aids_String_Slice unsent) {
     else notice = "Could not restore the unsent prompt.";
 }
 
-static bool clears_draft(enum Agent_Command command) {
-    return command == AGENT_PROMPT || command == AGENT_COMPACT || command == AGENT_RESET;
+/* A side question with a question ID came from the answer field, not from the composer. */
+static bool clears_draft(const Agent_Request *request) {
+    return request->command == AGENT_PROMPT || request->command == AGENT_COMPACT || request->command == AGENT_RESET ||
+           (request->command == AGENT_BTW && !request->question_id);
+}
+
+static void clear_answer(const Agent_Request *request) {
+    if (request->command != AGENT_BTW || !request->question_id || request->question_id != question_draft_id) return;
+    editor_clear_text(&editing, &question_answers[question_page].text);
+    question_edit = (Editor){.focused = true, .blink_start = GetTime()};
 }
 
 /* Forget view state that refers to rows of the previous transcript. */
@@ -649,7 +658,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         question_draft_id = 0;
         flush_draft();
     }
-    if (switched || (reply->ok && (clears_draft(request->command) ||
+    if (switched || (reply->ok && (clears_draft(request) ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
@@ -659,7 +668,8 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         draft_edit.focused = true;
         draft_edit.blink_start = now;
     }
-    if (reply->ok && clears_draft(request->command)) {
+    if (reply->ok) clear_answer(request);
+    if (reply->ok && clears_draft(request)) {
         editor_clear_text(&editing, &draft);
         save_draft_now();
     }
@@ -732,7 +742,8 @@ static void refresh_registry(Agent_Request request, double now) {
             snprintf(action_status, sizeof action_status, "%s", reply.status);
             notice = action_status;
         }
-        if (reply.ok && clears_draft(request.command)) editor_clear_text(&editing, &draft);
+        if (reply.ok) clear_answer(&request);
+        if (reply.ok && clears_draft(&request)) editor_clear_text(&editing, &draft);
         if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
@@ -870,7 +881,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
-    bool user, queued, files, inline_preview, peer, peer_out, background;
+    bool user, queued, files, inline_preview, peer, peer_out, btw, background;
 } Chat_Message;
 
 static Chat_Message next_message(const char **cursor) {
@@ -883,7 +894,9 @@ static Chat_Message next_message(const char **cursor) {
     result.files = result.inline_preview || strncmp(start, AGENT_TRANSCRIPT_ATTACH, sizeof AGENT_TRANSCRIPT_ATTACH - 1) == 0;
     result.peer_out = strncmp(start, AGENT_TRANSCRIPT_PEER_OUT, sizeof AGENT_TRANSCRIPT_PEER_OUT - 1) == 0;
     result.peer = result.peer_out || strncmp(start, AGENT_TRANSCRIPT_PEER_IN, sizeof AGENT_TRANSCRIPT_PEER_IN - 1) == 0;
+    result.btw = strncmp(start, AGENT_TRANSCRIPT_BTW, sizeof AGENT_TRANSCRIPT_BTW - 1) == 0;
     if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
+    else if (result.btw) start += sizeof AGENT_TRANSCRIPT_BTW - 1;
     else if (result.peer) start += result.peer_out ? sizeof AGENT_TRANSCRIPT_PEER_OUT - 1 : sizeof AGENT_TRANSCRIPT_PEER_IN - 1;
     else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
     else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
@@ -898,7 +911,7 @@ static Chat_Message next_message(const char **cursor) {
     const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
     if (!end) end = start + strlen(start);
     *cursor = end;
-    if (result.peer) {
+    if (result.peer || result.btw) {
         char *state;
         uint64_t serial = strtoull(start, &state, 10);
         if (!serial || end - state < 3 || state[0] != ' ' || state[2] != '\n' ||
@@ -943,7 +956,7 @@ typedef struct {
     Aids_String_Slice body;
 } Peer_Display;
 
-static const char *peer_field(struct json_object *payload, const char *key) {
+static const char *payload_field(struct json_object *payload, const char *key) {
     struct json_object *field;
     if (!json_object_object_get_ex(payload, key, &field) || !json_object_is_type(field, json_type_string)) return NULL;
     return json_object_get_string(field);
@@ -965,9 +978,9 @@ static struct json_object *parse_transcript_payload(Aids_String_Slice text) {
 
 static Peer_Display peer_display(struct json_object *payload) {
     Peer_Display peer = {0};
-    peer.from = peer_field(payload, AGENT_PEER_SENDER);
-    peer.to = peer_field(payload, AGENT_PEER_RECIPIENT);
-    const char *body = peer_field(payload, AGENT_PEER_TEXT);
+    peer.from = payload_field(payload, AGENT_PEER_SENDER);
+    peer.to = payload_field(payload, AGENT_PEER_RECIPIENT);
+    const char *body = payload_field(payload, AGENT_PEER_TEXT);
     if (body) peer.body = aids_string_slice_from_cstr(body);
     return peer;
 }
@@ -1941,6 +1954,72 @@ static void draw_peer_row(Chat_Message event, const Transcript_Row *row, int y, 
     draw_tool_border(y, row->height, last);
 }
 
+static void draw_btw_row(Chat_Message message, const Transcript_Row *row, int y, int top, int bottom) {
+    if (y + row->height <= top || y >= bottom) return;
+    int header = ui(TOOL_ROW_HEIGHT), cy = y + header / 2;
+    Rectangle box = {chat_margin, y, chat_width, header};
+    bool hover = tool_row_hover(box, top, bottom);
+    const char *question = payload_field(row->payload, AGENT_BTW_QUESTION);
+    const char *answer = payload_field(row->payload, AGENT_BTW_ANSWER);
+    if (hover) {
+        over_control = true;
+        if (click(true)) toggle_tool_details(message.tool_serial);
+    }
+    if (hover || row->markdown_rows) DrawRectangleRec(box, tool_hover);
+    DrawRectangle(chat_margin, y, chat_width, 1, tool_rule);
+    int left = chat_margin + TOOL_ROW_PAD, command = left + TOOL_ICON_SLOT;
+    int state = chat_margin + chat_width - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2;
+    int command_width = text_width(AGENT_BTW_COMMAND, CHAT_TEXT_SIZE), target = command + command_width + TOOL_ROW_PAD;
+    draw_tool_chevron(left + TOOL_ICON_SLOT / 2, cy, row->markdown_rows != 0);
+    fitted_label(AGENT_BTW_COMMAND, command, cy, command_width, CHAT_TEXT_SIZE, clanker_gruber.accent);
+    if (question) {
+        question += strspn(question, " \t\r\n");
+        size_t size = strcspn(question, "\r\n");
+        if (size > BTW_PREVIEW_LIMIT) {
+            size = BTW_PREVIEW_LIMIT;
+            while (size && ((unsigned char)question[size] & 0xC0) == 0x80) --size;
+        }
+        fitted_label(TextFormat("%.*s", (int)size, question), target, cy, state - TOOL_ICON_SLOT - target,
+                     CHAT_TEXT_SIZE, clanker_gruber.text);
+    }
+    if (message.tool_state == AGENT_TOOL_UNFINISHED) DrawLine(state - 4, cy, state + 4, cy, clanker_gruber.accent);
+    else draw_tool_state(message.tool_state, state, cy);
+    if (row->markdown_rows) {
+        // The text has the question too. The copy button gives only the answer.
+        const char *copy = answer ? answer : question ? question : "";
+        draw_markdown_bubble((Chat_Message){.text = aids_string_slice_from_cstr(copy)}, row, y + header, top, bottom);
+        DrawRectangle(chat_margin, y + header, chat_width, 1, tool_rule);
+    }
+    draw_tool_border(y, row->height, true);
+}
+
+static bool measure_btw(Chat_Message message, Transcript_Row *row) {
+    row->kind = TRANSCRIPT_BTW;
+    row->height = ui(TOOL_ROW_HEIGHT);
+    row->payload = parse_transcript_payload(message.text);
+    if (!tool_is_open(message.tool_serial)) return true;
+    const char *question = payload_field(row->payload, AGENT_BTW_QUESTION);
+    const char *answer = payload_field(row->payload, AGENT_BTW_ANSWER);
+    Aids_String_Builder text;
+    aids_string_builder_init(&text);
+    int padding = 2 * ui(BUBBLE_PADDING);
+    bool ok = aids_string_builder_append(&text, "%s", question ? question : "") == AIDS_OK &&
+              (!answer || aids_string_builder_append(&text, "\n\n---\n\n%s", answer) == AIDS_OK);
+    if (ok) {
+        row->markdown_rows = chat_markdown_layout(aids_string_slice_from_parts(text.items.items, text.items.count),
+                                                  bubble_columns(), &transcript_glyphs);
+        ok = row->markdown_rows >= 0 && row->markdown_rows <= (INT_MAX - row->height - padding) / editing.line_height;
+    }
+    aids_string_builder_free(&text);
+    if (!ok) {
+        json_object_put(row->payload);
+        return false;
+    }
+    if (row->markdown_rows) row->height += row->markdown_rows * editing.line_height + padding;
+    row->glyph_count = transcript_glyphs.count - row->glyph_at;
+    return true;
+}
+
 static int layout_tool_row(Chat_Message message, Aids_String_Slice details, const Tool_Display *info,
                            int y, int top, int bottom, bool draw, bool first, bool last) {
     int height = ui(TOOL_ROW_HEIGHT);
@@ -2170,7 +2249,7 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
         trailing = !**cursor || following.queued;
         byte = (size_t)(*cursor - text);
         bool next_live = view.live_size != 0 && byte >= view.history_end;
-        if (!following.tool_serial || following.background ||
+        if (!following.tool_serial || following.background || following.btw ||
             (view.live_size && live != next_live && !message.peer && !following.peer)) break;
         live |= next_live;
         message = following;
@@ -2231,6 +2310,11 @@ static bool measure_transcript(const char *text, int top, int bottom) {
                 transcript_tool_text.items.items + row.tool_at, row.tool_len) : (Aids_String_Slice){0};
             row.height = layout_tool_row(message, details, info, 0, top, bottom, false, true, true);
             if (!append_transcript_row(&row)) goto failed;
+            previous_tool = true;
+            continue;
+        }
+        if (message.btw) {
+            if (!measure_btw(message, &row) || !append_transcript_row(&row)) goto failed;
             previous_tool = true;
             continue;
         }
@@ -2415,6 +2499,8 @@ static void draw_transcript(int top, int bottom) {
                 transcript_tool_text.items.items + row->tool_at, row->tool_len) : (Aids_String_Slice){0};
             if (message.peer) draw_peer_row(message, row, y, top, bottom, first_tool, last_tool);
             else layout_tool_row(message, details, &row->call.display, y, top, bottom, true, first_tool, last_tool);
+        } else if (row->kind == TRANSCRIPT_BTW) {
+            draw_btw_row(message, row, y, top, bottom);
         } else if (row->kind == TRANSCRIPT_FILES) {
             if (!enlarged_file[0] && y + row->height > top)
                 layout_file_row(row->payload, message.inline_preview, row->byte, y, top, bottom, true);
@@ -5012,10 +5098,10 @@ static int layout_provider_error(Provider_Error error, const Agent_Summary *agen
     return height;
 }
 
-static const char *compaction_instructions(void) {
-    Aids_String_Slice text = builder_slice(&draft);
+/* The text after the command, or NULL if text does not start with it. */
+static const char *command_text(Aids_String_Slice text, const char *name) {
     aids_string_slice_trim_left(&text);
-    const Aids_String_Slice command = aids_string_slice_from_cstr(AGENT_COMPACT_COMMAND);
+    const Aids_String_Slice command = aids_string_slice_from_cstr(name);
     if (!aids_string_slice_starts_with(&text, command)) return NULL;
     const char *args = (const char *)text.str + command.len;
     size_t whitespace = strspn(args, " \t\r\n");
@@ -5043,7 +5129,12 @@ static void composer_action(bool can_send, bool can_cancel, bool focused, bool s
             queue_action(AGENT_RESET, view.id);
             return;
         }
-        const char *instructions = compaction_instructions();
+        const char *question = command_text(builder_slice(&draft), AGENT_BTW_COMMAND);
+        if (question) {
+            if (queue_action(AGENT_BTW, view.id)) queued.prompt = question;
+            return;
+        }
+        const char *instructions = command_text(builder_slice(&draft), AGENT_COMPACT_COMMAND);
         if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
             queued.prompt = instructions ? instructions : builder_text(&draft);
         }
@@ -5082,8 +5173,22 @@ static bool question_complete(void) {
     return true;
 }
 
+/* A side question typed in the answer field, or NULL. */
+static const char *answer_btw(void) {
+    if (!view.question.items[question_page].freeform || voice_active(&voice)) return NULL;
+    return command_text(builder_slice(&question_answers[question_page].text), AGENT_BTW_COMMAND);
+}
+
 static void question_action(bool enabled, bool dismiss, bool back, bool next, bool send) {
     if (!enabled) return;
+    const char *btw = answer_btw();
+    if (btw && (send || (!editor_shift_down() && ui_enter_pressed()))) {
+        if (queue_action(AGENT_BTW, view.id)) {
+            queued.prompt = btw;
+            queued.question_id = view.question.id;
+        }
+        return;
+    }
     bool has_next = question_page + 1 < view.question.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
@@ -5182,16 +5287,19 @@ static int draw_question(int bottom, bool enabled) {
     bool back = question_page > 0 && action_button((Rectangle){left + button + 2, y, button, QUESTION_ROW_HEIGHT},
                                                   "Back", enabled, BUTTON_NORMAL);
     Rectangle advance = {right - button, y, button, QUESTION_ROW_HEIGHT};
-    bool has_next = question_page + 1 < q->count;
+    bool btw = answer_btw() != NULL, has_next = !btw && question_page + 1 < q->count;
     bool next = has_next && action_button(advance, "Next", enabled, BUTTON_NORMAL);
-    bool send = !has_next && action_button(advance, "Submit", ready && !voice_active(&voice) && question_complete(),
+    bool send = !has_next && action_button(advance, btw ? "Ask " AGENT_BTW_COMMAND : "Submit",
+                                           btw ? enabled : ready && !voice_active(&voice) && question_complete(),
                                            BUTTON_NORMAL);
     question_action(enabled, dismiss, back, next, send);
     return top - COMPOSER_GAP;
 }
 
-/* A starting CLI accepts one opening prompt. The manager holds it until the session is ready. */
+/* A starting CLI accepts one opening prompt. The manager holds it until the session is ready.
+ * A side question does not go to the agent, so it can be sent at any time. */
 static bool composer_can_send(const Agent_Summary *agent, Aids_String_Slice prompt) {
+    if (command_text(prompt, AGENT_BTW_COMMAND)) return !voice_active(&voice);
     return !voice_active(&voice) && !view.opening_queued &&
            (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
 }

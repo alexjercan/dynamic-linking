@@ -307,6 +307,31 @@ holds a first prompt for a starting CLI. The command must be the only text in
 the field. Other text, such as `/clear the table`, goes to the agent as a
 prompt. A stopped agent stays stopped until the next prompt.
 
+### Ask a side question
+
+Type `/btw` and a question, for example `/btw What is left to do?`. Clanker
+asks a temporary copy of the agent's session. The agent does not see the
+question or the answer, and its turn continues. You can ask while the agent
+works, waits, or is stopped. A stopped agent stays stopped.
+
+The chat shows a `/btw` row with the question and its state. Click the row to
+read the full question and the answer. The copy button copies only the answer.
+Clanker saves the row with the chat. To tell the agent about the answer, paste
+it into a prompt.
+
+When the agent asks you a question, type `/btw` in the answer field. The
+agent's question stays open. A question without an answer field does not
+accept `/btw`.
+
+- The copy uses the agent's model and account. It is told not to edit files or
+  run commands. See [Clanker agent tools](agent-mcp.md#clanker-agent-tools) for
+  the limits of each harness.
+- The copy starts from the last saved state of the session. During a turn, it
+  can miss the newest work.
+- The agent must have a conversation. An answer can take at most two minutes.
+  Four side questions can run at the same time.
+- `/new`, `/clear`, and closing the project or Clanker stop a running question.
+
 ### Compact a conversation
 
 Type `/compact` in a running, idle agent's prompt field. Clanker runs the

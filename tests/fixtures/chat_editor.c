@@ -155,6 +155,20 @@ static void test_composer_actions(void) {
         composer_action(true, false, true, false, false);
         assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, prompts[i]));
     }
+    const char *const side[][2] = {{" /btw  What is left?", "What is left?"}, {"/btw", ""}, {"/btw\nLine", "\nLine"}};
+    for (size_t i = 0; i < COUNT_OF(side); ++i) {
+        queued.command = 0;
+        set_editor_text(&draft, side[i][0]);
+        composer_action(true, true, true, false, false);
+        assert(queued.command == AGENT_BTW && !strcmp(queued.prompt, side[i][1]) && !queued.question_id);
+    }
+    queued.command = 0;
+    set_editor_text(&draft, "/btwice");
+    composer_action(true, false, true, false, false);
+    assert(queued.command == AGENT_PROMPT);
+    Agent_Summary stopping = {.running = 1, .busy = AGENT_CANCELLING};
+    assert(composer_can_send(&stopping, aids_string_slice_from_cstr("/btw Why?")));
+    assert(!composer_can_send(&stopping, aids_string_slice_from_cstr("Why?")));
     queued.command = 0;
 }
 
@@ -275,6 +289,20 @@ static void test_question_keys(void) {
     set_editor_text(&question_answers[1].text, "earlier draft");
     question_action(true, false, false, false, true);
     assert(question_page == 0 && !queued.command);
+    // A side question from the answer field leaves the question and the composer draft.
+    question_page = 1;
+    set_editor_text(&question_answers[1].text, "/btw Why?");
+    set_editor_text(&draft, "Draft");
+    view.agents[0].busy = AGENT_ACTIVE;
+    question_action(true, false, false, false, true);
+    assert(queued.command == AGENT_BTW && queued.question_id == 7 && !strcmp(queued.prompt, "Why?"));
+    clear_answer(&queued);
+    assert(!clears_draft(&queued) && !*builder_text(&question_answers[1].text) && !strcmp(builder_text(&draft), "Draft"));
+    view.agents[0].busy = AGENT_IDLE;
+    queued.command = 0;
+    question_page = 0;
+    question_edit.focused = false;
+    editor_clear_text(&editing, &draft);
     editor_clear_text(&editing, &question_answers[1].text);
     key = KEY_ENTER;
     question_action(true, false, false, false, false);
@@ -992,6 +1020,36 @@ static void test_peer_transcript(void) {
     aids_array_free(&transcript_rows);
 }
 
+static void test_btw_transcript(void) {
+    const char text[] =
+        AGENT_TRANSCRIPT_TOOL "1 bash [Done]\nmake\n"
+        AGENT_TRANSCRIPT_BTW "2 1\n{\"question\":\"What is left?\",\"answer\":\"**Tests**\"}"
+        AGENT_TRANSCRIPT_TOOL "3 bash [Done]\nmake\n"
+        AGENT_TRANSCRIPT_BTW "4 0\n{\"question\":\"Why?\"}";
+    transcript_dirty_at = 0;
+    chat_width = 300;
+    view.live_size = 0;
+    tool_override = 0;
+    all_tools_open = false;
+    // A side question is its own row, not a tool call.
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 4);
+    const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[0].kind == TRANSCRIPT_GROUP && rows[0].group.count == 1 && rows[2].group.count == 1);
+    assert(rows[1].kind == TRANSCRIPT_BTW && rows[1].height == ui(TOOL_ROW_HEIGHT) && !rows[1].markdown_rows);
+    const char *cursor = text + rows[3].byte;
+    Chat_Message running = next_message(&cursor);
+    assert(running.btw && !running.peer && running.tool_serial == 4 && running.tool_state == AGENT_TOOL_RUNNING);
+    toggle_tool_details(2);
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 4);
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[1].markdown_rows > 1 && rows[1].height > ui(TOOL_ROW_HEIGHT) && !rows[3].markdown_rows);
+    assert(rows[2].y == rows[1].y + rows[1].height && has_glyph(&transcript_glyphs, 'T', MARKDOWN_STRONG));
+    tool_override = 0;
+    aids_array_free(&transcript_glyphs);
+    trim_transcript_rows(0);
+    aids_array_free(&transcript_rows);
+}
+
 static void test_file_transcript(void) {
     const char text[] =
         AGENT_TRANSCRIPT_ASSISTANT "Two files"
@@ -1370,6 +1428,7 @@ int main(int argc, char **argv) {
     test_fixed_editor_layout();
     test_fitted_labels();
     test_peer_transcript();
+    test_btw_transcript();
     test_file_transcript();
     test_file_loading(argv[1]);
     test_markdown_file_preview();

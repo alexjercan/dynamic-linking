@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 40u
+#define AGENT_MANAGER_STATE_VERSION 41u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -35,6 +35,7 @@
 #define AGENT_COMPACT_COMMAND "/compact"
 #define AGENT_NEW_COMMAND "/new"
 #define AGENT_CLEAR_COMMAND "/clear"
+#define AGENT_BTW_COMMAND "/btw"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
 #define AGENT_STATUS_REDIRECTING "Redirecting..."
 #define AGENT_STATUS_STARTING "Starting CLI"
@@ -49,6 +50,11 @@
 #define AGENT_PEER_SENDER "sender"
 #define AGENT_PEER_RECIPIENT "recipient"
 #define AGENT_PEER_TEXT "text"
+/* Side question to a copy of the session: the same format as a communication record.
+ * Only the user sees it. Never give it to a provider. */
+#define AGENT_TRANSCRIPT_BTW AGENT_RECORD_PREFIX "Btw: "
+#define AGENT_BTW_QUESTION "question"
+#define AGENT_BTW_ANSWER "answer" // Missing while it runs. The error after a failure.
 #define AGENT_TRANSCRIPT_QUEUED AGENT_RECORD_PREFIX "Queued: "
 /* Tool record body: serial and heading, preview (may be empty), then details. */
 #define AGENT_TRANSCRIPT_TOOL AGENT_RECORD_PREFIX "Tool: "
@@ -130,6 +136,7 @@ enum Agent_Command {
     AGENT_MOVE_FOLDER, // Move namespace_id before the folder `before`.
     AGENT_MOVE_AGENT, // Move id before its sibling `before` in namespace_id.
     AGENT_RESET, // Clear the conversation and start a fresh provider session.
+    AGENT_BTW, // Ask a temporary copy of the session. Allowed in every turn state.
 };
 
 enum Agent_Turn_State {

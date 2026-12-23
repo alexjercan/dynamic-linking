@@ -45,9 +45,11 @@
 #define PEER_BODY "\nSender name: %s\n\n"
 #define OVERSEER_HEADER "Message from Clanker, the agent that manages all of the user's projects.\n" \
     "You cannot answer with send_message. End your turn with a short report of the result.\n\n"
-#define CHECK_HEADER "Status check from Clanker, the agent that manages all of the user's projects.\n" \
-    "This is a temporary copy of your conversation. The original does not see this question or your answer.\n" \
+#define COPY_RULES "This is a temporary copy of your conversation. The original does not see this question or your answer.\n" \
     "Do not edit files or run commands, and do not continue the work. Answer from what you already know.\n\n"
+#define CHECK_HEADER "Status check from Clanker, the agent that manages all of the user's projects.\n" \
+    COPY_RULES
+#define BTW_HEADER "Side question from the user.\n" COPY_RULES
 #define CHECK_WORKING "The original is still working on its current turn.\n\n"
 #define CHECK_QUESTION "Briefly summarize your current status, what was done, and any blockers."
 // For a provider that cannot copy a session.
@@ -56,7 +58,7 @@
 #define CHECK_TRANSCRIPT_CUT "[Earlier messages omitted]\n"
 #define CHECK_TRANSCRIPT_END "\n</transcript>\n\n"
 #define CHECK_TRANSCRIPT_LIMIT (96u * 1024u)
-#define CHECK_LIMIT 4u
+#define CHECK_LIMIT 4u // For status checks, and separately for side questions.
 #define UPDATE_HEADER "Automatic project update from Clanker, not a message from the user. " \
     "One agent per line changed its state:\n\n"
 #define UPDATE_FOOTER "\nDecide if this is related to work that you started or that the user asked you about. " \
@@ -108,7 +110,7 @@ typedef struct {
 } Tool_Call;
 
 typedef enum { ROW_ASSISTANT, ROW_USER, ROW_TOOL, ROW_ATTACH, ROW_PREVIEW, ROW_PEER_OUT, ROW_PEER_IN,
-               ROW_NOTIFICATION,
+               ROW_BTW, ROW_NOTIFICATION,
                ROW_EVENT /* A tool row records it. Initial instructions apply. */ } History_Kind;
 static const char *const history_prefix[] = {
     [ROW_ASSISTANT] = AGENT_TRANSCRIPT_ASSISTANT,
@@ -217,6 +219,7 @@ typedef struct {
     int64_t question_interrupt_at;
     bool history_failed;
     uint64_t tool_serial, history_revision, history_patch_at;
+    uint64_t old_serial; // Side questions up to this serial are from before a restart or a reset.
     struct { Agent_Manager *source; uint32_t sender; uint64_t outgoing, incoming; } handoff;
     Agent_Manager *manager;
     Agent_Protocol protocol;
@@ -313,8 +316,12 @@ static bool append_text(Aids_String_Builder *dst, const char *text) {
     return append_slice(dst, aids_string_slice_from_cstr(text));
 }
 
+/* Skips side questions: they must not split a message that still streams. */
 static History_Row *last_row(Agent *a) {
-    return a->live.count ? (History_Row *)a->live.items + a->live.count - 1 : NULL;
+    History_Row *rows = (History_Row *)a->live.items;
+    size_t i = a->live.count;
+    while (i && rows[i - 1].kind == ROW_BTW) --i;
+    return i ? rows + i - 1 : NULL;
 }
 
 static bool add_text_row(Aids_Array *rows, History_Kind kind, const char *text) {
@@ -405,7 +412,8 @@ static bool append_tool(Aids_String_Builder *transcript, const Tool_Call *call, 
 
 static bool append_peer_record(Aids_String_Builder *dst, const History_Row *row) {
     size_t start = dst->items.count;
-    const char *prefix = row->kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN;
+    const char *prefix = row->kind == ROW_BTW ? AGENT_TRANSCRIPT_BTW :
+                         row->kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN;
     if (aids_string_builder_append(dst, "%s%" PRIu64 " %u\n", prefix, row->serial, (unsigned)row->peer_state) == AIDS_OK &&
         append_slice(dst, aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return true;
     dst->items.count = start;
@@ -428,7 +436,7 @@ static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
         const History_Row *row = &rows[i];
         if (row->kind == ROW_TOOL) {
             if (!append_tool(dst, &tools[row->tool], busy, a->info.provider)) return false;
-        } else if (row->kind == ROW_PEER_OUT || row->kind == ROW_PEER_IN) {
+        } else if (row->kind == ROW_PEER_OUT || row->kind == ROW_PEER_IN || row->kind == ROW_BTW) {
             History_Row event = *row;
             if (!busy && row->kind == ROW_PEER_OUT && !row->dispatched && row->peer_state == AGENT_TOOL_RUNNING)
                 event.peer_state = AGENT_TOOL_UNFINISHED;
@@ -452,6 +460,7 @@ static bool send_tool_name(const char *name) {
 
 static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state);
 static Agent *find_agent(const Aids_Array *agents, uint32_t id);
+static void free_history_row(History_Row *row);
 
 static Json *json_field(Json *obj, const char *key) {
     Json *value = NULL;
@@ -599,6 +608,81 @@ static void redact_history(const Agent *a, Aids_String_Builder *history, size_t 
         memset(hit, '*', length);
         left -= (size_t)(hit - text) + length;
         text = hit + length;
+    }
+}
+
+static bool make_btw_row(const Agent *a, History_Row *row, uint64_t serial, Agent_Tool_State state,
+                         const char *question, const char *answer) {
+    *row = (History_Row){.kind = ROW_BTW, .peer_state = state, .serial = serial, .text.items.item_size = 1};
+    Json *payload = json_object_new_object();
+    bool ok = payload && put(payload, AGENT_BTW_QUESTION, json_object_new_string(question)) &&
+              (!answer || put(payload, AGENT_BTW_ANSWER, json_object_new_string(answer))) &&
+              append_text(&row->text, json_object_to_json_string_ext(payload, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+    json_object_put(payload);
+    if (ok) redact_history(a, &row->text, 0);
+    else free_history_row(row);
+    return ok;
+}
+
+/* The record with this prefix, up to the next record or the end. */
+static char *find_record(const Aids_String_Builder *history, size_t from, const char *prefix, size_t *size) {
+    char *text = (char *)history->items.items, *end = text + history->items.count;
+    char *record = from < history->items.count ? find_bytes(text + from, history->items.count - from, prefix, strlen(prefix)) : NULL;
+    if (!record) return NULL;
+    char *next = memchr(record + 1, AGENT_RECORD_SEPARATOR, (size_t)(end - record - 1));
+    *size = (size_t)((next ? next : end) - record);
+    return record;
+}
+
+/* Replace the running row, which the end of a turn can have moved to the committed history. */
+static bool settle_btw(Agent *a, uint64_t serial, Agent_Tool_State state, const char *question, const char *answer) {
+    History_Row row, *rows = (History_Row *)a->live.items;
+    if (!make_btw_row(a, &row, serial, state, question, answer)) return false;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        if (rows[i].kind != ROW_BTW || rows[i].serial != serial) continue;
+        free_history_row(&rows[i]);
+        rows[i] = row;
+        return true;
+    }
+    char prefix[64];
+    snprintf(prefix, sizeof prefix, AGENT_TRANSCRIPT_BTW "%" PRIu64 " ", serial);
+    size_t size = 0;
+    char *record = find_record(&a->transcript, 0, prefix, &size);
+    Aids_String_Builder history;
+    aids_string_builder_init(&history);
+    size_t at = record ? (size_t)(record - (char *)a->transcript.items.items) : 0;
+    bool ok = record && append_slice(&history, aids_string_slice_from_parts(a->transcript.items.items, at)) &&
+              append_peer_record(&history, &row) &&
+              append_slice(&history, aids_string_slice_from_parts((const unsigned char *)record + size,
+                                                                  a->transcript.items.count - at - size));
+    if (ok) {
+        Aids_String_Builder old = a->transcript;
+        a->transcript = history;
+        history = old;
+        a->history_patch_at = at;
+        ++a->history_revision;
+    }
+    aids_string_builder_free(&history);
+    free_history_row(&row);
+    return ok;
+}
+
+/* The copies of an earlier app run are gone. */
+static void interrupt_btw(Agent *a) {
+    size_t at = 0, size;
+    for (char *record; (record = find_record(&a->transcript, at, AGENT_TRANSCRIPT_BTW, &size)); ) {
+        char *state = memchr(record, '\n', size);
+        if (state && state[-1] == '0' + AGENT_TOOL_RUNNING) state[-1] = '0' + AGENT_TOOL_UNFINISHED;
+        at = (size_t)(record - (char *)a->transcript.items.items) + size;
+    }
+}
+
+static void remove_btw(Aids_String_Builder *history) {
+    size_t at = 0, size;
+    for (char *record; (record = find_record(history, at, AGENT_TRANSCRIPT_BTW, &size)); ) {
+        at = (size_t)(record - (char *)history->items.items);
+        memmove(record, record + size, history->items.count - at - size);
+        history->items.count -= size;
     }
 }
 
@@ -1469,6 +1553,7 @@ static const char *reset_conversation(Agent *a) {
     a->history_failed = false;
     a->history_patch_at = 0;
     ++a->history_revision;
+    a->old_serial = a->tool_serial;
     a->auto_compact_attempted = a->todo_dispatch_failed = false;
     if (a->initial_prompt[0]) ++a->prompt_revision;
     status(a, AGENT_STATUS_STOPPED);
@@ -2160,7 +2245,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         Agent *a = create_agent(manager, &r, (uint32_t)id);
         if (!a || !load_initial_prompt(a, entry) || !load_skills(a, entry) || !append_slice(&a->transcript,
                                 aids_string_slice_from_parts((const unsigned char *)transcript, length))) return false;
-        a->tool_serial = serial;
+        a->tool_serial = a->old_serial = serial;
+        interrupt_btw(a);
         a->info.parent_id = (uint32_t)parent;
         a->info.collapsed = json_object_get_boolean(collapsed);
         // Only explicit false represents a fresh session. A missing, null,
@@ -2487,9 +2573,11 @@ typedef struct {
     Agent_Manager *manager;
 } Namespace;
 
-/* A question from the overseer to a copy of an agent's session. */
+/* A question from the overseer or the user to a copy of an agent's session. */
 typedef struct {
     Agent_Fork *fork;
+    uint64_t serial; // Transcript row of a user's side question. Zero for the overseer.
+    char *question;  // Of the user.
     uint64_t ticket;
     Json *rpc_id;
     uint32_t project, agent;
@@ -2776,6 +2864,8 @@ static void tick_closing(Agent_Namespaces *spaces) {
     }
 }
 
+static void free_check(Status_Check *check);
+
 void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     if (!spaces) return;
     agent_browser_close(spaces->browser);
@@ -2787,7 +2877,7 @@ void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     if (children || spaces->closing.count || spaces->checks.count) wait_for_provider_shutdown();
     for (size_t i = 0; i < spaces->checks.count; ++i) {
         agent_fork_finish(checks[i].fork, true);
-        json_object_put(checks[i].rpc_id);
+        free_check(&checks[i]);
     }
     for (uint32_t id = 1; id <= spaces->folders.count; ++id) {
         Namespace *folder = namespace_at(spaces, id);
@@ -2804,24 +2894,41 @@ void agent_namespaces_destroy(Agent_Namespaces *spaces) {
     free(spaces);
 }
 
+static void free_check(Status_Check *check) {
+    json_object_put(check->rpc_id);
+    free(check->question);
+}
+
+/* NULL if the agent, its project, or the conversation with the question is gone. */
+static Agent *btw_agent(const Agent_Namespaces *spaces, const Status_Check *check) {
+    const Namespace *folder = namespace_at(spaces, check->project);
+    Agent *a = folder && folder->manager ? find_agent(&folder->manager->agents, check->agent) : NULL;
+    return a && check->serial > a->old_serial ? a : NULL;
+}
+
 static void tick_checks(Agent_Namespaces *spaces, int64_t now) {
     Status_Check *checks = (Status_Check *)spaces->checks.items;
     Agent_Mcp_Http *http = spaces->overseer.manager ? spaces->overseer.manager->mcp : NULL;
     for (size_t i = 0; i < spaces->checks.count;) {
         Status_Check *check = &checks[i];
-        if (!check->answered && !agent_mcp_http_waiting(http, check->ticket)) {
+        Agent *asked = check->serial ? btw_agent(spaces, check) : NULL;
+        if (!check->answered && !(check->serial ? asked != NULL : agent_mcp_http_waiting(http, check->ticket))) {
             agent_fork_stop(check->fork);
             check->answered = true;
         }
         Agent_Fork_State state = agent_fork_tick(check->fork, now);
-        if (!check->answered && state != AGENT_FORK_RUNNING) {
+        if (!check->answered && state != AGENT_FORK_RUNNING && asked) {
+            if (!settle_btw(asked, check->serial, state == AGENT_FORK_DONE ? AGENT_TOOL_COMPLETE : AGENT_TOOL_FAILED,
+                            check->question, agent_fork_text(check->fork))) history_error(asked);
+            check->answered = true;
+        } else if (!check->answered && state != AGENT_FORK_RUNNING) {
             agent_mcp_http_respond(http, check->ticket, now, 200,
                 agent_mcp_status_reply(spaces->overseer.manager, check->project, check->agent,
                                        agent_fork_text(check->fork), state == AGENT_FORK_FAILED, check->rpc_id));
             check->answered = true;
         }
         if (check->answered && agent_fork_finish(check->fork, false)) {
-            json_object_put(check->rpc_id);
+            free_check(check);
             *check = checks[--spaces->checks.count];
         } else ++i;
     }
@@ -3120,6 +3227,7 @@ static bool append_check_transcript(Aids_String_Builder *prompt, const Agent *a)
     bool ok = append_slice(&history, aids_string_slice_from_parts(a->transcript.items.items, a->transcript.items.count)) &&
               append_live(&history, a, true);
     if (ok) {
+        remove_btw(&history);
         redact_history(a, &history, 0);
         const char *text = (const char *)history.items.items, *end = text + history.items.count;
         bool cut = history.items.count > CHECK_TRANSCRIPT_LIMIT;
@@ -3138,23 +3246,19 @@ static bool append_check_transcript(Aids_String_Builder *prompt, const Agent *a)
     return ok;
 }
 
-const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, uint32_t target, const char *question,
-                                   uint64_t ticket, Json *rpc_id) {
-    Agent_Namespaces *spaces = overseer->spaces;
-    const char *error;
-    Agent_Manager *manager = agent_mcp_project(overseer, project, &error);
-    if (!manager) return error;
-    Agent *a = find_agent(&manager->agents, target);
-    if (!a) return UNKNOWN_AGENT;
+/* Start check, which has everything but the copy. Takes it over on success. */
+static const char *start_check(Agent_Namespaces *spaces, const Agent *a, Status_Check check, const char *header, const char *question) {
     if (!a->transcript.items.count && !a->live.count) return "The agent has no conversation yet.";
-    if ((error = agent_protocol_unavailable(a->info.provider, manager->resources))) return error;
+    const char *error = agent_protocol_unavailable(a->info.provider, a->manager->resources);
+    if (error) return error;
     bool copy = agent_protocol_can_fork(a->info.provider);
     if (copy && !agent_protocol_valid_session(a->info.provider, a->session_id)) return "The agent has no provider session yet.";
     // A copy that answered only waits for its CLI to exit.
+    const Status_Check *checks = (const Status_Check *)spaces->checks.items;
     size_t running = 0;
-    for (size_t i = 0; i < spaces->checks.count; ++i) running += !((const Status_Check *)spaces->checks.items)[i].answered;
-    if (running >= CHECK_LIMIT) return "Too many status checks are running. Try again when one ends.";
-    Status_Check check = {.ticket = ticket, .project = project, .agent = target};
+    for (size_t i = 0; i < spaces->checks.count; ++i) running += !checks[i].answered && !checks[i].serial == !check.serial;
+    if (running >= CHECK_LIMIT) return check.serial ? "Too many side questions are running. Try again when one ends." :
+                                                      "Too many status checks are running. Try again when one ends.";
     // Reserve the slot first so that a started CLI always has an owner.
     if (aids_array_append(&spaces->checks, &check) != AIDS_OK) return PROMPT_ALLOCATION_FAILED;
     --spaces->checks.count;
@@ -3162,20 +3266,59 @@ const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, ui
     if (!new_session_uuid(fork_id)) return "Could not generate a provider session ID";
     Aids_String_Builder prompt;
     aids_string_builder_init(&prompt);
-    if (!append_slice(&prompt, aids_string_slice_from_cstr(CHECK_HEADER)) ||
-        (a->info.busy && !append_slice(&prompt, aids_string_slice_from_cstr(CHECK_WORKING))) ||
-        (!copy && !append_check_transcript(&prompt, a)) ||
-        !append_slice(&prompt, aids_string_slice_from_cstr(question ? question : CHECK_QUESTION)) ||
+    if (!append_text(&prompt, header) || (a->info.busy && !append_text(&prompt, CHECK_WORKING)) ||
+        (!copy && !append_check_transcript(&prompt, a)) || !append_text(&prompt, question) ||
         aids_string_builder_appendc(&prompt, '\0') != AIDS_OK) error = PROMPT_ALLOCATION_FAILED;
     else check.fork = agent_fork_start(&(Agent_Fork_Request){
         .provider = a->info.provider, .model = a->info.model, .thinking = a->info.thinking,
-        .resources = manager->resources, .cwd = manager->cwd, .session_id = a->session_id, .fork_id = fork_id,
+        .resources = a->manager->resources, .cwd = a->manager->cwd, .session_id = a->session_id, .fork_id = fork_id,
         .prompt = (const char *)prompt.items.items, .timeout_ms = AGENT_MCP_CHECK_TIMEOUT_SECONDS * 1000,
     }, &error);
     aids_string_builder_free(&prompt);
     if (!check.fork) return error;
-    check.rpc_id = json_object_get(rpc_id);
     ((Status_Check *)spaces->checks.items)[spaces->checks.count++] = check;
+    return NULL;
+}
+
+const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, uint32_t target, const char *question,
+                                   uint64_t ticket, Json *rpc_id) {
+    const char *error;
+    Agent_Manager *manager = agent_mcp_project(overseer, project, &error);
+    if (!manager) return error;
+    const Agent *a = find_agent(&manager->agents, target);
+    if (!a) return UNKNOWN_AGENT;
+    error = start_check(overseer->spaces, a, (Status_Check){.ticket = ticket, .project = project, .agent = target, .rpc_id = rpc_id},
+                        CHECK_HEADER, question ? question : CHECK_QUESTION);
+    if (!error) json_object_get(rpc_id);
+    return error;
+}
+
+/* The row is for the user only. The agent's session, turn, and queue do not change. */
+static const char *ask_btw(Agent_Namespaces *spaces, uint32_t project, Agent *a, const char *question) {
+    if (!a) return UNKNOWN_AGENT;
+    if (a->history_failed) return HISTORY_ERROR;
+    if (!question || !question[strspn(question, " \t\r\n")]) return "Type a question after " AGENT_BTW_COMMAND ".";
+    if (!prompt_fits(question)) return PROMPT_TOO_LARGE;
+    Status_Check check = {.serial = a->tool_serial + 1, .project = project, .agent = a->info.id, .question = strdup(question)};
+    History_Row row = {0};
+    if (!check.question || !make_btw_row(a, &row, check.serial, AGENT_TOOL_RUNNING, question, NULL)) {
+        free(check.question);
+        return PROMPT_ALLOCATION_FAILED;
+    }
+    const char *error = start_check(spaces, a, check, BTW_HEADER, question);
+    if (error) {
+        free(check.question);
+        free_history_row(&row);
+        return error;
+    }
+    ++a->tool_serial;
+    // A compaction has no live messages.
+    bool live = a->info.busy && a->info.busy != AGENT_COMPACTING;
+    if (live ? aids_array_append(&a->live, &row) != AIDS_OK : !append_peer_record(&a->transcript, &row)) {
+        history_error(a);
+        live = false;
+    }
+    if (!live) free_history_row(&row);
     return NULL;
 }
 
@@ -3223,6 +3366,11 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         if (id || (request->command != AGENT_GET && request->command != AGENT_LIST) || request->id)
             error = id == AGENT_OVERSEER_NAMESPACE ? OVERSEER_UNAVAILABLE : "Folder is unavailable.";
         snapshot = true;
+    } else if (request->command == AGENT_BTW) {
+        error = ask_btw(spaces, id, find_agent(&folder->manager->agents, request->id), request->prompt);
+        snapshot = id != spaces->active;
+        scoped.command = AGENT_LIST;
+        if (error) scoped.id = AGENT_SELECTED_ID;
     } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
                                         request->command == AGENT_TOGGLE_TREE || request->command == AGENT_MOVE_AGENT)) {
         Agent_Reply action = {0};
