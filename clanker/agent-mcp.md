@@ -63,10 +63,10 @@ notices leave any pending instructions in place. See [Initial instructions](chat
 
 As in the editor, a rename keeps the current process. Model or thinking
 changes restart the CLI and reopen its saved conversation. A harness change
-starts a fresh provider session. Wait until the current turn finishes before
-changing session settings. A restart rotates the credential and drops waiting
-messages. A stopped agent stays stopped. The registry ID, visible transcript,
-and window selection stay the same. `edited` confirms the settings change.
+clears the conversation and starts a fresh provider session. Wait until the
+current turn finishes before changing session settings. A restart rotates the
+credential and drops waiting messages. A stopped agent stays stopped. The
+registry ID and window selection stay the same. `edited` confirms the settings change.
 Check the agent's state before sending new work.
 
 A compatible hot reload updates the server's tool list without stopping active

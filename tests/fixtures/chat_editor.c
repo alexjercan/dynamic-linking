@@ -141,6 +141,54 @@ static void test_composer_actions(void) {
     set_editor_text(&draft, "/compactness");
     composer_action(true, false, true, false, false);
     assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, "/compactness"));
+    const char *const resets[] = {AGENT_NEW_COMMAND, AGENT_CLEAR_COMMAND, "  /new \n"};
+    for (size_t i = 0; i < COUNT_OF(resets); ++i) {
+        queued.command = 0;
+        set_editor_text(&draft, resets[i]);
+        composer_action(true, false, true, false, false);
+        assert(queued.command == AGENT_RESET && queued.id == 1 && !queued.prompt);
+    }
+    const char *const prompts[] = {"/newer", "/clear the table", "Run /new"};
+    for (size_t i = 0; i < COUNT_OF(prompts); ++i) {
+        queued.command = 0;
+        set_editor_text(&draft, prompts[i]);
+        composer_action(true, false, true, false, false);
+        assert(queued.command == AGENT_PROMPT && !strcmp(queued.prompt, prompts[i]));
+    }
+    queued.command = 0;
+}
+
+static void test_conversation_reset(void) {
+    Agent_Reply saved = view;
+    view = (Agent_Reply){.id = 1, .count = 1, .history_end = 40, .agents = {{.id = 1, .provider = AGENT_PROVIDER_PI}}};
+    Agent_Request request = {.command = AGENT_RESET, .id = 1};
+    set_editor_text(&draft, AGENT_NEW_COMMAND);
+    transcript_scroll.detached = true;
+    // A rejected command keeps the draft and the scroll position.
+    Agent_Reply reply = view;
+    strcpy(reply.status, "Busy");
+    accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
+    assert(!strcmp(builder_text(&draft), AGENT_NEW_COMMAND) && transcript_scroll.detached && !strcmp(notice, "Busy"));
+    reply = view;
+    reply.ok = 1;
+    reply.history_end = 0;
+    accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
+    assert(!*builder_text(&draft) && !transcript_scroll.detached);
+
+    // Only a different harness on an existing agent warns, even over an older notice.
+    open_editor(0, agent_summary(1));
+    assert(!harness_change_warning());
+    notice = "Enter a name.";
+    select_harness(MODEL_HARNESS_CLAUDE);
+    assert(!notice && !strcmp(harness_change_warning(), HARNESS_CHANGE_WARNING));
+    select_harness(MODEL_HARNESS_PI);
+    assert(!harness_change_warning());
+    close_editor();
+    open_editor(0, NULL);
+    select_harness(MODEL_HARNESS_CLAUDE);
+    assert(!harness_change_warning());
+    close_editor();
+    view = saved;
 }
 
 static void test_opening_prompt(void) {
@@ -1310,6 +1358,7 @@ int main(int argc, char **argv) {
     test_read_only_editor();
     test_dropped_file_paths();
     test_composer_actions();
+    test_conversation_reset();
     test_opening_prompt();
     test_question_keys();
     test_delete_reply();

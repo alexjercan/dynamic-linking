@@ -678,7 +678,7 @@ def test_mcp(work, display, state_home):
                 "agent_id": claude_id, "name": "Claude", "harness": "pi", "provider": "test",
                 "model_id": "test/other-gpt", "thinking": "high", "state": "idle", "parent_id": pi_id,
             }
-            assert request(path, GET, claude_id).transcript == transcript
+            assert request(path, GET, claude_id).transcript == b""  # Another harness starts empty.
             send(app, f"unregister {CHAT_FIXTURE}\n")
             wait_for(app, log, f"{CHAT_FIXTURE}: Unregistered")
             state_file, = state_home.glob("clanker/*/agents.json")

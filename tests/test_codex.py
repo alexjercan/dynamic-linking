@@ -5,11 +5,11 @@ import os
 from unittest.mock import patch
 
 from test_chat import (
-    CANCEL, COMPACT, CREATE, EDIT, GET, PROMPT, chat_window, expect_context, launches, prompt, request, until,
+    CANCEL, COMPACT, CREATE, EDIT, GET, PROMPT, chat_window, expect_context, launches, prompt, request, session_open, until,
     wait_for_compaction,
 )
 from test_mcp import CREATE_AGENT, DELETE_AGENT, LIST_AGENTS, Mcp, TODO_LIST
-from test_workspace import session_open, start
+from test_workspace import start
 
 
 SETTINGS = {"provider": b"codex", "model": b"gpt-6.2-sol", "thinking": b"medium"}

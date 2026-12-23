@@ -173,7 +173,7 @@ static const Tool_Spec tools[] = {
       FIELDS(AGENT_FIELDS(REQUIRED)), NULL },
     { MCP_EDIT, "Edit a Clanker agent. Omitted settings stay unchanged. "
       "An empty initial_prompt clears the saved instructions. "
-      "Model and thinking changes reopen the existing conversation. Changing harness starts a fresh session. "
+      "Model and thinking changes reopen the existing conversation. Changing harness clears the conversation and starts a fresh session. "
       "A restart requires an idle agent and discards queued messages.",
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID), AGENT_FIELDS(OPTIONAL)), NULL },
     { MCP_ATTACH, "Present one or more files as compact, expandable attachments. Prefer this for supporting files and deliverables.",

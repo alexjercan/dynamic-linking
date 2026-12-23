@@ -618,6 +618,24 @@ static void restore_unsent(Aids_String_Slice unsent) {
     else notice = "Could not restore the unsent prompt.";
 }
 
+static bool clears_draft(enum Agent_Command command) {
+    return command == AGENT_PROMPT || command == AGENT_COMPACT || command == AGENT_RESET;
+}
+
+/* Forget view state that refers to rows of the previous transcript. */
+static void reset_transcript_view(void) {
+    trim_transcript_rows(0);
+    message_selection = (Message_Selection){0};
+    all_tools_open = false;
+    tool_override = 0;
+    group_overrides.count = 0;
+    copied_message.until = 0;
+    file_states.count = file_scroll_areas.count = 0;
+    close_enlarged_file();
+    chat_file_invalidate();
+    follow_transcript();
+}
+
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, Aids_String_Slice unsent, double now) {
     bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
     if (switched || strcmp(reply->status, view.status) != 0) provider_error_expanded = false;
@@ -625,21 +643,13 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         voice_cancel(&voice);
         notice = "Dictation stopped because the active text field changed.";
     }
+    // Committed history becomes empty only when the conversation is cleared.
+    if (switched || (view.history_end && !reply->history_end)) reset_transcript_view();
     if (switched) {
-        trim_transcript_rows(0);
-        message_selection = (Message_Selection){0};
         question_draft_id = 0;
-        all_tools_open = false;
-        tool_override = 0;
-        group_overrides.count = 0;
-        copied_message.until = 0;
-        file_states.count = file_scroll_areas.count = 0;
-        close_enlarged_file();
-        chat_file_invalidate();
-        follow_transcript();
         flush_draft();
     }
-    if (switched || (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT ||
+    if (switched || (reply->ok && (clears_draft(request->command) ||
             request->command == AGENT_ANSWER || request->command == AGENT_DISMISS_QUESTION))) {
         draft_edit = (Editor){.focused = true, .blink_start = now};
     }
@@ -649,7 +659,7 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         draft_edit.focused = true;
         draft_edit.blink_start = now;
     }
-    if (reply->ok && (request->command == AGENT_PROMPT || request->command == AGENT_COMPACT)) {
+    if (reply->ok && clears_draft(request->command)) {
         editor_clear_text(&editing, &draft);
         save_draft_now();
     }
@@ -722,7 +732,7 @@ static void refresh_registry(Agent_Request request, double now) {
             snprintf(action_status, sizeof action_status, "%s", reply.status);
             notice = action_status;
         }
-        if (reply.ok && (request.command == AGENT_PROMPT || request.command == AGENT_COMPACT)) editor_clear_text(&editing, &draft);
+        if (reply.ok && clears_draft(request.command)) editor_clear_text(&editing, &draft);
         if (reply.ok && closes_editor(request.command)) {
             agent_editor.open = false;
         }
@@ -2844,12 +2854,19 @@ static void select_harness(size_t h) {
     const char *level = old < COUNT_OF(harnesses) && agent_editor.thinking < harnesses[old].level_count ?
                         harnesses[old].levels[agent_editor.thinking] : AGENT_THINKING_MEDIUM;
     agent_editor.harness = h;
+    notice = NULL; // An older message must not hide the harness warning.
     agent_editor.model = 0;
     if (h == MODEL_HARNESS_COPILOT) level = AGENT_THINKING_DEFAULT;
     agent_editor.thinking = thinking_index(h, level);
     if (agent_editor.thinking >= harnesses[h].level_count) {
         agent_editor.thinking = thinking_index(h, AGENT_THINKING_MEDIUM);
     }
+}
+
+#define HARNESS_CHANGE_WARNING "Changing the harness will clear this conversation."
+
+static const char *harness_change_warning(void) {
+    return agent_editor.id && agent_editor.harness != agent_editor.existing_harness ? HARNESS_CHANGE_WARNING : NULL;
 }
 
 static bool read_compact_threshold(const char *text, uint32_t *threshold) {
@@ -3454,15 +3471,15 @@ static void draw_editor(int bottom, bool accept_input) {
     control_clip = editing.clip = NULL;
     EndScissorMode();
     draw_agent_scrollbar(body, agent_editor.body_scroll, (int)body.height + content_height - height);
+    const char *warning = status ? NULL : harness_change_warning();
+    if (!status) status = warning;
     if (!status) status = user_prompts_error;
     if (!status && builtin_prompt_error[0]) status = builtin_prompt_error;
     if (!status && editor_content_error[0]) status = editor_content_error;
     if (!status) status = unavailable;
-    if (!status && agent_editor.id && h != agent_editor.existing_harness)
-        status = "New harness starts a fresh session. Chat stays visible.";
     if (status) {
         fitted_label(status, left, actions_y - pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
-                     inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
+                     inner, SMALL_TEXT_SIZE, warning ? clanker_gruber.accent : clanker_gruber.muted);
     }
     const char *submit_text = agent_editor.id ? "Save Changes" : "Create Agent";
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
@@ -4951,10 +4968,26 @@ static const char *compaction_instructions(void) {
     return whitespace ? args + strspn(args, " \t") : NULL;
 }
 
+/* Text after the command is an ordinary prompt, so "/clear the table" still reaches the agent. */
+static bool reset_requested(void) {
+    Aids_String_Slice text = builder_slice(&draft);
+    aids_string_slice_trim(&text);
+    static const char *const commands[] = {AGENT_NEW_COMMAND, AGENT_CLEAR_COMMAND};
+    for (size_t i = 0; i < COUNT_OF(commands); ++i) {
+        size_t length = strlen(commands[i]);
+        if (text.len == length && !memcmp(text.str, commands[i], length)) return true;
+    }
+    return false;
+}
+
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
     if (can_cancel && (cancel_clicked || escape_for_chat())) {
         queue_action(AGENT_CANCEL, view.id);
     } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_enter_pressed()))) {
+        if (reset_requested()) {
+            queue_action(AGENT_RESET, view.id);
+            return;
+        }
         const char *instructions = compaction_instructions();
         if (queue_action(instructions ? AGENT_COMPACT : AGENT_PROMPT, view.id)) {
             queued.prompt = instructions ? instructions : builder_text(&draft);

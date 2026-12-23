@@ -1377,6 +1377,29 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     return a;
 }
 
+static bool conversation_active(const Agent *a) {
+    return a->info.busy || a->question.id || a->question_reply || a->opening_prompt;
+}
+
+/* Drop the transcript and provider session, but keep the agent's settings, jobs, and to-dos.
+ * A running CLI restarts with the current settings. */
+static const char *reset_conversation(Agent *a) {
+    if (conversation_active(a)) return "Wait for the agent to be idle before clearing the conversation.";
+    bool running = a->info.running;
+    stop_agent(a); // Also fails queued peer messages and clears context usage.
+    a->resume = false;
+    a->session_id[0] = '\0';
+    aids_string_builder_clear(&a->transcript);
+    a->history_failed = false;
+    a->history_patch_at = 0;
+    ++a->history_revision;
+    a->auto_compact_attempted = a->todo_dispatch_failed = false;
+    if (a->initial_prompt[0]) ++a->prompt_revision;
+    status(a, AGENT_STATUS_STOPPED);
+    if (running) start_agent(a);
+    return NULL;
+}
+
 static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!a) return UNKNOWN_AGENT;
     Aids_String_Slice name = submitted_name(r->name);
@@ -1386,7 +1409,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
     bool restart = config_changed(a, r);
-    if (restart && (a->info.busy || a->question.id || a->opening_prompt))
+    if (restart && conversation_active(a))
         return "Cannot change configuration while the agent is working or waiting for an answer.";
     if (restart) {
         const char *unavailable = agent_protocol_unavailable(r->provider, a->manager->resources);
@@ -1399,16 +1422,15 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     a->info.auto_claim_todos = r->auto_claim_todos != 0;
     a->todo_dispatch_failed = false;
     if (restart) {
+        // Harnesses store conversations in different formats, so another harness starts empty.
+        if (strcmp(a->info.provider, r->provider) != 0) {
+            set_config(a, r);
+            return reset_conversation(a);
+        }
         a->auto_compact_attempted = false;
         bool running = a->info.running;
-        bool same_harness = strcmp(a->info.provider, r->provider) == 0;
         stop_agent(a);
         set_config(a, r);
-        if (!same_harness) {
-            a->resume = false;
-            a->session_id[0] = '\0';
-            if (a->initial_prompt[0]) ++a->prompt_revision;
-        }
         status(a, AGENT_STATUS_STOPPED);
         if (running) start_agent(a);
     }
@@ -1819,6 +1841,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = answer_question(a, r);
     } else if (a == NULL) {
         error = "Select an agent first";
+    } else if (r->command == AGENT_RESET) {
+        error = reset_conversation(a);
     } else if (a->question.id) {
         error = AGENT_STATUS_QUESTION;
     } else if (r->command == AGENT_COMPACT) {

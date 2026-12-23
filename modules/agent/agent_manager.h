@@ -33,6 +33,8 @@
 #define AGENT_STATUS_WAITING "Waiting"
 #define AGENT_STATUS_IDLE "Idle"
 #define AGENT_COMPACT_COMMAND "/compact"
+#define AGENT_NEW_COMMAND "/new"
+#define AGENT_CLEAR_COMMAND "/clear"
 #define AGENT_STATUS_CANCELLING "Cancelling..."
 #define AGENT_STATUS_REDIRECTING "Redirecting..."
 #define AGENT_STATUS_STARTING "Starting CLI"
@@ -122,6 +124,7 @@ enum Agent_Command {
     AGENT_STOP_CLOSE_FOLDER,
     AGENT_MOVE_FOLDER, // Move namespace_id before the folder `before`.
     AGENT_MOVE_AGENT, // Move id before its sibling `before` in namespace_id.
+    AGENT_RESET, // Clear the conversation and start a fresh provider session.
 };
 
 enum Agent_Turn_State {

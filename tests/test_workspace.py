@@ -11,7 +11,7 @@ import subprocess
 
 from test_chat import (
     ADD_FOLDER, CANCEL, CHAT_FIXTURE, COMPACT, CREATE, DELETE, EDIT, GET, LIST, PROMPT, TOGGLE_FOLDER, chat_window,
-    context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, until,
+    context_of, expect_context, launches, prepare_chat_workspace, prompt, publish, register_chat, request, session_open, until,
     wait_for_compaction,
 )
 from test_mcp import ATTACH_FILES, LIST_AGENTS, Mcp, PREVIEW_FILE, SEND
@@ -61,11 +61,6 @@ def start(work, display, label, state_home, *, home=None, config_home=None):
             if app.poll() is None:
                 app.terminate()
             app.wait(timeout=5)
-
-
-def session_open(build, index):
-    _, pid = launches(build)[index].split()
-    return json.loads((build / f"session-open-{pid}.json").read_text())
 
 
 def state_file(state_home, work):

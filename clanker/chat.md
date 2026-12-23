@@ -147,8 +147,10 @@ saves the folder order in the shared folder catalog and the agent order in
 Click the three dots on a card to open **Edit Agent**. Name and
 **Auto-compact at** changes keep the current process. Model and thinking
 changes restart the CLI and reopen its saved conversation with the new
-settings. Changing the harness starts a fresh provider session. The old
-messages stay visible in Clanker. Wait until the current turn finishes
+settings, so the conversation stays complete. Changing the harness clears the
+conversation and starts a fresh provider session, because each harness stores
+conversations in its own format. **Edit Agent** shows a warning before you
+save. The chat is empty after the save. Wait until the current turn finishes
 before changing session settings. A stopped agent stays stopped.
 
 To remove an agent and its chat history, click the three dots on its card,
@@ -262,6 +264,20 @@ shows **Stopped** only after the process has ended. The trash button removes
 one finished job from the list without removing its chat entry or changing
 any project files. Switching agents leaves their jobs running. Agents start
 jobs through [Clanker MCP](agent-mcp.md#run-a-background-command).
+
+### Start a new conversation
+
+Type `/new` or `/clear` in an idle agent's prompt field and press Enter. Both
+commands do the same thing. Clanker removes all messages from the chat and
+starts a fresh provider session. You cannot undo this. The agent keeps its
+name, settings, workers, to-dos, and background jobs. Clanker sends the
+initial instructions again with the next request. Agent messages that still
+wait in the queue fail.
+
+Clanker rejects the command while the agent works, waits for an answer, or
+holds a first prompt for a starting CLI. The command must be the only text in
+the field. Other text, such as `/clear the table`, goes to the agent as a
+prompt. A stopped agent stays stopped until the next prompt.
 
 ### Compact a conversation
 

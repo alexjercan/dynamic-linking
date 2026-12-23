@@ -8,7 +8,7 @@ import sys
 
 from test_chat import (
     COMPACT, COMPACTION_DONE, COMPACTION_FAILED, CREATE, GET, LIST, PROMPT, chat_window, completed, launches,
-    request, until, wait_for_compaction,
+    request, session_open, until, wait_for_compaction,
 )
 from test_mcp import BACKGROUND_START, CREATE_AGENT, EDIT_AGENT, Mcp, PI, TODO_CREATE, TODO_GET, peer_prompt, queue
 from test_workspace import CONFIGS, start, state_file
@@ -42,6 +42,13 @@ def test_prompts(work, display, state_home):
 
     def transcript(id):
         return request(build, GET, id).transcript
+
+    def composer():
+        reply = build / "composer.json"
+        reply.unlink(missing_ok=True)
+        (build / "composer.probe").touch()
+        until(reply.exists, "composer probe")
+        return json.loads(reply.read_text())
 
     def turn(client, id, text, expected, *, kind="prompt"):
         previous = len(inputs(build, client, kind))
@@ -223,6 +230,23 @@ def test_prompts(work, display, state_home):
         turn(restored_client, restored, "Read newly added file", combined("Team instructions 16", "Read newly added file"),
              kind="turn/start")
 
+        # A typed command clears the chat. The fresh session gets the instructions again.
+        assert request(build, GET, auto).agent(auto).running
+        reset_at = len(launches(build))
+        # Selecting an agent replaces the composer draft on the next refresh. Type after that.
+        until(lambda: (state := composer())["agent"] == auto and state["focused"], "worker composer")
+        type_text("/clear")
+        until(lambda: composer()["draft"] == "/clear", "typed command")
+        key("Return")
+        until(lambda: not transcript(auto), "typed command clears the conversation")
+        until(lambda: request(build, GET, auto).status == b"Ready", "worker restarts after reset")
+        assert not session_open(build, reset_at)["resume"]
+        turn(Mcp(build, reset_at, "pi"), auto, "After reset", combined(WORKER, "After reset"))
+        assert transcript(auto).count(MARKER) == 1
+
+    cleared = next(a for a in json.loads(store.read_text())["agents"] if a["id"] == auto)
+    assert "After reset" in cleared["transcript"] and "Auto claim" not in cleared["transcript"]
+    assert cleared["session"] == session_open(build, reset_at)["session"]
     assert "initialPrompt" not in next(a for a in json.loads(store.read_text())["agents"] if a["id"] == worker)
     assert json.loads(store.read_text())["promptPresets"] == [legacy]
 

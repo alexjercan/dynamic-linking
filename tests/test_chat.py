@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, c_void_p, sizeof
+import json
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 (LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT,
  ADD_FOLDER, TOGGLE_FOLDER, TOGGLE_TREE, CLOSE_FOLDER, STOP_CLOSE_FOLDER,
- MOVE_FOLDER, MOVE_AGENT) = range(1, 18)
+ MOVE_FOLDER, MOVE_AGENT, RESET) = range(1, 19)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -181,6 +182,11 @@ def launches(build):
     return (build / CLI_LAUNCH_LOG).read_text().splitlines()
 
 
+def session_open(build, index):
+    _, pid = launches(build)[index].split()
+    return json.loads((build / f"session-open-{pid}.json").read_text())
+
+
 def test_chat(work, display, state_home):
     env = os.environ | {
         "XDG_STATE_HOME": str(state_home),
@@ -266,6 +272,9 @@ def test_chat(work, display, state_home):
             assert request(path, PROMPT, 1, prompt=b"Hold while UI reloads").ok
             assert not request(path, COMPACT, 1).ok
             wait_for(app, path / "chat-held", "ready")
+            busy_reset = request(path, RESET, 1)
+            assert not busy_reset.ok and b"idle" in busy_reset.status and busy_reset.agent(1).busy
+            assert b"First message" in busy_reset.transcript
             until(lambda: b"Read [Running]\nnotes.txt\n" in request(path, GET, 1).transcript, "live tool call")
             live_before = request(path, GET, 1)
             assert live_before.transcript.rindex(b"\x1eAgent: Before the tool.") < live_before.transcript.rindex(b"\x1eTool: ")
@@ -353,7 +362,9 @@ def test_chat(work, display, state_home):
                 assert edited.ok and edited.id == edited.selected == 2 and edited.count == 4
                 assert summary.name == b"Primary agent" and summary.running
                 assert all(getattr(summary, key) == value for key, value in config.items())
-                assert edited.transcript == before.transcript and context_of(edited, 2) == (0, 0)
+                # Only another harness clears the conversation.
+                assert edited.transcript == (b"" if config is agy else before.transcript)
+                assert context_of(edited, 2) == (0, 0)
                 until(lambda: request(path, GET, 2).status == b"Ready", "edited agent ready")
                 prompt(path, 2, message, config["provider"] + b" turn " + turn + b": " + message)
                 expect_context(path, 2, *expected)
@@ -479,6 +490,24 @@ def test_chat(work, display, state_home):
             inputs = (path / f"mcp-input-{pid}.jsonl").read_text().splitlines()
             assert inputs.count('["compact", null]') == 3
             assert_no_registry_socket(path)
+
+            before = request(path, GET, 5)
+            count = len(launches(path))
+            old_session = session_open(path, count - 1)["session"]
+            # The client holds old history, so the delta must restart from zero.
+            cleared = request(path, RESET, 5, history_id=5, history_namespace=before.namespace_id,
+                              history_at=before.history_end, history_revision=before.history_revision)
+            assert cleared.ok and cleared.id == cleared.selected == 5 and cleared.agent(5).running
+            assert cleared.transcript == b"" and cleared.history_at == cleared.history_end == 0
+            assert cleared.history_revision == before.history_revision + 1
+            assert context_of(cleared, 5) == (0, 0) and cleared.agent(5).compact_threshold == 246
+            until(lambda: request(path, GET, 5).status == b"Ready", "ready after reset")
+            assert len(launches(path)) == count + 1
+            fresh = session_open(path, count)
+            assert not fresh["resume"] and fresh["session"] != old_session
+            prompt(path, 5, b"Start over", b"pi turn 1: Start over")
+            assert b"Do not loop" not in request(path, GET, 5).transcript
+            assert not request(path, RESET, 1).ok
 
             pids = [int(line.split()[1]) for line in launches(path)]
             send(app, f"unregister {CHAT_FIXTURE}\n")
