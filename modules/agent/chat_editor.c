@@ -393,7 +393,9 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
         e->blink_start = GetTime();
     }
     e->top = editor_clamp(e->top, 0, l->count - l->visible);
-    e->left = multiline ? 0 : editor_clamp(e->left, editor_clamp(col - l->columns, 0, col), col);
+    int end = multiline ? 0 : editor_column_at(text, l->rows[row].start, l->rows[row].end);
+    int max_left = end > l->columns ? end - l->columns : 0;  // Text that fits does not scroll.
+    e->left = multiline ? 0 : editor_clamp(e->left, editor_clamp(col - l->columns, 0, col), col < max_left ? col : max_left);
     e->highlight = approach(e->highlight, enabled && e->focused ? 1.0f : hover ? 0.45f : 0.0f, context->animation_step);
     context->over_field = hover;
 }
