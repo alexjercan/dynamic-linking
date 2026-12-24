@@ -415,9 +415,9 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
     if (clip.width <= 0 || clip.height <= 0) return;
     BeginScissorMode((int)clip.x, (int)clip.y, (int)clip.width, (int)clip.height);
     if (!*text) DrawTextEx(font, placeholder, (Vector2){x, y}, font.baseSize, 0,
-                           enabled ? clanker_gruber.muted : clanker_gruber.disabled);
+                           enabled ? context->colors.muted : context->colors.disabled);
     size_t start = editor_selection_start(e), end = editor_selection_end(e);
-    Color selection = ColorLerp(clanker_gruber.hover, clanker_gruber.selected, e->highlight);
+    Color selection = ColorLerp(context->colors.selection, context->colors.selection_strong, e->highlight);
     int cursor_row = editor_caret_row(l, e);
     double elapsed = GetTime() - e->blink_start;
     bool show_caret = enabled && e->focused &&
@@ -430,7 +430,7 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
             int cp = GetCodepointNext(text + pos, &bytes);
             if (pos >= start && pos < end) DrawRectangle(px, y - 1, context->cell_width, context->line_height, selection);
             DrawTextCodepoint(font, cp, (Vector2){px, y}, font.baseSize,
-                              enabled ? clanker_gruber.text : clanker_gruber.muted);
+                              enabled ? context->colors.text : context->colors.muted);
             pos += (size_t)bytes;
         }
         if (text[line.end] == '\n' && line.end >= start && line.end < end) {
@@ -438,7 +438,7 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
         }
         if (show_caret && row == cursor_row) {
             int col = editor_column_at(text, line.start, e->caret) - e->left;
-            DrawRectangle(x + col * context->cell_width, y - 1, editor_pixels(scale, 2), font.baseSize + 2, clanker_gruber.accent);
+            DrawRectangle(x + col * context->cell_width, y - 1, editor_pixels(scale, 2), font.baseSize + 2, context->colors.caret);
         }
     }
     EndScissorMode();
@@ -450,6 +450,6 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
         if (thumb < editor_pixels(scale, 8)) thumb = editor_pixels(scale, 8);
         float offset = (track - thumb) * e->top / (l->count - l->visible);
         DrawRectangleRec((Rectangle){r.x + r.width - editor_pixels(scale, 4), r.y + 2 + offset, editor_pixels(scale, 2), thumb},
-                         clanker_gruber.accent);
+                         context->colors.caret);
     }
 }

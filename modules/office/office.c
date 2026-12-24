@@ -5,8 +5,10 @@
 #include "../agent/state_writer.h"
 #include "office_map.h"
 #include "office_sim.h"
+#include "office_theme.h"
 #include "office_tooltip.h"
 #include "office_ui_bubble.h"
+#include "office_ui_clock.h"
 #include "office_ui_folder.h"
 #include "office_ui_monitor.h"
 
@@ -34,6 +36,10 @@
 #define SPEECH_FRAME_RATE 3
 /* The chair back covers the legs of a seated employee. */
 #define CHAIR_RISE 2
+/* The plate with the name of the agent, on top of its monitor. */
+#define PLATE_COLUMNS 16
+#define PLATE_PAD 4
+#define PLATE_DROP 6
 #define ERROR_TEXT_SIZE 20
 #define FONT_ERROR "Office could not load " CLANKER_FONT_PATH
 #define FOLDER_ERROR "Office could not open its folder. See the terminal."
@@ -142,6 +148,9 @@ static Office_Tooltip tooltip;  // Of this frame.
 static Texture2D textures[TEXTURE_COUNT];
 static bool tried_textures;
 static const char *failed_asset;
+static bool tried_themes, restored_theme;
+static const char *theme_error;
+static Rectangle nameplates[OFFICE_DESK_COUNT];  // Of the last frame, for tests. Empty for a free desk.
 
 static void unload_textures(void) {
     for (size_t i = 0; i < TEXTURE_COUNT; ++i) {
@@ -160,6 +169,7 @@ __attribute__((destructor)) void clanker_office_shutdown(void) {
     office_bubble_unload();
     office_monitor_close();
     office_folder_close();
+    office_clock_close();
     if (state == NULL) return;
     agent_namespaces_destroy(state->spaces);
     state_writer_stop();
@@ -265,12 +275,28 @@ static int prop_frame(const Office_Prop *prop) {
     }
 }
 
-static void draw_prop(Office_View view, const Office_Prop *prop) {
+/* Room text has the size of the window text, so that it stays readable at each scale. */
+static void draw_nameplate(const Office_UI *ui, Office_View view, const Office_Prop *desk) {
+    const char *name = state->sim.workers[desk->number - 1].info.name;
+    Rectangle area = office_view_area(view, desk->sprite), *plate = &nameplates[desk->number - 1];
+    int columns = office_ui_columns(name), pad = PLATE_PAD + ui->border;
+    if (columns > PLATE_COLUMNS) columns = PLATE_COLUMNS;
+    plate->width = columns * ui->editing.cell_width + 2 * pad;
+    plate->height = ui->editing.line_height + 2 * ui->border;
+    plate->x = (int)(area.x + (area.width - plate->width) / 2);
+    plate->y = area.y + PLATE_DROP * view.scale - plate->height;
+    office_ui_panel(ui, *plate, office_theme()->border);
+    office_ui_text(ui, name, (int)plate->x + pad, (int)plate->y + ui->border, columns, office_theme()->text);
+}
+
+static void draw_prop(const Office_UI *ui, Office_View view, const Office_Prop *prop) {
     draw_frame(view, TEXTURE_PROPS + prop->kind, prop_frame(prop),
                prop->sprite.x * OFFICE_TILE_SIZE, prop->sprite.y * OFFICE_TILE_SIZE);
     if (prop->kind == OFFICE_DESK) {
         draw_frame(view, TEXTURE_DESK_NUMBERS, prop->number - 1, prop->base.x * OFFICE_TILE_SIZE + 10,
                    prop->base.y * OFFICE_TILE_SIZE + 9);
+        nameplates[prop->number - 1] = (Rectangle){0};
+        if (state->sim.workers[prop->number - 1].info.id) draw_nameplate(ui, view, prop);
     }
 }
 
@@ -314,13 +340,13 @@ static void draw_lights(Office_View view) {
 }
 
 /* Draw row by row from the back, so that employees walk behind and in front of the props. */
-static void draw_room(Office_View view) {
+static void draw_room(const Office_UI *ui, Office_View view) {
     size_t count, seats, next = 0;
     const Office_Prop *props = office_map_props(&count);
     const Office_Spot *desks = office_map_spots(OFFICE_ZONE_DESKS, &seats);
     for (int bottom = 1; bottom <= OFFICE_HEIGHT; ++bottom) {
         for (; next < count && (props[next].sprite.y + props[next].sprite.height) * OFFICE_TILE_SIZE <= bottom; ++next)
-            draw_prop(view, &props[next]);
+            draw_prop(ui, view, &props[next]);
         for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
             if ((desks[i].tile.y + 1) * OFFICE_TILE_SIZE == bottom && !office_worker_seated(&state->sim.workers[i]))
                 draw_chair(view, i);
@@ -388,13 +414,10 @@ static void open_monitor(uint32_t folder, uint32_t desk) {
 static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
     Vector2 mouse = ui_mouse_position(), room;
-    bool free_mouse = mouse.y < ui->height && !office_monitor_desk() && !office_bubble_contains(mouse);
+    bool free_mouse = mouse.y < ui->height && !office_monitor_desk() && !office_clock_is_open() &&
+                      !office_bubble_contains(mouse);
     uint32_t folder = agent_namespaces_at(state->spaces, 0), open = office_bubble_agent();
-    Rectangle hire;
-    // A click that closes the bubble does nothing else.
-    uint32_t free_desk = office_monitor_hire_button(ui, &state->sim, free_mouse && !open, &hire);
-    if (free_desk) open_monitor(folder, free_desk);
-    if (!free_mouse || (!open && CheckCollisionPointRec(mouse, hire))) return;
+    if (!free_mouse) return;
     const Office_Prop *prop = office_view_prop(view, mouse);
     const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
     if (worker != NULL) {
@@ -411,7 +434,11 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     uint32_t clicked = worker != NULL ? worker->info.id : 0;
     // A second click on the same agent closes its bubble.
     if (open || clicked) office_bubble_open(state->spaces, folder, clicked != open ? clicked : 0);
-    if (!open && worker == NULL && prop != NULL && prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
+    // A click that closes the bubble does nothing else.
+    if (!open && worker == NULL && prop != NULL) {
+        if (prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
+        if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL);
+    }
     Office_Tile tile;
     if (worker != NULL) {
         TraceLog(LOG_INFO, "OFFICE: Clicked agent %u", clicked);
@@ -491,9 +518,14 @@ static void update(float delta_seconds) {
     chat_input_begin_frame();
     int height = GetScreenHeight() - host_bottom_inset;
     Office_View view = office_view_fit(GetScreenWidth(), height);
+    if (!tried_themes) {
+        tried_themes = true;
+        theme_error = office_themes_load();
+    }
     Office_UI *ui = office_ui_begin(view, height, delta_seconds);
     if (office_folder_is_open()) {
-        if (ui != NULL) choose_folder(ui);
+        if (theme_error != NULL) draw_error(theme_error);
+        else if (ui != NULL) choose_folder(ui);
         else draw_error(FONT_ERROR);
         return;
     }
@@ -511,17 +543,27 @@ static void update(float delta_seconds) {
         draw_error(office_error);
         return;
     }
+    if (theme_error != NULL) {
+        draw_error(theme_error);
+        return;
+    }
     if (ui == NULL) {
         draw_error(FONT_ERROR);
         return;
     }
+    if (!restored_theme) {
+        restored_theme = true;
+        const char *problem = office_clock_restore_theme(state->spaces);
+        if (problem != NULL) office_clock_open(problem);
+    }
     draw_ground(view);
     draw_lights(view);
-    draw_room(view);
+    draw_room(ui, view);
     handle_mouse(ui, view);
     draw_badges(view);
     office_bubble_update(ui, view, state->spaces, &state->sim);
     office_monitor_update(ui, state->spaces, &state->sim);
+    office_clock_update(ui, state->spaces);
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
 }
 

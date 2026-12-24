@@ -2,6 +2,7 @@
 
 #include "../agent/agent_todo.h"
 #include "../agent/platform.h"
+#include "office_theme.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -25,8 +26,8 @@ const char *office_agent_state(const Agent_Summary *agent) {
 }
 
 static Color state_color(const Agent_Summary *agent) {
-    return agent->failed || agent->waiting ? clanker_gruber.accent :
-           agent->busy || agent->background_active ? clanker_gruber.user_accent : clanker_gruber.muted;
+    return agent->failed || agent->waiting ? office_theme()->heading :
+           agent->busy || agent->background_active ? office_theme()->accent_border : office_theme()->muted;
 }
 
 __attribute__((format(printf, 3, 4)))
@@ -40,33 +41,33 @@ static void line(Office_Tooltip *tooltip, Color color, const char *format, ...) 
 }
 
 static void hidden_items(Office_Tooltip *tooltip, size_t count) {
-    if (count) line(tooltip, clanker_gruber.muted, "+%zu more", count);
+    if (count) line(tooltip, office_theme()->muted, "+%zu more", count);
 }
 
 static void context_line(Office_Tooltip *tooltip, const Agent_Summary *agent) {
     if (agent->context_capacity == 0 || agent->context_used == AGENT_CONTEXT_UNKNOWN) return;
-    line(tooltip, clanker_gruber.muted, "Context: %" PRIu64 "%% of %" PRIu64 "k tokens",
+    line(tooltip, office_theme()->muted, "Context: %" PRIu64 "%% of %" PRIu64 "k tokens",
          agent->context_used * 100 / agent->context_capacity, agent->context_capacity / 1000);
 }
 
 void office_tooltip_agent(Office_Tooltip *tooltip, const Office_Sim *sim, const Office_Worker *worker) {
     const Agent_Summary *agent = &worker->info;
     const Office_Worker *boss = agent->parent_id ? office_sim_worker(sim, agent->parent_id) : NULL;
-    line(tooltip, clanker_gruber.accent, "%s", agent->name);
+    line(tooltip, office_theme()->heading, "%s", agent->name);
     line(tooltip, state_color(agent), "%s", office_agent_state(agent));
-    if (boss != NULL) line(tooltip, clanker_gruber.text, "Reports to %s", boss->info.name);
-    else line(tooltip, clanker_gruber.text, "Reports to nobody");
-    line(tooltip, clanker_gruber.muted, "%s, %s, %s", agent->provider, agent->model, agent->thinking);
+    if (boss != NULL) line(tooltip, office_theme()->text, "Reports to %s", boss->info.name);
+    else line(tooltip, office_theme()->text, "Reports to nobody");
+    line(tooltip, office_theme()->muted, "%s, %s, %s", agent->provider, agent->model, agent->thinking);
 }
 
 static void desk(Office_Tooltip *tooltip, const Todo_Tree *todos, const Office_Worker *worker, int number) {
     const Agent_Summary *agent = &worker->info;
     if (!agent->id) {
-        line(tooltip, clanker_gruber.accent, "Desk %d", number);
-        line(tooltip, clanker_gruber.muted, "Free");
+        line(tooltip, office_theme()->heading, "Desk %d", number);
+        line(tooltip, office_theme()->muted, "Free");
         return;
     }
-    line(tooltip, clanker_gruber.accent, "Desk %d: %s", number, agent->name);
+    line(tooltip, office_theme()->heading, "Desk %d: %s", number, agent->name);
     line(tooltip, state_color(agent), "%s", office_agent_state(agent));
     size_t pending = 0;
     const Todo *current = NULL;
@@ -75,21 +76,21 @@ static void desk(Office_Tooltip *tooltip, const Todo_Tree *todos, const Office_W
         if (todo->status == TODO_IN_PROGRESS) current = todo;  // The last one is the deepest subtask.
         if (todo->status == TODO_PENDING) ++pending;
     }
-    if (current != NULL) line(tooltip, clanker_gruber.text, "Works on #%u %s", current->id, current->title);
-    if (pending) line(tooltip, clanker_gruber.text, "%zu more to-do%s", pending, pending == 1 ? "" : "s");
-    if (current == NULL && !pending) line(tooltip, clanker_gruber.muted, "No to-dos");
+    if (current != NULL) line(tooltip, office_theme()->text, "Works on #%u %s", current->id, current->title);
+    if (pending) line(tooltip, office_theme()->text, "%zu more to-do%s", pending, pending == 1 ? "" : "s");
+    if (current == NULL && !pending) line(tooltip, office_theme()->muted, "No to-dos");
     if (agent->background_active)
-        line(tooltip, clanker_gruber.text, "%u background job%s", agent->background_active, agent->background_active == 1 ? "" : "s");
+        line(tooltip, office_theme()->text, "%u background job%s", agent->background_active, agent->background_active == 1 ? "" : "s");
     context_line(tooltip, agent);
 }
 
 static void whiteboard(Office_Tooltip *tooltip, const Todo_Tree *todos, const Office_Sim *sim) {
     if (todos == NULL || todos->tasks.count == 0) {
-        line(tooltip, clanker_gruber.accent, "To-dos");
-        line(tooltip, clanker_gruber.muted, "The board is empty");
+        line(tooltip, office_theme()->heading, "To-dos");
+        line(tooltip, office_theme()->muted, "The board is empty");
         return;
     }
-    line(tooltip, clanker_gruber.accent, "To-dos: %u of %u done", todos->completed, todos->leaves);
+    line(tooltip, office_theme()->heading, "To-dos: %u of %u done", todos->completed, todos->leaves);
     size_t shown = 0, hidden = 0;
     for (const Todo *todo = NULL; (todo = todo_next(todos, todo, false)) != NULL;) {
         if (todo->status == TODO_COMPLETED || todo->status == TODO_CANCELLED) continue;
@@ -99,13 +100,13 @@ static void whiteboard(Office_Tooltip *tooltip, const Todo_Tree *todos, const Of
         }
         ++shown;
         const Office_Worker *worker = todo->assigned_to ? office_sim_worker(sim, todo->assigned_to) : NULL;
-        Color color = todo->status == TODO_IN_PROGRESS ? clanker_gruber.text :
-                      todo->status == TODO_BLOCKED ? clanker_gruber.accent : clanker_gruber.muted;
+        Color color = todo->status == TODO_IN_PROGRESS ? office_theme()->text :
+                      todo->status == TODO_BLOCKED ? office_theme()->heading : office_theme()->muted;
         line(tooltip, color, "%*s#%u %s: %s%s%s", (int)(2 * todo->depth), "", todo->id, todo_status_label(todo->status),
              worker != NULL ? worker->info.name : "", worker != NULL ? ", " : "", todo->title);
     }
     hidden_items(tooltip, hidden);
-    if (!shown) line(tooltip, clanker_gruber.muted, "All work is done");
+    if (!shown) line(tooltip, office_theme()->muted, "All work is done");
 }
 
 static bool job_active(Background_State state) {
@@ -122,7 +123,7 @@ const char *office_job_state(Background_State state) {
 }
 
 static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder, const Office_Sim *sim) {
-    line(tooltip, clanker_gruber.accent, "Background jobs");
+    line(tooltip, office_theme()->heading, "Background jobs");
     int64_t now = platform_monotonic_ms();
     size_t shown = 0, hidden = 0;
     // Active jobs first.
@@ -140,13 +141,13 @@ static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
                 }
                 ++shown;
                 int64_t seconds = view.duration_ms > 0 ? view.duration_ms / 1000 : 0;
-                line(tooltip, pass == 0 ? clanker_gruber.text : clanker_gruber.muted, "%s, %s, %" PRId64 "s: %s",
+                line(tooltip, pass == 0 ? office_theme()->text : office_theme()->muted, "%s, %s, %" PRId64 "s: %s",
                      agent->name, office_job_state(view.state), seconds, view.command);
             }
         }
     }
     hidden_items(tooltip, hidden);
-    if (!shown) line(tooltip, clanker_gruber.muted, "No jobs");
+    if (!shown) line(tooltip, office_theme()->muted, "No jobs");
 }
 
 void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
@@ -156,7 +157,11 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
     case OFFICE_DESK: desk(tooltip, todos, &sim->workers[prop->number - 1], prop->number); break;
     case OFFICE_WHITEBOARD: whiteboard(tooltip, todos, sim); break;
     case OFFICE_SERVER_RACK: server_rack(tooltip, spaces, folder, sim); break;
-    default: line(tooltip, clanker_gruber.accent, "%s", office_prop_name(prop->kind));
+    case OFFICE_CLOCK:
+        line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
+        line(tooltip, office_theme()->muted, "Click for the settings");
+        break;
+    default: line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
     }
 }
 
@@ -180,7 +185,7 @@ void office_tooltip_draw(const Office_UI *ui, Office_Tooltip *tooltip, Vector2 a
     bool below = at.y + POINTER_GAP + area.height <= ui->height - OFFICE_UI_MARGIN;
     area.y = keep_inside(below ? at.y + POINTER_GAP : at.y - POINTER_GAP - area.height, area.height, ui->height);
     tooltip->area = area;
-    office_ui_panel(ui, area, clanker_gruber.border);
+    office_ui_panel(ui, area, office_theme()->border);
     for (size_t i = 0; i < tooltip->count; ++i)
         office_ui_text(ui, tooltip->lines[i].text, area.x + OFFICE_UI_PAD,
                        area.y + OFFICE_UI_PAD + (int)i * ui->editing.line_height, columns, tooltip->lines[i].color);

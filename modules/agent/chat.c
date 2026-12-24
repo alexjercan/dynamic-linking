@@ -387,6 +387,10 @@ static void layout_chat(void) {
     sidebar_width = width <= NARROW_WIDTH ? NARROW_SIDEBAR_WIDTH :
                     width <= COMPACT_WIDTH ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
     chat_width = width - 2 * chat_margin - (sidebar_open ? sidebar_width : 0);
+    editing.colors = (Editor_Colors){
+        .text = clanker_gruber.text, .muted = clanker_gruber.muted, .disabled = clanker_gruber.disabled,
+        .caret = clanker_gruber.accent, .selection = clanker_gruber.hover, .selection_strong = clanker_gruber.selected,
+    };
     editing.line_height = BASE_LINE_HEIGHT;
     editing.cell_width = chat_cell_advance(chat_fonts[CHAT_TEXT_SIZE]);
 }

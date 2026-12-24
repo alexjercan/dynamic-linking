@@ -3,6 +3,7 @@
 #include "office_ui_folder.h"
 
 #include "../agent/platform.h"
+#include "office_theme.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -84,15 +85,15 @@ const char *office_folder_update(const Office_UI *ui) {
     int fixed = 2 * pad + 2 * line + 2 * button + 4 * GAP;
     int rows = clamp((ui->height - 2 * OFFICE_UI_MARGIN - fixed) / line, 1, PANEL_ROWS);
     Rectangle area = {(GetScreenWidth() - width) / 2, (ui->height - fixed - rows * line) / 2, width, fixed + rows * line};
-    office_ui_panel(ui, area, clanker_gruber.border);
+    office_ui_panel(ui, area, office_theme()->border);
 
     int x = (int)area.x + pad, y = (int)area.y + pad;
-    office_ui_text(ui, TITLE, x, y, inner / cell, clanker_gruber.accent);
+    office_ui_text(ui, TITLE, x, y, inner / cell, office_theme()->heading);
     y += line + GAP;
     int up_width = office_ui_button_width(ui, UP_LABEL);
     bool has_parent = platform_path_parent_length(folder.path, strlen(folder.path)) > 0;
     bool up = office_ui_button(ui, UP_LABEL, (Rectangle){x, y, up_width, button}, has_parent);
-    office_ui_text(ui, folder.path, x + up_width + GAP, y + ui->border, (inner - up_width - GAP) / cell, clanker_gruber.text);
+    office_ui_text(ui, folder.path, x + up_width + GAP, y + ui->border, (inner - up_width - GAP) / cell, office_theme()->text);
     y += button + GAP;
 
     if (folder.count) {
@@ -101,18 +102,18 @@ const char *office_folder_update(const Office_UI *ui) {
         if (movement) folder.top = clamp(folder.top, folder.selected - rows + 1, folder.selected);
         if (CheckCollisionPointRec(ui_mouse_position(), (Rectangle){x, y, inner, rows * line})) folder.top -= (int)ui_mouse_wheel();
         folder.top = clamp(folder.top, 0, clamp(last + 1 - rows, 0, last));
-    } else office_ui_text(ui, EMPTY_LABEL, x, y, inner / cell, clanker_gruber.muted);
+    } else office_ui_text(ui, EMPTY_LABEL, x, y, inner / cell, office_theme()->muted);
     int enter = folder.count && ui_key_pressed(KEY_RIGHT) ? folder.selected : -1;
     for (int i = folder.top; i < folder.top + rows && i <= last; ++i) {
         Rectangle row = {x, y + (i - folder.top) * line, inner, line};
         bool hover = CheckCollisionPointRec(ui_mouse_position(), row);
-        if (hover || i == folder.selected) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.surface);
+        if (hover || i == folder.selected) DrawRectangleRec(row, hover ? office_theme()->panel : office_theme()->panel);
         office_ui_text(ui, GetFileName(folder.files.paths[i]), x + GAP, (int)row.y, (inner - 2 * GAP) / cell,
-                       i == folder.selected ? clanker_gruber.accent : clanker_gruber.text);
+                       i == folder.selected ? office_theme()->heading : office_theme()->text);
         if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) enter = i;
     }
     y += rows * line + GAP;
-    if (folder.notice != NULL) office_ui_text(ui, folder.notice, x, y, inner / cell, clanker_gruber.accent);
+    if (folder.notice != NULL) office_ui_text(ui, folder.notice, x, y, inner / cell, office_theme()->heading);
     y += line + GAP;
     int open_width = office_ui_button_width(ui, OPEN_LABEL);
     bool open = office_ui_button(ui, OPEN_LABEL, (Rectangle){x + inner - open_width, y, open_width, button}, true);

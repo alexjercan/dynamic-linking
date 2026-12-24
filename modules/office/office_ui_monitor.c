@@ -5,6 +5,7 @@
 #include "../agent/chat_tool.h"
 #include "../agent/chat_transcript.h"
 #include "../agent/platform.h"
+#include "office_theme.h"
 #include "office_tooltip.h"
 
 #include <inttypes.h>
@@ -14,9 +15,6 @@
 /* Largest size in text cells. */
 #define SCREEN_COLUMNS 116
 #define SCREEN_ROWS 27
-#define DIM_ALPHA 0.6f
-#define SCANLINE_ALPHA 0.12f
-#define SCANLINE_STEP 3
 #define GAP 6
 #define FIELD_PAD 4
 #define PROMPT_ROWS 5
@@ -31,9 +29,6 @@
 
 #define CUT_START "(The start of the output is not shown.)\n"
 #define CUT_END "\n(The rest of the output is not shown.)"
-
-static const Color bezel = {0xb8, 0xb0, 0x9a, 255}, bezel_shadow = {0x7c, 0x75, 0x65, 255};
-static const Color lamp_on = {0x73, 0xc9, 0x36, 255}, failure = {0xf4, 0x38, 0x41, 255};
 
 typedef enum { PAGE_ACTIVITY, PAGE_SETTINGS } Page;
 typedef enum { MENU_NONE, MENU_PARENT, MENU_HARNESS, MENU_MODEL, MENU_PROMPT } Menu;
@@ -477,8 +472,8 @@ static bool field(Office_UI *ui, const char *name, Editor *editor, char *value, 
     if (monitor.accept) editor_update(&ui->editing, editor, (Text_Buffer){.fixed = value, .capacity = capacity}, &layout,
                                       (int)area.y, (int)area.width, true, false, NULL);
     else editor_layout(&ui->editing, &layout, value, (int)area.y, (int)area.width, false, NULL);
-    DrawRectangleRec(area, clanker_gruber.bg);
-    DrawRectangleLinesEx(area, 1, editor->focused ? clanker_gruber.accent : clanker_gruber.border);
+    DrawRectangleRec(area, office_theme()->input);
+    DrawRectangleLinesEx(area, 1, editor->focused ? office_theme()->border_active : office_theme()->border);
     editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, value, placeholder, true);
     editor_free_layout(&layout);
     return editor->focused;
@@ -494,8 +489,8 @@ static void text_area(Office_UI *ui, const char *name, Editor *editor, char *val
     Text_Buffer buffer = {.fixed = value, .capacity = capacity, .read_only = read_only, .enter_inserts_newline = true};
     if (monitor.accept) editor_update(&ui->editing, editor, buffer, &layout, bottom, width, true, true, NULL);
     else editor_layout(&ui->editing, &layout, shown, bottom, width, true, NULL);
-    DrawRectangleRec(area, clanker_gruber.bg);
-    DrawRectangleLinesEx(area, 1, editor->focused && !read_only ? clanker_gruber.accent : clanker_gruber.border);
+    DrawRectangleRec(area, office_theme()->input);
+    DrawRectangleLinesEx(area, 1, editor->focused && !read_only ? office_theme()->border_active : office_theme()->border);
     editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, shown, placeholder, true);
     editor_free_layout(&layout);
 }
@@ -504,7 +499,7 @@ static void scroll_bar(Rectangle area, int first, int visible, int count) {
     if (count <= visible) return;
     float height = area.height * visible / count;
     DrawRectangleRec((Rectangle){area.x + area.width - 3, area.y + (area.height - height) * first / (count - visible), 3, height},
-                     clanker_gruber.border);
+                     office_theme()->border);
 }
 
 /* Scroll rows with the wheel. Returns the number of visible rows. */
@@ -517,12 +512,12 @@ static int scroll_rows(Rectangle area, int row_height, int count, int *first) {
 
 static void select_box(Office_UI *ui, const char *name, const char *value, Rectangle area, Menu menu, bool enabled) {
     bool open = monitor.form.menu == menu;
-    DrawRectangleRec(area, clanker_gruber.bg);
-    DrawRectangleLinesEx(area, 1, open || (enabled && inside(area)) ? clanker_gruber.accent : clanker_gruber.border);
+    DrawRectangleRec(area, office_theme()->input);
+    DrawRectangleLinesEx(area, 1, open || (enabled && inside(area)) ? office_theme()->border_active : office_theme()->border);
     text(ui, value, (Rectangle){area.x + FIELD_PAD, area.y, area.width - 3 * ui->editing.cell_width, area.height},
-         enabled || open ? clanker_gruber.text : clanker_gruber.muted);
+         enabled || open ? office_theme()->text : office_theme()->muted);
     if (enabled || open) text(ui, open ? "^" : "v", (Rectangle){area.x + area.width - 2 * ui->editing.cell_width, area.y,
-                                                                ui->editing.cell_width, area.height}, clanker_gruber.muted);
+                                                                ui->editing.cell_width, area.height}, office_theme()->muted);
     if (enabled && clicked(name, NULL, area)) {
         monitor.form.menu = menu;
         monitor.form.menu_scroll = 0;
@@ -612,7 +607,7 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     clip = popup;
     info.control_count = 0;
     scroll_rows((Rectangle){popup.x, popup.y, popup.width, shown * row_height}, row_height, (int)count, &form->menu_scroll);
-    DrawRectangleRec(popup, clanker_gruber.panel);
+    DrawRectangleRec(popup, office_theme()->screen);
     size_t picked = count;
     for (size_t i = form->menu_scroll; i < count && (int)i < form->menu_scroll + shown; ++i) {
         Rectangle row = {popup.x + 1, popup.y + 1 + ((int)i - form->menu_scroll) * row_height, popup.width - 2, row_height};
@@ -625,13 +620,13 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
         case MENU_PROMPT: prompt_choice(project, i, &name, &value); break;
         }
         bool hover = inside(row);
-        if (hover) DrawRectangleRec(row, clanker_gruber.hover);
+        if (hover) DrawRectangleRec(row, office_theme()->panel);
         text(ui, name, (Rectangle){row.x + FIELD_PAD, row.y, row.width - 2 * FIELD_PAD, row.height},
-             hover ? clanker_gruber.accent : clanker_gruber.text);
+             hover ? office_theme()->heading : office_theme()->text);
         if (clicked("Choice", name, row)) picked = i;
     }
     scroll_bar(popup, form->menu_scroll, shown, (int)count);
-    DrawRectangleLinesEx(popup, 1, clanker_gruber.accent);
+    DrawRectangleLinesEx(popup, 1, office_theme()->border_active);
     if (picked < count) {
         const char *name, *value;
         switch (form->menu) {
@@ -651,7 +646,7 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
 static void toggle_box(const Office_UI *ui, const char *name, bool *value, Rectangle area) {
     bool hover = inside(area);
     text(ui, TextFormat("[%c] %s", *value ? 'x' : ' ', name), area,
-         hover ? clanker_gruber.accent : *value ? clanker_gruber.text : clanker_gruber.muted);
+         hover ? office_theme()->heading : *value ? office_theme()->text : office_theme()->muted);
     if (clicked(name, NULL, area)) *value = !*value;
 }
 
@@ -670,17 +665,17 @@ static void draw_skills(Office_UI *ui, Rectangle area) {
         if (attached_and_missing(i)) ids[count++] = form->skills.ids[i];
     missing = count;
     for (size_t i = 0; i < skill_count; ++i) ids[count++] = skills[i].id;
-    DrawRectangleRec(area, clanker_gruber.bg);
-    DrawRectangleLinesEx(area, 1, clanker_gruber.border);
+    DrawRectangleRec(area, office_theme()->input);
+    DrawRectangleLinesEx(area, 1, office_theme()->border);
     Rectangle rows = {area.x + FIELD_PAD, area.y + 1, area.width - 2 * FIELD_PAD, area.height - 2};
     int height = ui->editing.line_height, visible = scroll_rows(rows, height, (int)count, &form->skill_scroll);
-    if (!count) text(ui, "No skills found", (Rectangle){rows.x, rows.y, rows.width, height}, clanker_gruber.muted);
+    if (!count) text(ui, "No skills found", (Rectangle){rows.x, rows.y, rows.width, height}, office_theme()->muted);
     const char *toggled = NULL;
     for (size_t i = form->skill_scroll; i < count && (int)i < form->skill_scroll + visible; ++i) {
         Rectangle row = {rows.x, rows.y + ((int)i - form->skill_scroll) * height, rows.width, height};
         bool on = agent_skill_set_has(&form->skills, ids[i]);
         text(ui, TextFormat("[%c] %s%s", on ? 'x' : ' ', ids[i], i < missing ? " (file is missing)" : ""), row,
-             i < missing ? failure : inside(row) ? clanker_gruber.accent : on ? clanker_gruber.text : clanker_gruber.muted);
+             i < missing ? office_theme()->danger_border : inside(row) ? office_theme()->heading : on ? office_theme()->text : office_theme()->muted);
         if (clicked("Skill", ids[i], row)) toggled = ids[i];
     }
     scroll_bar(area, form->skill_scroll, visible, (int)count);
@@ -697,9 +692,9 @@ static void draw_avatars(const Office_UI *ui, Rectangle row) {
     for (uint32_t i = 0; i < AGENT_OFFICE_AVATARS; ++i) {
         Rectangle box = {row.x + i * step, row.y, size, size};
         bool chosen = monitor.form.avatar == i + 1;
-        DrawRectangleRec(box, chosen ? clanker_gruber.selected : clanker_gruber.surface);
+        DrawRectangleRec(box, chosen ? office_theme()->accent : office_theme()->panel);
         monitor.host->portrait(i + 1, box);
-        DrawRectangleLinesEx(box, chosen ? ui->border : 1, chosen || inside(box) ? clanker_gruber.accent : clanker_gruber.border);
+        DrawRectangleLinesEx(box, chosen ? ui->border : 1, chosen || inside(box) ? office_theme()->border_active : office_theme()->border);
         if (clicked("Avatar", numbers[i], box)) monitor.form.avatar = i + 1;
     }
 }
@@ -713,12 +708,12 @@ static void draw_thinking(const Office_UI *ui, Rectangle row) {
         Rectangle box = {row.x + (int)(i * step), row.y, (int)step - 2, row.height};
         const char *label = agent_thinking_label(harness->levels[i]);
         bool chosen = form->thinking == i;
-        DrawRectangleRec(box, chosen ? clanker_gruber.selected : clanker_gruber.surface);
-        if (chosen || inside(box)) DrawRectangleLinesEx(box, 1, clanker_gruber.accent);
+        DrawRectangleRec(box, chosen ? office_theme()->accent : office_theme()->panel);
+        if (chosen || inside(box)) DrawRectangleLinesEx(box, 1, office_theme()->border_active);
         int width = office_ui_columns(label) * ui->editing.cell_width;
         if (width > box.width) width = (int)box.width;
         text(ui, label, (Rectangle){box.x + (int)(box.width - width) / 2, box.y, width, box.height},
-             chosen ? clanker_gruber.accent : clanker_gruber.text);
+             chosen ? office_theme()->heading : office_theme()->text);
         if (clicked("Thinking", label, box)) form->thinking = i;
     }
 }
@@ -731,7 +726,7 @@ typedef struct {
 
 static Rectangle next_row(Column *column, const char *label, float height) {
     int line = column->ui->editing.line_height;
-    text(column->ui, label, (Rectangle){column->x, column->y, column->width, line}, clanker_gruber.muted);
+    text(column->ui, label, (Rectangle){column->x, column->y, column->width, line}, office_theme()->muted);
     Rectangle area = {column->x, column->y + line, column->width, height};
     column->y += line + height + GAP;
     return area;
@@ -807,22 +802,22 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
 static void draw_context(const Office_UI *ui, const Agent_Summary *agent, Rectangle row) {
     char value[80];
     double percent = agent_context_text(value, sizeof value, agent);
-    Color color = percent >= CONTEXT_HIGH ? failure : percent >= CONTEXT_WARNING ? clanker_gruber.accent : lamp_on;
+    Color color = percent >= CONTEXT_HIGH ? office_theme()->danger_border : percent >= CONTEXT_WARNING ? office_theme()->heading : office_theme()->led;
     int cell = ui->editing.cell_width, label = 8 * cell, value_width = office_ui_columns(value) * cell;
-    text(ui, "Context", (Rectangle){row.x, row.y, label, row.height}, clanker_gruber.muted);
+    text(ui, "Context", (Rectangle){row.x, row.y, label, row.height}, office_theme()->muted);
     Rectangle bar = {row.x + label, row.y + row.height / 2 - 4, row.width - label - value_width - 2 * GAP, 8};
     if (bar.width > 0) {
-        DrawRectangleRec(bar, clanker_gruber.surface);
+        DrawRectangleRec(bar, office_theme()->panel);
         // Blocks, as on an old terminal.
         int blocks = (int)bar.width / 8, filled = percent >= 100 ? blocks : (int)(blocks * percent / 100 + 0.5);
         for (int i = 0; i < filled; ++i) DrawRectangle((int)bar.x + i * 8, (int)bar.y, 6, 8, color);
     }
-    text(ui, value, (Rectangle){row.x + row.width - value_width, row.y, value_width, row.height}, clanker_gruber.text);
+    text(ui, value, (Rectangle){row.x + row.width - value_width, row.y, value_width, row.height}, office_theme()->text);
 }
 
 static Color tool_color(Agent_Tool_State state) {
-    return state == AGENT_TOOL_FAILED ? failure : state == AGENT_TOOL_RUNNING ? clanker_gruber.accent :
-           state == AGENT_TOOL_COMPLETE ? lamp_on : clanker_gruber.muted;
+    return state == AGENT_TOOL_FAILED ? office_theme()->danger_border : state == AGENT_TOOL_RUNNING ? office_theme()->heading :
+           state == AGENT_TOOL_COMPLETE ? office_theme()->led : office_theme()->muted;
 }
 
 static void select_detail(Selection selection, uint64_t id) {
@@ -833,10 +828,10 @@ static void select_detail(Selection selection, uint64_t id) {
 
 static Rectangle list_frame(Office_UI *ui, const char *title, Rectangle area) {
     int line = ui->editing.line_height;
-    text(ui, title, (Rectangle){area.x, area.y, area.width, line}, clanker_gruber.muted);
+    text(ui, title, (Rectangle){area.x, area.y, area.width, line}, office_theme()->muted);
     Rectangle box = {area.x, area.y + line, area.width, area.height - line};
-    DrawRectangleRec(box, clanker_gruber.bg);
-    DrawRectangleLinesEx(box, 1, clanker_gruber.border);
+    DrawRectangleRec(box, office_theme()->input);
+    DrawRectangleLinesEx(box, 1, office_theme()->border);
     return (Rectangle){box.x + 2, box.y + 2, box.width - 4, box.height - 4};
 }
 
@@ -845,20 +840,20 @@ static void draw_tools(Office_UI *ui, Rectangle area) {
     Rectangle rows = list_frame(ui, TextFormat("Tool calls (%d), newest first", count), area);
     int visible = scroll_rows(rows, line, count, &monitor.tool_scroll);
     const Tool_Row *selected = selected_tool(), *tools = (const Tool_Row *)monitor.tools.items;
-    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, clanker_gruber.muted);
+    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, office_theme()->muted);
     for (int i = monitor.tool_scroll; i < count && i < monitor.tool_scroll + visible; ++i) {
         const Tool_Row *tool = &tools[count - 1 - i];
         Chat_Message message = tool_message(tool);
         Rectangle row = {rows.x, rows.y + (i - monitor.tool_scroll) * line, rows.width, line};
-        if (tool == selected) DrawRectangleRec(row, clanker_gruber.selected);
-        else if (inside(row)) DrawRectangleRec(row, clanker_gruber.hover);
+        if (tool == selected) DrawRectangleRec(row, office_theme()->accent);
+        else if (inside(row)) DrawRectangleRec(row, office_theme()->panel);
         DrawRectangle((int)row.x + 3, (int)row.y + line / 2 - 3, 6, 6, tool_color(message.tool_state));
         float x = row.x + 2 * cell, end = row.x + row.width - cell;
         int name = office_ui_columns(TextFormat("%.*s", (int)message.tool_name.len, (const char *)message.tool_name.str)) * cell;
         if (name > end - x) name = (int)(end - x);
-        text_slice(ui, message.tool_name, (Rectangle){x, row.y, name, line}, clanker_gruber.text);
+        text_slice(ui, message.tool_name, (Rectangle){x, row.y, name, line}, office_theme()->text);
         x += name + cell;
-        if (x < end) text_slice(ui, message.preview, (Rectangle){x, row.y, end - x, line}, clanker_gruber.muted);
+        if (x < end) text_slice(ui, message.preview, (Rectangle){x, row.y, end - x, line}, office_theme()->muted);
         if (clicked("Tool", NULL, row)) select_detail(i == 0 ? SELECT_NEWEST : SELECT_TOOL, tool->serial);
     }
     scroll_bar(rows, monitor.tool_scroll, visible, count);
@@ -872,7 +867,7 @@ static void draw_jobs(Office_UI *ui, Agent_Namespaces *spaces, const Background_
     info.jobs = (size_t)count;
     Rectangle rows = list_frame(ui, TextFormat("Background jobs (%d), newest first", count), area);
     int visible = scroll_rows(rows, line, count, &monitor.job_scroll);
-    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, clanker_gruber.muted);
+    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, office_theme()->muted);
     int64_t now = platform_monotonic_ms();
     uint32_t act_on = 0;
     bool stop = false;
@@ -880,9 +875,9 @@ static void draw_jobs(Office_UI *ui, Agent_Namespaces *spaces, const Background_
         Background_Job_View job = background_job_view(jobs[count - 1 - i], now);
         Rectangle row = {rows.x, rows.y + (i - monitor.job_scroll) * line, rows.width, line};
         bool active = job.state < BACKGROUND_DONE;
-        if (monitor.selection == SELECT_JOB && monitor.selected == job.id) DrawRectangleRec(row, clanker_gruber.selected);
-        else if (inside(row)) DrawRectangleRec(row, clanker_gruber.hover);
-        Color color = active ? clanker_gruber.accent : job.state == BACKGROUND_DONE && !(job.has_exit_code && job.exit_code) ? lamp_on : failure;
+        if (monitor.selection == SELECT_JOB && monitor.selected == job.id) DrawRectangleRec(row, office_theme()->accent);
+        else if (inside(row)) DrawRectangleRec(row, office_theme()->panel);
+        Color color = active ? office_theme()->heading : job.state == BACKGROUND_DONE && !(job.has_exit_code && job.exit_code) ? office_theme()->led : office_theme()->danger_border;
         DrawRectangle((int)row.x + 3, (int)row.y + line / 2 - 3, 6, 6, color);
         const char *label = active ? "Stop" : "Remove";
         int width = (office_ui_columns(label) + 1) * cell;
@@ -890,9 +885,9 @@ static void draw_jobs(Office_UI *ui, Agent_Namespaces *spaces, const Background_
         bool can_act = !active || job.state == BACKGROUND_RUNNING;
         int64_t seconds = job.duration_ms > 0 ? job.duration_ms / 1000 : 0;
         text(ui, TextFormat("#%u %s %" PRId64 "s  %s", job.id, office_job_state(job.state), seconds, job.command),
-             (Rectangle){row.x + 2 * cell, row.y, action.x - row.x - 3 * cell, line}, clanker_gruber.text);
+             (Rectangle){row.x + 2 * cell, row.y, action.x - row.x - 3 * cell, line}, office_theme()->text);
         if (can_act) {
-            text(ui, label, action, inside(action) ? clanker_gruber.accent : clanker_gruber.muted);
+            text(ui, label, action, inside(action) ? office_theme()->heading : office_theme()->muted);
             if (clicked(active ? "Stop job" : "Remove job", NULL, action)) {
                 act_on = job.id;
                 stop = active;
@@ -923,7 +918,7 @@ static void draw_activity(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     const char *detail = detail_text(agent_namespaces_background(spaces, monitor.folder, monitor.agent));
     float x = left.x + left.width + GAP;
     text(ui, monitor.selection == SELECT_NEWEST ? "Details of the newest call" : "Details", (Rectangle){x, area.y, area.x + area.width - x, line},
-         clanker_gruber.muted);
+         office_theme()->muted);
     // The text can become shorter while a part of it is selected.
     size_t length = strlen(detail);
     if (monitor.detail_edit.caret > length || monitor.detail_edit.anchor > length) monitor.detail_edit = (Editor){0};
@@ -935,32 +930,11 @@ static void draw_activity(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
 
 /* Frame */
 
-static Rectangle draw_case(const Office_UI *ui) {
-    int rim = 5 * ui->border, cell = ui->editing.cell_width, line = ui->editing.line_height;
-    int chin = line + 2 * ui->border;
-    float width = GetScreenWidth() - 2 * OFFICE_UI_MARGIN, height = ui->height - 2 * OFFICE_UI_MARGIN;
-    if (width > SCREEN_COLUMNS * cell + 2 * rim) width = SCREEN_COLUMNS * cell + 2 * rim;
-    if (height > SCREEN_ROWS * line + rim + chin) height = SCREEN_ROWS * line + rim + chin;
-    Rectangle outer = {(int)(GetScreenWidth() - width) / 2, (int)(ui->height - height) / 2, width, height};
-    DrawRectangle(0, 0, GetScreenWidth(), ui->height, Fade(BLACK, DIM_ALPHA));
-    office_ui_panel(ui, outer, bezel_shadow);
-    DrawRectangleRec((Rectangle){outer.x + ui->border, outer.y + ui->border, width - 2 * ui->border, height - 2 * ui->border}, bezel);
-    Rectangle screen = {outer.x + rim, outer.y + rim, width - 2 * rim, height - rim - chin};
-    DrawRectangleRec((Rectangle){screen.x - ui->border, screen.y - ui->border, screen.width + 2 * ui->border, screen.height + 2 * ui->border},
-                     bezel_shadow);
-    DrawRectangleRec(screen, clanker_gruber.panel);
-    int middle = (int)(outer.y + height - (chin + ui->border) / 2);
-    office_ui_text(ui, TextFormat("CLANKER PC  DESK %u", monitor.desk), (int)screen.x, middle - line / 2, SCREEN_COLUMNS, bezel_shadow);
-    DrawRectangle((int)(screen.x + screen.width) - 4 * ui->border, middle - ui->border, 4 * ui->border, 2 * ui->border, lamp_on);
-    info.area = outer;
-    return screen;
-}
-
 static bool tab(const Office_UI *ui, const char *label, Rectangle area, bool active) {
     bool hover = inside(area);
-    if (active || hover) DrawRectangleRec(area, active ? clanker_gruber.selected : clanker_gruber.hover);
+    if (active || hover) DrawRectangleRec(area, active ? office_theme()->accent : office_theme()->panel);
     text(ui, label, (Rectangle){area.x + ui->editing.cell_width, area.y, area.width - ui->editing.cell_width, area.height},
-         active ? clanker_gruber.accent : clanker_gruber.text);
+         active ? office_theme()->heading : office_theme()->text);
     return clicked(label, NULL, area);
 }
 
@@ -985,14 +959,14 @@ static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle sc
     }
     float x = portrait.x + portrait.width + cell, width = right - x;
     if (agent) {
-        text(ui, TextFormat("%s, %s", agent->name, office_agent_state(agent)), (Rectangle){x, screen.y, width, line}, clanker_gruber.accent);
+        text(ui, TextFormat("%s, %s", agent->name, office_agent_state(agent)), (Rectangle){x, screen.y, width, line}, office_theme()->heading);
         size_t harness = agent_harness_index(agent->provider);
         text(ui, TextFormat("%s, %s, %s", harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider,
                             agent->model, agent_thinking_label(agent->thinking)),
-             (Rectangle){x, screen.y + line, width, line}, clanker_gruber.muted);
+             (Rectangle){x, screen.y + line, width, line}, office_theme()->muted);
     } else {
-        text(ui, "Hire an agent", (Rectangle){x, screen.y, width, line}, clanker_gruber.accent);
-        text(ui, TextFormat("Desk %u is free", monitor.desk), (Rectangle){x, screen.y + line, width, line}, clanker_gruber.muted);
+        text(ui, "Hire an agent", (Rectangle){x, screen.y, width, line}, office_theme()->heading);
+        text(ui, TextFormat("Desk %u is free", monitor.desk), (Rectangle){x, screen.y + line, width, line}, office_theme()->muted);
     }
     return height;
 }
@@ -1011,7 +985,7 @@ static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Office_Si
     Form *form = &monitor.form;
     float right = row.x + row.width;
     const char *message = monitor.notice;
-    Color color = monitor.notice_good ? lamp_on : failure;
+    Color color = monitor.notice_good ? office_theme()->heading : office_theme()->danger_border;
     bool close = false;
     if (!agent) {
         if (button(ui, "Hire", from_right(ui, &right, row.y, "Hire"), true)) close = submit(spaces);
@@ -1028,7 +1002,7 @@ static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Office_Si
         if (button(ui, "Keep", from_right(ui, &right, row.y, "Keep"), true)) form->confirm_fire = false;
         message = !below ? TextFormat("Fire %s? This deletes its chat.", agent->name) :
                   TextFormat("Fire %s and %zu agent%s below it? This deletes their chats.", agent->name, below, below == 1 ? "" : "s");
-        color = failure;
+        color = office_theme()->danger_border;
     } else {
         if (button(ui, "Save", from_right(ui, &right, row.y, "Save"), true)) submit(spaces);
         Rectangle fire = from_right(ui, &right, row.y, "Fire...");
@@ -1036,7 +1010,7 @@ static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Office_Si
             form->confirm_fire = true;
             say("", true);
         }
-        DrawRectangleLinesEx(fire, 1, failure);
+        DrawRectangleLinesEx(fire, 1, office_theme()->danger_border);
     }
     if (close) return true;
     text(ui, message, (Rectangle){row.x, row.y, right - row.x, row.height}, color);
@@ -1060,7 +1034,10 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     // Escape closes an open menu first.
     bool closed = monitor.accept && monitor.form.menu == MENU_NONE && ui_key_pressed(KEY_ESCAPE);
 
-    Rectangle screen = draw_case(ui), content = {screen.x + GAP, screen.y + GAP, screen.width - 2 * GAP, screen.height - 2 * GAP};
+    Office_UI_Case box = office_ui_case(ui, TextFormat("CLANKER PC  DESK %u", monitor.desk),
+                                        SCREEN_COLUMNS * ui->editing.cell_width, SCREEN_ROWS * ui->editing.line_height);
+    info.area = box.outer;
+    Rectangle screen = box.screen, content = {screen.x + GAP, screen.y + GAP, screen.width - 2 * GAP, screen.height - 2 * GAP};
     clip = screen;
     // A menu covers the other controls.
     monitor.accept = monitor.accept && monitor.form.menu == MENU_NONE;
@@ -1080,17 +1057,7 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
         say(*ui->editing.notice, false);
         *ui->editing.notice = NULL;
     }
-    for (int y = (int)screen.y; y < screen.y + screen.height; y += SCANLINE_STEP)
-        DrawRectangle((int)screen.x, y, (int)screen.width, 1, Fade(BLACK, SCANLINE_ALPHA));
+    office_ui_scanlines(ui, screen);
     info.notice = monitor.notice;
     monitor.fresh = false;
-}
-
-uint32_t office_monitor_hire_button(const Office_UI *ui, const Office_Sim *sim, bool enabled, Rectangle *area) {
-    static const char label[] = "+ Hire";
-    uint32_t desk = 0;
-    for (uint32_t i = OFFICE_DESK_COUNT; i > 0; --i)
-        if (!sim->workers[i - 1].info.id) desk = i;
-    *area = (Rectangle){OFFICE_UI_MARGIN, OFFICE_UI_MARGIN, office_ui_button_width(ui, label), office_ui_button_height(ui)};
-    return office_ui_button(ui, label, *area, enabled && desk) ? desk : 0;
 }

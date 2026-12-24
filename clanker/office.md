@@ -55,6 +55,30 @@ smaller than 960 x 512 shows the center of the room at 1x.
 the spots where agents stand or sit. It also converts screen points to tiles
 and props.
 
+A plate on the monitor of each taken desk shows the name of its agent. A name
+longer than 16 characters is cut.
+
+## Settings and themes
+
+Click the clock on the wall to open the settings. Click a color theme, or use
+Up and Down. All windows and the desk plates change at once. Escape, **X**, or a
+click outside closes the settings. The office saves the theme ID in the file
+`theme` of its state folder, so each folder can have its own theme.
+
+Each file in `assets/office/themes/` is a theme. The file name without `.json` is
+its ID, and `name` is the text in the settings. `colors` needs all keys of
+`OFFICE_THEME_COLORS` in `office_theme.h`, as `#rrggbb` or `#rrggbbaa`. To add a
+theme, copy a file, change it, and restart the loader. There can be 16 themes. A
+saved change to a file that is already in the list shows in the open window.
+
+The default is `warm-amber`. A theme with a missing, unknown, or bad color is an
+error in place of the room. If the saved theme does not exist, the settings open
+with a message and the default colors.
+
+`office_theme()` returns the selected colors. Use it for all windows of the
+Office. `office_ui_case` in `office_ui.c` draws the computer around a screen, and
+`office_ui_scanlines` draws the lines over it.
+
 ## What the employees do
 
 An agent never moves its employee. `office_sim.c` finds the place from the state
@@ -101,6 +125,7 @@ window. `office_tooltip.c` writes the text.
 | Desk | The agent, its state, its current to-do, its jobs, and its context use |
 | Server rack | Background jobs of all agents, active ones first |
 | Employee | Name, state, boss, harness, model, and thinking level |
+| Clock | How to open the settings |
 | Other prop | Name |
 
 ## Chat bubble
@@ -133,8 +158,7 @@ buttons for all windows of the Office.
 Click a desk to open its computer. Press Escape or **X** to close it. The
 computer and the chat bubble are never open at the same time.
 
-**Hire.** A free desk opens the hire form. The **+ Hire** button opens it for
-the first free desk. Set the name, who the agent reports to, its look, harness,
+**Hire.** A free desk opens the hire form. Set the name, who the agent reports to, its look, harness,
 model, thinking level, instructions, skills, the token count for auto-compact,
 and auto-claim of to-dos. The models are those of Clanker, from
 `$XDG_STATE_HOME/clanker/models.json`. A preset replaces the instructions.
@@ -257,14 +281,16 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
 The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
 the chat bubble, and the fifth one checks the computer. These three use fake CLIs
-of all five harnesses. The last one checks the standalone program, its folder
+of all five harnesses. The sixth one checks the themes, the settings, and the
+names on the desks. The last one checks the standalone program, its folder
 window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last four tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last five tests. This needs ImageMagick.

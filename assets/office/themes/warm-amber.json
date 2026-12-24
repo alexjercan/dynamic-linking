@@ -1,0 +1,33 @@
+{
+  "name": "Warm Amber CRT",
+  "colors": {
+    "casing": "#cfc3ab",
+    "casing_light": "#eae1ce",
+    "casing_dark": "#8f846d",
+    "casing_shadow": "#494235",
+    "bezel": "#2a241f",
+    "bezel_inner": "#16110c",
+    "screen": "#17110a",
+    "panel": "#22190f",
+    "input": "#100b06",
+    "border": "#634824",
+    "border_active": "#fbbf24",
+    "text": "#ffebc2",
+    "muted": "#b58d52",
+    "heading": "#fcd34d",
+    "accent": "#3f2b11",
+    "accent_border": "#fbbf24",
+    "accent_text": "#fffbeb",
+    "button": "#2c2012",
+    "button_border": "#7d5b2d",
+    "primary": "#543813",
+    "primary_border": "#fbbf24",
+    "primary_text": "#ffffff",
+    "danger": "#3d1414",
+    "danger_border": "#f87171",
+    "danger_text": "#fecaca",
+    "danger_solid": "#b91c1c",
+    "led": "#fbbf24",
+    "scanline": "#00000038"
+  }
+}

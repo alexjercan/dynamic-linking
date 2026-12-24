@@ -1,6 +1,7 @@
 #include "office_ui_bubble.h"
 
 #include "../agent/chat_markdown.h"
+#include "office_theme.h"
 #include "office_tooltip.h"
 
 #include <stdlib.h>
@@ -343,17 +344,17 @@ static void layout_messages(const Office_UI *ui, int width) {
 static void draw_glyph(const Office_UI *ui, Markdown_Glyph glyph, int x, int y, int right) {
     int cell = ui->editing.cell_width, line = ui->editing.line_height, size = ui->font.baseSize;
     if (glyph.style & MARKDOWN_CODE_ROW) {
-        DrawRectangle(x, y, right - x, line, clanker_gruber.bg);
+        DrawRectangle(x, y, right - x, line, office_theme()->input);
         return;
     }
     if (glyph.style & MARKDOWN_RULE) {
-        DrawRectangle(x, y + line / 2, right - x, 1, clanker_gruber.border);
+        DrawRectangle(x, y + line / 2, right - x, 1, office_theme()->border);
         return;
     }
-    Color color = glyph.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? clanker_gruber.accent :
-                  glyph.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? clanker_gruber.user_accent :
-                  glyph.style & MARKDOWN_DIM ? clanker_gruber.muted : clanker_gruber.text;
-    if (glyph.style & MARKDOWN_CODE) DrawRectangle(x, y, cell, line, clanker_gruber.bg);
+    Color color = glyph.style & (MARKDOWN_HEADING | MARKDOWN_EM) ? office_theme()->heading :
+                  glyph.style & (MARKDOWN_CODE | MARKDOWN_LINK) ? office_theme()->accent_border :
+                  glyph.style & MARKDOWN_DIM ? office_theme()->muted : office_theme()->text;
+    if (glyph.style & MARKDOWN_CODE) DrawRectangle(x, y, cell, line, office_theme()->input);
     y += (line - size) / 2;
     DrawTextCodepoint(ui->font, glyph.codepoint, (Vector2){x, y}, size, color);
     if (glyph.style & MARKDOWN_STRONG) DrawTextCodepoint(ui->font, glyph.codepoint, (Vector2){x + 1, y}, size, color);
@@ -365,12 +366,12 @@ static void draw_message(const Office_UI *ui, const Message *message, Rectangle 
     int line = ui->editing.line_height, bottom = (int)(area.y + area.height);
     int width = message->columns * ui->editing.cell_width + 2 * MESSAGE_PAD;
     int x = message->user ? (int)(area.x + area.width) - width : (int)area.x;
-    DrawRectangle(x, y, width, message_height(ui, message), message->user ? clanker_gruber.user : clanker_gruber.surface);
+    DrawRectangle(x, y, width, message_height(ui, message), message->user ? office_theme()->accent : office_theme()->panel);
     DrawRectangle(message->user ? x + width - 2 : x, y, 2, message_height(ui, message),
-                  message->user ? clanker_gruber.user_accent : clanker_gruber.accent);
+                  message->user ? office_theme()->accent_border : office_theme()->heading);
     y += MESSAGE_PAD;
     if (message->queued) {
-        office_ui_text(ui, QUEUED_LABEL, x + MESSAGE_PAD, y, message->columns, clanker_gruber.muted);
+        office_ui_text(ui, QUEUED_LABEL, x + MESSAGE_PAD, y, message->columns, office_theme()->muted);
         y += line;
     }
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)message->glyphs.items;
@@ -390,7 +391,7 @@ static void draw_history(const Office_UI *ui, Rectangle area) {
     if (editor_key_step(KEY_PAGE_DOWN)) bubble.scroll -= (int)area.height - line;
     bubble.scroll = clamp_int(bubble.scroll, 0, bubble.scroll_limit);
     if (bubble.messages.count == 0) {
-        office_ui_text(ui, EMPTY_LABEL, area.x, area.y, (int)area.width / ui->editing.cell_width, clanker_gruber.muted);
+        office_ui_text(ui, EMPTY_LABEL, area.x, area.y, (int)area.width / ui->editing.cell_width, office_theme()->muted);
         return;
     }
     BeginScissorMode((int)area.x, (int)area.y, (int)area.width, (int)area.height);
@@ -408,7 +409,7 @@ static void draw_history(const Office_UI *ui, Rectangle area) {
         if (thumb < SCROLL_THUMB_MIN) thumb = SCROLL_THUMB_MIN;
         float offset = (area.height - thumb) * (bubble.scroll_limit - bubble.scroll) / bubble.scroll_limit;
         DrawRectangleRec((Rectangle){area.x + area.width - SCROLL_BAR_WIDTH, area.y + offset, SCROLL_BAR_WIDTH, thumb},
-                         clanker_gruber.border);
+                         office_theme()->border);
     }
 }
 
@@ -473,7 +474,7 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     bool enabled = !bubble.opening;
     if (enabled) question_keys(item);
     int x = (int)area.x, y = (int)area.y, width = (int)area.width;
-    office_ui_draw_wrapped(ui, question_text(), x, y, width, clanker_gruber.accent);
+    office_ui_draw_wrapped(ui, question_text(), x, y, width, office_theme()->heading);
     y += office_ui_wrapped_height(ui, question_text(), width) + GAP;
     for (uint32_t i = 0; i < item->count; ++i) {
         Rectangle row = {x, y, width, office_ui_wrapped_height(ui, option_text(item, i), width - 2 * GAP)};
@@ -484,9 +485,9 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
             toggle_choice(i);
         }
         bool chosen = bubble.answers[bubble.page].choices & (1u << i);
-        if (chosen || hover) DrawRectangleRec(row, chosen ? clanker_gruber.selected : clanker_gruber.hover);
-        if (!bubble.answer_editor.focused && bubble.cursor == i) DrawRectangleLinesEx(row, 1, clanker_gruber.accent);
-        office_ui_draw_wrapped(ui, option_text(item, i), x + GAP, y, width - 2 * GAP, clanker_gruber.text);
+        if (chosen || hover) DrawRectangleRec(row, chosen ? office_theme()->accent : office_theme()->panel);
+        if (!bubble.answer_editor.focused && bubble.cursor == i) DrawRectangleLinesEx(row, 1, office_theme()->border_active);
+        office_ui_draw_wrapped(ui, option_text(item, i), x + GAP, y, width - 2 * GAP, office_theme()->text);
         y += (int)row.height;
     }
     if (item->freeform) {
@@ -498,7 +499,7 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
         layout->rect.x = x;
         editor_update(&ui->editing, editor, (Text_Buffer){.grow = text}, layout, y, width, enabled, true, NULL);
         if (!enabled || !item->count) editor->focused = focused || !item->count;
-        DrawRectangleLinesEx(layout->rect, 1, editor->focused ? clanker_gruber.accent : clanker_gruber.border);
+        DrawRectangleLinesEx(layout->rect, 1, editor->focused ? office_theme()->border_active : office_theme()->border);
         editor_draw(&ui->editing, ui->font, ui->scale, editor, layout, builder_text(text), ANSWER_PLACEHOLDER, true);
     }
     // The manager takes an answer only after the turn of the question ended.
@@ -528,8 +529,8 @@ static void draw_composer(Office_UI *ui, Agent_Namespaces *spaces, Rectangle are
     editor_update(&ui->editing, &bubble.editor, (Text_Buffer){.grow = &bubble.draft}, &bubble.layout,
                   (int)(area.y + area.height), (int)area.width, !bubble.opening, true, NULL);
     bubble.editor.focused = true;  // The only text field.
-    DrawRectangleRec(bubble.layout.rect, clanker_gruber.bg);
-    DrawRectangleLinesEx(bubble.layout.rect, 1, clanker_gruber.accent);
+    DrawRectangleRec(bubble.layout.rect, office_theme()->input);
+    DrawRectangleLinesEx(bubble.layout.rect, 1, office_theme()->border_active);
     editor_draw(&ui->editing, ui->font, ui->scale, &bubble.editor, &bubble.layout, builder_text(&bubble.draft),
                 PROMPT_PLACEHOLDER, true);
     if (!bubble.opening && !editor_shift_down() && ui_enter_pressed()) send_draft(ui, spaces);
@@ -543,13 +544,13 @@ static void draw_tail(const Office_UI *ui, bool above) {
     for (int i = 0; i < TAIL_STEPS; ++i) {
         int half = (TAIL_STEPS - i) * step;
         int y = above ? (int)(bubble.area.y + bubble.area.height) + i * step : (int)bubble.area.y - (i + 1) * step;
-        DrawRectangle(center - half, y, 2 * half, step, clanker_gruber.border);
-        if (half > step) DrawRectangle(center - half + step, y, 2 * (half - step), step, clanker_gruber.panel);
+        DrawRectangle(center - half, y, 2 * half, step, office_theme()->border);
+        if (half > step) DrawRectangle(center - half + step, y, 2 * (half - step), step, office_theme()->screen);
     }
     // Open the border of the panel.
     int half = (TAIL_STEPS - 1) * step;
     DrawRectangle(center - half, (int)(above ? bubble.area.y + bubble.area.height - step : bubble.area.y), 2 * half, step,
-                  clanker_gruber.panel);
+                  office_theme()->screen);
 }
 
 /* Put the bubble above the employee, or below it if there is more space. Returns true for above. */
@@ -596,7 +597,7 @@ void office_bubble_update(Office_UI *ui, Office_View view, Agent_Namespaces *spa
     int minimum = min_int(HISTORY_ROWS_MIN * line, max_int(ui->height - 2 * OFFICE_UI_MARGIN - fixed, 0));
     int history = max_int(min_int(max_int(bubble.content, line), space), minimum);
     bool up = place(ui, width, fixed + history);
-    office_ui_panel(ui, bubble.area, clanker_gruber.border);
+    office_ui_panel(ui, bubble.area, office_theme()->border);
     if (!CheckCollisionRecs(bubble.area, bubble.anchor)) draw_tail(ui, up);
 
     int x = (int)bubble.area.x + pad, y = (int)bubble.area.y + pad, right = x + inner;
@@ -611,14 +612,14 @@ void office_bubble_update(Office_UI *ui, Office_View view, Agent_Namespaces *spa
             send_request(ui, spaces, (Agent_Request){.command = AGENT_CANCEL});
     }
     office_ui_text(ui, TextFormat("%s - %s", agent->name, office_agent_state(agent)), x, y + ui->border,
-                   (right - GAP - x) / ui->editing.cell_width, clanker_gruber.accent);
+                   (right - GAP - x) / ui->editing.cell_width, office_theme()->heading);
     y += header;
     // Actions above can add messages without a layout. Draw them in the next frame.
     layout_messages(ui, inner);
     if (history > 0) draw_history(ui, (Rectangle){x, y, inner, history});
     y += history + GAP;
     if (notice) {
-        if (bubble.notice != NULL) office_ui_draw_wrapped(ui, bubble.notice, x, y, inner, clanker_gruber.accent);
+        if (bubble.notice != NULL) office_ui_draw_wrapped(ui, bubble.notice, x, y, inner, office_theme()->heading);
         y += notice;
     }
     Rectangle bottom = {x, y, inner, footer};

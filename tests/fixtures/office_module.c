@@ -6,6 +6,7 @@
 #include "agent_mailbox.h"
 
 #include <json-c/json.h>
+#include <rlgl.h>
 
 #define SIM_REPLY "build/office-sim.json"
 #define SIM_REPLY_TEMP SIM_REPLY ".tmp"
@@ -55,6 +56,44 @@ static void write_monitor(FILE *output) {
     json_object_put(json);
 }
 
+static struct json_object *json_area(Rectangle area) {
+    struct json_object *json = json_object_new_array();
+    const float values[] = {area.x, area.y, area.width, area.height};
+    for (size_t i = 0; i < 4; ++i) json_object_array_add(json, json_object_new_int((int)values[i]));
+    return json;
+}
+
+/* The color on the screen at a point, as #rrggbb. */
+static const char *screen_color(int x, int y) {
+    rlDrawRenderBatchActive();
+    int width = GetRenderWidth(), height = GetRenderHeight();
+    unsigned char *pixels = rlReadScreenPixels(width, height), *at = &pixels[4 * (y * width + x)];
+    const char *color = TextFormat("#%02x%02x%02x", at[0], at[1], at[2]);
+    MemFree(pixels);
+    return color;
+}
+
+/* The settings behind the clock, the selected theme, and the names on the desks. */
+static void write_settings(FILE *output) {
+    const Office_Clock_Info *clock = office_clock_info();
+    struct json_object *json = json_object_new_object(), *themes = json_object_new_object(), *plates = json_object_new_array();
+    for (size_t i = 0; i < office_theme_count(); ++i)
+        json_object_object_add(themes, office_theme_at(i)->id, json_area(clock->themes[i]));
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) json_object_array_add(plates, json_area(nameplates[i]));
+    json_object_object_add(json, "open", json_object_new_boolean(office_clock_is_open()));
+    json_object_object_add(json, "theme", json_object_new_string(office_theme()->id));
+    json_object_object_add(json, "area", json_area(clock->area));
+    // The light edge at the top of the case.
+    if (clock->area.width > 0)
+        json_object_object_add(json, "edge", json_object_new_string(
+            screen_color((int)(clock->area.x + clock->area.width / 2), (int)clock->area.y + OFFICE_UI_BORDER)));
+    json_object_object_add(json, "close", json_area(clock->close));
+    json_object_object_add(json, "themes", themes);
+    json_object_object_add(json, "nameplates", plates);
+    fprintf(output, "\"settings\":%s,", json_object_to_json_string(json));
+    json_object_put(json);
+}
+
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
@@ -65,6 +104,7 @@ static void write_sim(void) {
     fprintf(output, "{\"elapsed\":%f,", state->elapsed);
     write_windows(output);
     write_monitor(output);
+    write_settings(output);
     fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {

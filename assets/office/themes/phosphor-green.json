@@ -1,0 +1,33 @@
+{
+  "name": "Phosphor Green CRT",
+  "colors": {
+    "casing": "#c9bfa7",
+    "casing_light": "#e5ddc8",
+    "casing_dark": "#8d8470",
+    "casing_shadow": "#4a4438",
+    "bezel": "#252724",
+    "bezel_inner": "#111613",
+    "screen": "#0c1711",
+    "panel": "#112118",
+    "input": "#08110c",
+    "border": "#2a543c",
+    "border_active": "#4ade80",
+    "text": "#c8f7d6",
+    "muted": "#6ca582",
+    "heading": "#fde047",
+    "accent": "#1a3d29",
+    "accent_border": "#4ade80",
+    "accent_text": "#ecfdf5",
+    "button": "#163022",
+    "button_border": "#3a7553",
+    "primary": "#22543d",
+    "primary_border": "#4ade80",
+    "primary_text": "#ffffff",
+    "danger": "#3b1214",
+    "danger_border": "#ef4444",
+    "danger_text": "#fca5a5",
+    "danger_solid": "#b91c1c",
+    "led": "#4ade80",
+    "scanline": "#00000038"
+  }
+}

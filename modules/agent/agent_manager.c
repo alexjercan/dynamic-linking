@@ -89,6 +89,9 @@
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
 #define OVERSEER_UNAVAILABLE "Clanker is unavailable. Another instance may be using it. See the terminal."
+#define OFFICE_THEME_FILE "theme"
+#define OFFICE_THEME_TEMP "theme.tmp"
+#define OFFICE_THEME_FILE_LIMIT 4096
 #define OFFICE_ONE_FOLDER "The office has one folder."
 #define OFFICE_ONLY_PARENT "Only an office can set who an agent reports to."
 #define OFFICE_TREE_MESSAGES "You can message only your parent, your children, and agents with the same parent. " \
@@ -2730,6 +2733,23 @@ bool agent_namespaces_draft_save(const Agent_Namespaces *spaces, uint32_t ns, ui
     Agent_Manager *manager = draft_manager(spaces, ns, id);
     // A deleted agent or closed folder has no draft to keep.
     return !manager || agent_file_write(manager, id, AGENT_FILE_DRAFT, text, size);
+}
+
+static Platform_State *office_state(const Agent_Namespaces *spaces) {
+    Namespace *folder = spaces->office ? namespace_at(spaces, spaces->launch) : NULL;
+    return folder && folder->manager ? folder->manager->workspace.state : NULL;
+}
+
+bool agent_office_theme_load(const Agent_Namespaces *spaces, char **text, size_t *size) {
+    *text = NULL;
+    *size = 0;
+    Platform_State *state = office_state(spaces);
+    return state && state_writer_read(state, OFFICE_THEME_FILE, text, size, OFFICE_THEME_FILE_LIMIT);
+}
+
+bool agent_office_theme_save(const Agent_Namespaces *spaces, const char *text, size_t size) {
+    Platform_State *state = office_state(spaces);
+    return state && state_writer_replace(state, OFFICE_THEME_FILE, OFFICE_THEME_TEMP, text, size);
 }
 
 bool agent_namespaces_capture(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *temp,

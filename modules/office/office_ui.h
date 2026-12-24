@@ -23,7 +23,16 @@ typedef struct {
 Office_UI *office_ui_begin(Office_View view, int height, float delta_seconds);
 void office_ui_unload(void);
 
+typedef struct {
+    Rectangle outer, screen;
+} Office_UI_Case;
+
 void office_ui_panel(const Office_UI *ui, Rectangle area, Color border);
+/* Dim the room and draw a CRT computer in the center. The screen has the given size, or less in a
+ * small window. label is on the case below the screen. */
+Office_UI_Case office_ui_case(const Office_UI *ui, const char *label, int width, int height);
+/* Draw last, over the content of a screen. */
+void office_ui_scanlines(const Office_UI *ui, Rectangle screen);
 /* Draw one line and cut it with "..." after a number of columns. */
 void office_ui_text(const Office_UI *ui, const char *text, int x, int y, int columns, Color color);
 int office_ui_columns(const char *text);

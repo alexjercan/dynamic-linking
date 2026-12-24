@@ -1,0 +1,33 @@
+{
+  "name": "90s Cozy Pixel OS",
+  "colors": {
+    "casing": "#d2c8b4",
+    "casing_light": "#ede6d6",
+    "casing_dark": "#948b78",
+    "casing_shadow": "#4a453a",
+    "bezel": "#3a3731",
+    "bezel_inner": "#1d1c19",
+    "screen": "#e7e1d3",
+    "panel": "#f4efe4",
+    "input": "#fffdf8",
+    "border": "#8b8373",
+    "border_active": "#2563eb",
+    "text": "#1f242b",
+    "muted": "#5c574d",
+    "heading": "#1e3a5f",
+    "accent": "#dbeafe",
+    "accent_border": "#2563eb",
+    "accent_text": "#1e3a8a",
+    "button": "#dcd5c5",
+    "button_border": "#6e675a",
+    "primary": "#254b6e",
+    "primary_border": "#16324c",
+    "primary_text": "#ffffff",
+    "danger": "#fee2e2",
+    "danger_border": "#dc2626",
+    "danger_text": "#991b1b",
+    "danger_solid": "#dc2626",
+    "led": "#22c55e",
+    "scanline": "#0000000a"
+  }
+}

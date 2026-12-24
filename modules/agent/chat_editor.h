@@ -12,6 +12,12 @@
 #define PROMPT_MAX_ROWS 5
 
 typedef struct {
+    Color text, muted, disabled, caret;
+    Color selection, selection_strong;  // The selection fades between these two.
+} Editor_Colors;
+
+typedef struct {
+    Editor_Colors colors;
     const char **notice;
     uint64_t revision;
     int line_height, cell_width;

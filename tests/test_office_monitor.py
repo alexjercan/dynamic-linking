@@ -11,7 +11,13 @@ from test_office_ui import click, move, open_bubble
 from test_office_ui import shown as shown_window
 from test_workspace import CONFIGS
 
-DESK_1, DESK_2 = (80, 180), (240, 180)  # The front of the desks at 1x.
+
+def desk_point(desk):
+    """The front of a desk at 1x."""
+    return 80 + 160 * ((desk - 1) % 4), 180 + 160 * ((desk - 1) // 4)
+
+
+DESK_1, DESK_2 = desk_point(1), desk_point(2)
 LABELS = {"pi": "Pi", "claude": "Claude Code", "agy": "AGY", "codex": "Codex", "copilot": "GitHub Copilot"}
 
 
@@ -92,7 +98,7 @@ def ready(office, name):
 
 
 def test_hire(office):
-    """Every harness can be hired from the computer or the Hire button."""
+    """Every harness can be hired from the computer on a free desk."""
     write_catalog(office)
     # A free desk opens the hire form. It refuses a missing name.
     assert open_desk(office, DESK_1, 1)["agent"] == 0
@@ -126,10 +132,7 @@ def test_hire(office):
     ready(office, "Ada")
 
     for desk, (harness, label) in enumerate(list(LABELS.items())[1:], 2):
-        move(office, (35, 20))  # The Hire button takes the first free desk.
-        office.xdo("sleep", "0.05")
-        click(office)
-        shown(office, f"hire at desk {desk}", lambda state: state["desk"] == desk and state["controls"])
+        open_desk(office, desk_point(desk), desk)
         write(office, "Name", harness)
         choose(office, "Harness", label)
         press(office, "Thinking", LEVELS[harness])
@@ -144,7 +147,7 @@ def test_hire(office):
 
 def test_one_window(office):
     """A click outside an open bubble only closes it. The next click opens the computer."""
-    for point, desk in ((DESK_1, 1), ((35, 20), 6)):
+    for point, desk in ((DESK_1, 1), (desk_point(6), 6)):
         open_bubble(office, agents(office)["Ada"].id)
         move(office, point)
         office.xdo("sleep", "0.05")

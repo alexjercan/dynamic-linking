@@ -23,9 +23,6 @@ uint32_t office_monitor_desk(void);
 void office_monitor_close(void);
 /* Handle the input and draw. Closes itself if the agent is gone. */
 void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim);
-/* The button that opens the first free desk. Returns that desk after a click, or zero.
- * area receives the place of the button, so that a click there does not reach the room. */
-uint32_t office_monitor_hire_button(const Office_UI *ui, const Office_Sim *sim, bool enabled, Rectangle *area);
 
 /* What the last frame showed, for tests. */
 typedef struct {
