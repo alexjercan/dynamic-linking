@@ -1,15 +1,45 @@
 # Office
 
-Office is a pixel-art room that shows agents at work. It is a hot-reload module
-in `modules/office/`. Each employee in the room is one agent of the folder.
-A new office is empty. Click a desk to hire the first agent.
+Office is a pixel-art room that shows agents at work. Each employee in the room is one agent of the folder. A new
+office is empty. Click a desk to hire the first agent.
+
+The code is in `modules/office/`. It runs as a standalone program or as a
+hot-reload module. Both use the same agents for the same folder, but only one of
+them can have the folder open at a time.
+
+## Standalone program
+
+```fish
+nix develop --command make office
+./build/office /path/to/project
+```
+
+`projects/office/main.c` is the program. It finds the art, the font, and the
+agent files in the folder above `build/`, so it runs only from the repository.
+There is no install target and no package.
+
+Without a folder, the program first shows a window to choose one. It starts in
+the current folder and hides folders whose names start with a dot.
+
+| Control | Action |
+| --- | --- |
+| Up, Down, mouse wheel | Move in the list |
+| Right, or click a folder | Go into the folder |
+| Backspace, or **Up** | Go to the parent folder |
+| Enter, or **Open office here** | Open the office in the folder at the top of the window |
+
+Escape does not close the program. Close its window.
+
+## Hot reload
 
 ```fish
 nix develop --command make run-office OFFICE_FOLDER=/path/to/project
 ```
 
-The default folder is this repository. The module reads the folder from
-`CLANKER_OFFICE_FOLDER`. It shows an error if the variable is not set.
+This starts the loader with the Office and the status bar. Save a source file or
+a PNG file to see the change in the open window. The default folder is this
+repository. The module reads the folder from `CLANKER_OFFICE_FOLDER`. It shows
+an error if the variable is not set.
 
 `make office-register` prints the registration command for a loader that
 already runs.
@@ -17,7 +47,8 @@ already runs.
 ## Room
 
 The room is 30 x 16 tiles of 32 x 32 pixels. It uses the largest whole-number
-scale that fits the window and stays centered. There is no pan. A window
+scale that fits the window and stays centered. In the loader, the room and its
+windows stay above the status bar. There is no pan. A window
 smaller than 960 x 512 shows the center of the room at 1x.
 
 `office_map.c` is the source for the prop positions, the blocked tiles, and
@@ -204,12 +235,14 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
 The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
-the chat bubble, and the last one checks the computer. The last three use fake
-CLIs of all five harnesses.
+the chat bubble, and the fifth one checks the computer. These three use fake CLIs
+of all five harnesses. The last one checks the standalone program, its folder
+window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last three tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last four tests. This needs ImageMagick.

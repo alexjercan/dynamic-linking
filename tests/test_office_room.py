@@ -13,6 +13,7 @@ from test_reload import FIXTURES, ROOT, copy_loader, publish, send, wait_for
 
 OFFICE = "modules/office/office.c"
 ROOM_WIDTH, ROOM_HEIGHT, TILE = 960, 512, 32
+STATUS_HEIGHT = 28  # The office keeps this space free for the status bar of the loader.
 # Room tile, expected prop. Office window sizes give 1x and 2x.
 CLICKS = (((8, 0), "Whiteboard 0"), ((2, 4), "Desk 1"), ((17, 10), "Desk 8"),
           ((22, 1), "Printer 0"), ((27, 2), "Server rack 0"), ((22, 6), "Water dispenser 0"),
@@ -65,7 +66,7 @@ def test_window(work, display):
 
             def click(size, scale, tile, expected):
                 x = (size[0] - ROOM_WIDTH * scale) // 2 + (tile[0] * TILE + TILE // 2) * scale
-                y = (size[1] - ROOM_HEIGHT * scale) // 2 + (tile[1] * TILE + TILE // 2) * scale
+                y = (size[1] - STATUS_HEIGHT - ROOM_HEIGHT * scale) // 2 + (tile[1] * TILE + TILE // 2) * scale
                 start = len(log.read_text(errors="replace"))
                 subprocess.run(["xdotool", "mousemove", "--window", window, str(x), str(y),
                                 "sleep", "0.1", "mousedown", "1", "sleep", "0.1", "mouseup", "1"],
@@ -82,7 +83,7 @@ def test_window(work, display):
                     subprocess.run(["magick", "import", "-window", window,
                                     str(Path(directory) / name)], env=env, check=True, timeout=20)
 
-            for size, scale in (((960, 640), 1), ((1930, 1040), 2)):
+            for size, scale in (((960, 640), 1), ((1930, 1070), 2)):
                 subprocess.run(["xdotool", "windowsize", "--sync", window, *map(str, size)],
                                env=env, check=True, timeout=5)
                 for tile, expected in CLICKS:

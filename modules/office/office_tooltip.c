@@ -177,8 +177,8 @@ void office_tooltip_draw(const Office_UI *ui, Office_Tooltip *tooltip, Vector2 a
                       .height = (int)tooltip->count * ui->editing.line_height + 2 * OFFICE_UI_PAD};
     area.x = keep_inside(at.x + POINTER_GAP, area.width, GetScreenWidth());
     // Below the pointer, or above it when there is no space.
-    bool below = at.y + POINTER_GAP + area.height <= GetScreenHeight() - OFFICE_UI_MARGIN;
-    area.y = keep_inside(below ? at.y + POINTER_GAP : at.y - POINTER_GAP - area.height, area.height, GetScreenHeight());
+    bool below = at.y + POINTER_GAP + area.height <= ui->height - OFFICE_UI_MARGIN;
+    area.y = keep_inside(below ? at.y + POINTER_GAP : at.y - POINTER_GAP - area.height, area.height, ui->height);
     tooltip->area = area;
     office_ui_panel(ui, area, clanker_gruber.border);
     for (size_t i = 0; i < tooltip->count; ++i)

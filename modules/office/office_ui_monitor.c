@@ -940,11 +940,11 @@ static void draw_activity(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
 static Rectangle draw_case(const Office_UI *ui) {
     int rim = 5 * ui->border, cell = ui->editing.cell_width, line = ui->editing.line_height;
     int chin = line + 2 * ui->border;
-    float width = GetScreenWidth() - 2 * OFFICE_UI_MARGIN, height = GetScreenHeight() - 2 * OFFICE_UI_MARGIN;
+    float width = GetScreenWidth() - 2 * OFFICE_UI_MARGIN, height = ui->height - 2 * OFFICE_UI_MARGIN;
     if (width > SCREEN_COLUMNS * cell + 2 * rim) width = SCREEN_COLUMNS * cell + 2 * rim;
     if (height > SCREEN_ROWS * line + rim + chin) height = SCREEN_ROWS * line + rim + chin;
-    Rectangle outer = {(int)(GetScreenWidth() - width) / 2, (int)(GetScreenHeight() - height) / 2, width, height};
-    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, DIM_ALPHA));
+    Rectangle outer = {(int)(GetScreenWidth() - width) / 2, (int)(ui->height - height) / 2, width, height};
+    DrawRectangle(0, 0, GetScreenWidth(), ui->height, Fade(BLACK, DIM_ALPHA));
     office_ui_panel(ui, outer, bezel_shadow);
     DrawRectangleRec((Rectangle){outer.x + ui->border, outer.y + ui->border, width - 2 * ui->border, height - 2 * ui->border}, bezel);
     Rectangle screen = {outer.x + rim, outer.y + rim, width - 2 * rim, height - rim - chin};

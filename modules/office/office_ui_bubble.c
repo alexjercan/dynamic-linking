@@ -554,7 +554,7 @@ static void draw_tail(const Office_UI *ui, bool above) {
 
 /* Put the bubble above the employee, or below it if there is more space. Returns true for above. */
 static bool place(const Office_UI *ui, int width, int height) {
-    int tail = TAIL_STEPS * ui->border, bottom = GetScreenHeight() - OFFICE_UI_MARGIN;
+    int tail = TAIL_STEPS * ui->border, bottom = ui->height - OFFICE_UI_MARGIN;
     int above = (int)bubble.anchor.y - tail - OFFICE_UI_MARGIN;
     int below = bottom - (int)(bubble.anchor.y + bubble.anchor.height) - tail;
     bool up = above >= height || above >= below;
@@ -591,9 +591,9 @@ void office_bubble_update(Office_UI *ui, Office_View view, Agent_Namespaces *spa
     bubble.anchor = office_view_rectangle(view, office_worker_area(worker));
     int fixed = 2 * pad + header + GAP + notice + footer, tail = TAIL_STEPS * ui->border;
     int above = (int)bubble.anchor.y - tail - OFFICE_UI_MARGIN;
-    int below = GetScreenHeight() - OFFICE_UI_MARGIN - (int)(bubble.anchor.y + bubble.anchor.height) - tail;
-    int space = min_int(max_int(above, below), (int)(GetScreenHeight() * PANEL_HEIGHT_PART)) - fixed;
-    int minimum = min_int(HISTORY_ROWS_MIN * line, max_int(GetScreenHeight() - 2 * OFFICE_UI_MARGIN - fixed, 0));
+    int below = ui->height - OFFICE_UI_MARGIN - (int)(bubble.anchor.y + bubble.anchor.height) - tail;
+    int space = min_int(max_int(above, below), (int)(ui->height * PANEL_HEIGHT_PART)) - fixed;
+    int minimum = min_int(HISTORY_ROWS_MIN * line, max_int(ui->height - 2 * OFFICE_UI_MARGIN - fixed, 0));
     int history = max_int(min_int(max_int(bubble.content, line), space), minimum);
     bool up = place(ui, width, fixed + history);
     office_ui_panel(ui, bubble.area, clanker_gruber.border);

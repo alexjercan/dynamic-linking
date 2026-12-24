@@ -16,10 +16,11 @@ typedef struct {
     Font font;
     float scale;             // Text size compared with 1x.
     int border;
+    int height;              // Of the window without the status bar.
 } Office_UI;
 
 /* Call once at the start of each frame. Returns NULL if the font could not load. */
-Office_UI *office_ui_begin(Office_View view, float delta_seconds);
+Office_UI *office_ui_begin(Office_View view, int height, float delta_seconds);
 void office_ui_unload(void);
 
 void office_ui_panel(const Office_UI *ui, Rectangle area, Color border);

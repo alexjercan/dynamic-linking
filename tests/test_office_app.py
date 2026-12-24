@@ -1,0 +1,201 @@
+"""The standalone Office program, its folder window, and `make run-office` with the status bar."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+
+from test_chat import GET, request, until
+from test_office_sim import SCREENSHOT_ENV, STATUS_HEIGHT, hire, office_window
+from test_reload import ROOT, wait_for
+from test_workspace import CONFIGS
+
+WIDTH, HEIGHT = 960, 512
+DESK_1 = (80, 180)
+
+
+class App:
+    """A window with the Office. It has its own process group, because make starts children."""
+    def __init__(self, process, log, env, title):
+        self.process, self.log, self.env = process, log, env
+        self.window = until(lambda: self.find(title), f"window {title}", timeout=20)
+        self.xdo("windowmove", "--sync", self.window, "0", "0")
+
+    def find(self, title):
+        assert self.process.poll() is None, self.log.read_text(errors="replace")[-3000:]
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"],
+                               env=self.env, capture_output=True, text=True, timeout=5)
+        return found.stdout.split()[0] if found.returncode == 0 else None
+
+    def xdo(self, *command):
+        subprocess.run(["xdotool", *map(str, command)], env=self.env, check=True, timeout=5)
+
+    def key(self, name):
+        self.xdo("keydown", name, "sleep", "0.1", "keyup", name, "sleep", "0.1")
+
+    def click(self, point):
+        self.xdo("mousemove", "--window", self.window, *point, "sleep", "0.1",
+                 "mousedown", "1", "sleep", "0.1", "mouseup", "1")
+
+    def expect(self, message, start=0):
+        return wait_for(self.process, self.log, message, start, timeout=20)
+
+    def size(self):
+        return len(self.log.read_text(errors="replace"))
+
+    def screenshot(self, name):
+        directory = os.environ.get(SCREENSHOT_ENV)
+        if directory:
+            self.xdo("sleep", "0.3")
+            subprocess.run(["magick", "import", "-window", self.window, str(Path(directory) / name)],
+                           env=self.env, check=True, timeout=20)
+
+
+@contextmanager
+def run(command, cwd, env, title):
+    log = Path(env["XDG_STATE_HOME"]).parent / "app.log"
+    with log.open("wb") as output, subprocess.Popen(
+        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True,
+    ) as process:
+        try:
+            yield App(process, log, env, title)
+        except AssertionError as error:
+            error.add_note(log.read_text(errors="replace")[-3000:])
+            raise
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=10)
+
+
+def state_folder(env, folder):
+    """Where the Office keeps the agents of a folder."""
+    return Path(env["XDG_STATE_HOME"]) / "clanker-office" / sha256(str(folder).encode()).hexdigest()
+
+
+def test_arguments(app, work, env):
+    for arguments, message in ((["missing"], "Could not open the folder missing"), (["one", "two"], "Usage: ")):
+        result = subprocess.run([app, *arguments], cwd=work, env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 1 and message in result.stderr, result
+    # Without the art and the agent files there is no window.
+    alone = work.parent / "alone/build"
+    alone.mkdir(parents=True)
+    shutil.copy(app, alone / "office")
+    result = subprocess.run([alone / "office", work], env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1 and "Could not find its resources" in result.stderr, result
+
+
+def test_folder(app, work, env, sleeper):
+    """A relative folder works from any place. The agent of this folder gets a prompt from its bubble."""
+    prompts = lambda: "".join(path.read_text() for path in (work / "build").glob("mcp-input-*.jsonl"))
+    with run([app, work.name], work.parent, env, f"{work.name} - Office") as office:
+        office.expect("OFFICE: Loaded")
+        # The window is the room. There is no status bar.
+        start = office.size()
+        office.click((WIDTH - 200, HEIGHT - 3))
+        office.expect("OFFICE: Clicked tile 23,15: Floor 0", start)
+        office.click((sleeper["x"] + 16, sleeper["y"] + 16))
+        office.expect("OFFICE: Clicked agent 1", start)
+        office.xdo("type", "--delay", "20", "Standalone hello")
+        office.key("Return")
+        until(lambda: "Standalone hello" in prompts(), "prompt at the CLI")
+        office.screenshot("app-room.png")
+        # Escape closes the bubble, not the program.
+        office.key("Escape")
+        start = office.size()
+        office.click(DESK_1)
+        office.expect("OFFICE: Clicked tile 2,5: Desk 1", start)
+        office.key("Escape")
+        assert office.process.poll() is None
+        # One office has a folder open at a time.
+        second = subprocess.run([app, work], env=env, capture_output=True, text=True, timeout=20)
+        assert second.returncode == 1, second
+
+
+def test_choose(app, work, env):
+    places = work.parent / "places"
+    for name in ("alpha", "beta/inner", ".hidden"):
+        (places / name).mkdir(parents=True)
+    with run([app], places, env, "Office") as office:
+        office.xdo("sleep", "0.5")
+        office.screenshot("app-folder.png")
+        assert not state_folder(env, places).exists(), "A folder opened before the choice"
+        office.key("Down")   # beta. The list hides .hidden.
+        office.key("Right")
+        office.key("Right")  # inner
+        office.key("BackSpace")
+        office.key("Return")
+        until(lambda: office.find("beta - Office"), "title with the folder", timeout=20)
+        office.expect("OFFICE: Loaded")
+        assert state_folder(env, places / "beta").is_dir()
+        assert not state_folder(env, places / "beta/inner").exists()
+
+
+def test_run_office(work, env):
+    """The loader shows its status bar below the room."""
+    folder = work.parent / "hot"
+    folder.mkdir()
+    with run(["make", "run-office", f"OFFICE_FOLDER={folder}"], work, env, "Linker") as office:
+        office.expect("modules/status/status.c: Activated generation 1")
+        office.expect("OFFICE: Loaded")
+        office.xdo("windowsize", "--sync", office.window, WIDTH, HEIGHT + STATUS_HEIGHT)
+        start = office.size()
+        office.click((5, HEIGHT + 5))
+        office.click((5, HEIGHT - 5))
+        office.expect("OFFICE: Clicked tile 0,15: Floor 0", start)
+        assert office.log.read_text(errors="replace")[start:].count("OFFICE: Clicked") == 1
+        office.screenshot("app-status.png")
+        # In a smaller window, the bar covers a part of the room. A click on the bar is not for the room.
+        office.xdo("windowsize", "--sync", office.window, "640", "360")
+        start = office.size()
+        office.click((300, 350))
+        office.click((300, 320))
+        office.expect("OFFICE: Clicked tile", start)
+        assert office.log.read_text(errors="replace")[start:].count("OFFICE: Clicked") == 1
+
+
+def standalone(work, env):
+    shutil.copytree(ROOT / "projects/office", work / "projects/office")
+    subprocess.run(["make", "office"], cwd=work, env=env, check=True)
+    return work / "build/office"
+
+
+def test_app():
+    with office_window() as open_office:
+        with open_office() as office:
+            env = office.env | {"CLANKER_OFFICE_FOLDER": ""}
+            id = hire(office.build, b"Sleeper", CONFIGS["pi"])
+            assert id == 1 and request(office.build, GET, id).ok
+            work = office.build.parent
+        with open_office() as office:
+            # A stopped agent has the same place in each new window.
+            until(lambda: office.workers(), "agent")
+            sleeper = office.at(id, "lounge")
+        app = standalone(work, env)
+        test_arguments(app, work, env)
+        test_folder(app, work, env, sleeper)
+        test_choose(app, work, env)
+
+
+def test_loader():
+    with office_window() as open_office:
+        with open_office() as office:
+            work, env = office.build.parent, office.env
+        shutil.copytree(ROOT / "projects/office", work / "projects/office")
+        shutil.copytree(ROOT / "modules/status", work / "modules/status")
+        test_run_office(work, env)
+
+
+def main():
+    with ThreadPoolExecutor() as pool:
+        for part in [pool.submit(test_app), pool.submit(test_loader)]:
+            part.result()
+    print("PASS: standalone Office, its folder window, and the status bar of make run-office")
+
+
+if __name__ == "__main__":
+    main()

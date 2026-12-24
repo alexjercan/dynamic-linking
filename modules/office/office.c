@@ -1,12 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 
-#include "../../src/module.h"
+#include "office.h"
 #include "../../src/ui.h"
 #include "../agent/state_writer.h"
 #include "office_map.h"
 #include "office_sim.h"
 #include "office_tooltip.h"
 #include "office_ui_bubble.h"
+#include "office_ui_folder.h"
 #include "office_ui_monitor.h"
 
 #include <math.h>
@@ -34,6 +35,8 @@
 /* The chair back covers the legs of a seated employee. */
 #define CHAIR_RISE 2
 #define ERROR_TEXT_SIZE 20
+#define FONT_ERROR "Office could not load " CLANKER_FONT_PATH
+#define FOLDER_ERROR "Office could not open its folder. See the terminal."
 #define HIGHLIGHT_ALPHA 0.8f
 #define LINE_ALPHA 0.9f
 #define LINE_WIDTH 2
@@ -133,6 +136,8 @@ typedef struct {
 
 static Office_State *state;
 static const char *office_error;
+// The loader draws its status bar there. A standalone program has none.
+static int host_bottom_inset = CLANKER_STATUS_HEIGHT;
 static Office_Tooltip tooltip;  // Of this frame.
 static Texture2D textures[TEXTURE_COUNT];
 static bool tried_textures;
@@ -145,7 +150,8 @@ static void unload_textures(void) {
     }
 }
 
-__attribute__((destructor)) static void unload(void) {
+/* A standalone program calls this before the window closes. After that, there is nothing left to unload. */
+__attribute__((destructor)) void clanker_office_shutdown(void) {
     unload_textures();
     office_ui_unload();
     chat_input_release();
@@ -153,6 +159,7 @@ __attribute__((destructor)) static void unload(void) {
     if (state != NULL) office_bubble_save(state->spaces);
     office_bubble_unload();
     office_monitor_close();
+    office_folder_close();
     if (state == NULL) return;
     agent_namespaces_destroy(state->spaces);
     state_writer_stop();
@@ -381,7 +388,7 @@ static void open_monitor(uint32_t folder, uint32_t desk) {
 static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
     Vector2 mouse = ui_mouse_position(), room;
-    bool free_mouse = !office_monitor_desk() && !office_bubble_contains(mouse);
+    bool free_mouse = mouse.y < ui->height && !office_monitor_desk() && !office_bubble_contains(mouse);
     uint32_t folder = agent_namespaces_at(state->spaces, 0), open = office_bubble_agent();
     Rectangle hire;
     // A click that closes the bubble does nothing else.
@@ -415,18 +422,46 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     }
 }
 
-static void open_office(void) {
-    const char *folder = getenv(OFFICE_FOLDER_VARIABLE);
-    if (folder == NULL || folder[0] == '\0') {
-        office_error = "Set " OFFICE_FOLDER_VARIABLE " to the folder of the office";
-    } else if ((state = calloc(1, sizeof *state)) == NULL) {
+static bool open_folder(const char *folder) {
+    office_error = NULL;
+    if ((state = calloc(1, sizeof *state)) == NULL) {
         office_error = "Office could not allocate its state";
     } else if ((state->spaces = agent_office_open(OFFICE_RESOURCES, folder)) == NULL) {
         free(state);
         state = NULL;
-        office_error = "Office could not open its folder. See the terminal.";
+        office_error = FOLDER_ERROR;
     }
     if (office_error != NULL) TraceLog(LOG_ERROR, "OFFICE: %s", office_error);
+    return office_error == NULL;
+}
+
+static void open_office(void) {
+    const char *folder = getenv(OFFICE_FOLDER_VARIABLE);
+    if (folder != NULL && folder[0] != '\0') {
+        open_folder(folder);
+        return;
+    }
+    office_error = "Set " OFFICE_FOLDER_VARIABLE " to the folder of the office";
+    TraceLog(LOG_ERROR, "OFFICE: %s", office_error);
+}
+
+bool clanker_office_start(const char *folder) {
+    host_bottom_inset = 0;
+    if (!open_folder(folder)) return false;
+    SetWindowTitle(TextFormat("%s - Office", GetFileName(folder)));
+    return true;
+}
+
+void clanker_office_choose(const char *folder) {
+    host_bottom_inset = 0;
+    if (!office_folder_open(folder)) office_error = FOLDER_ERROR;
+}
+
+static void choose_folder(const Office_UI *ui) {
+    const char *folder = office_folder_update(ui);
+    if (folder == NULL) return;
+    if (clanker_office_start(folder)) office_folder_close();
+    else office_folder_notice(office_error);
 }
 
 static void update_agents(float delta_seconds) {
@@ -454,6 +489,14 @@ static void draw_error(const char *text) {
 
 static void update(float delta_seconds) {
     chat_input_begin_frame();
+    int height = GetScreenHeight() - host_bottom_inset;
+    Office_View view = office_view_fit(GetScreenWidth(), height);
+    Office_UI *ui = office_ui_begin(view, height, delta_seconds);
+    if (office_folder_is_open()) {
+        if (ui != NULL) choose_folder(ui);
+        else draw_error(FONT_ERROR);
+        return;
+    }
     if (state == NULL && office_error == NULL) open_office();
     if (state != NULL) {
         state->elapsed += delta_seconds;
@@ -468,10 +511,8 @@ static void update(float delta_seconds) {
         draw_error(office_error);
         return;
     }
-    Office_View view = office_view_fit(GetScreenWidth(), GetScreenHeight());
-    Office_UI *ui = office_ui_begin(view, delta_seconds);
     if (ui == NULL) {
-        draw_error("Office could not load " CLANKER_FONT_PATH);
+        draw_error(FONT_ERROR);
         return;
     }
     draw_ground(view);

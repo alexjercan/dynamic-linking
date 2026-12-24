@@ -17,7 +17,7 @@ void office_ui_unload(void) {
     ui = (Office_UI){0};
 }
 
-Office_UI *office_ui_begin(Office_View view, float delta_seconds) {
+Office_UI *office_ui_begin(Office_View view, int height, float delta_seconds) {
     int size = TEXT_SIZE + (view.scale - 1) * TEXT_SIZE_STEP;
     if (size > TEXT_SIZE_MAX) size = TEXT_SIZE_MAX;
     if (!failed && ui.font.baseSize != size) {
@@ -30,6 +30,7 @@ Office_UI *office_ui_begin(Office_View view, float delta_seconds) {
         ui.editing.cell_width = (int)MeasureTextEx(ui.font, "M", size, 0).x;
     }
     if (failed) return NULL;
+    ui.height = height;
     ui.border = OFFICE_UI_BORDER * view.scale;
     ui.editing.animation_step = delta_seconds * FADE_RATE;
     return &ui;

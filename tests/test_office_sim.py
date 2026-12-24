@@ -24,6 +24,7 @@ HARNESSES = CONFIGS | {
     "copilot": {"provider": b"copilot", "model": b"auto", "thinking": b"default"},
 }
 HOLD = b"Wait for cancellation"
+STATUS_HEIGHT = 28  # The office keeps this space free for the status bar of the loader.
 WALK = 15  # Seconds. The test module runs the room faster than normal.
 
 
@@ -41,7 +42,7 @@ class Office:
         self.app, self.log, self.build, self.env = app, log, build, env
         self.window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^Linker$"],
                                               env=env, text=True, timeout=5).strip()
-        self.xdo("windowmove", "--sync", self.window, "0", "0", "windowsize", "--sync", self.window, "960", "512")
+        self.xdo("windowmove", "--sync", self.window, "0", "0", "windowsize", "--sync", self.window, "960", str(512 + STATUS_HEIGHT))
 
     def xdo(self, *command):
         subprocess.run(["xdotool", *command], env=self.env, check=True, timeout=5)
