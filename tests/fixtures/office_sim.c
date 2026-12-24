@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(condition) \
     do { \
@@ -128,6 +129,10 @@ static void expect(uint32_t id, Office_Place place, int seconds) {
 
 static void event(Agent_Event_Kind kind, uint32_t agent, uint32_t target) {
     office_sim_event(&sim, &(Agent_Event){.kind = kind, .agent = agent, .target = target});
+}
+
+static void speak(Agent_Event_Kind kind, uint32_t agent, uint32_t target, bool direct) {
+    office_sim_event(&sim, &(Agent_Event){.kind = kind, .agent = agent, .target = target, .direct = direct, .text = "Text"});
 }
 
 static bool beside(const Office_Worker *a, const Office_Worker *b) {
@@ -278,6 +283,38 @@ int main(void) {
     frame();
     CHECK(beside(worker(11), worker(12)));
     CHECK(worker(11)->facing != worker(12)->facing);
+    expect(12, OFFICE_AT_DESK, 20);
+
+    // A message to another agent, and a reply, make a popup for seven seconds. A new one replaces it.
+    snprintf(agents[1].name, sizeof agents[1].name, "Emma");
+    run(SECONDS(8));
+    speak(AGENT_EVENT_PEER_MSG, 11, 12, false);
+    CHECK(!strcmp(worker(11)->toast.text, "-> Emma: Text") && office_worker_toast_alpha(worker(11)) == 1);
+    CHECK(office_worker_toast_alpha(worker(12)) == 0);
+    run(SECONDS(5));
+    speak(AGENT_EVENT_REPLY, 11, 0, false);
+    CHECK(!strcmp(worker(11)->toast.text, "Text"));
+    run(SECONDS(6));
+    CHECK(office_worker_toast_alpha(worker(11)) == 1);
+    run(SECONDS(0.6));
+    float alpha = office_worker_toast_alpha(worker(11));
+    CHECK(alpha > 0 && alpha < 1);
+    office_sim_hold_toast(&sim, 11);
+    run(SECONDS(5));
+    CHECK(office_worker_toast_alpha(worker(11)) == alpha);
+    office_sim_hold_toast(&sim, 0);
+    run(SECONDS(1));
+    CHECK(office_worker_toast_alpha(worker(11)) == 0);
+    // An agent with a boss is quiet, except when the user talks to it.
+    agents[1].parent_id = 11;
+    frame();
+    speak(AGENT_EVENT_REPLY, 12, 0, false);
+    CHECK(office_worker_toast_alpha(worker(12)) == 0);
+    speak(AGENT_EVENT_REPLY, 12, 0, true);
+    CHECK(office_worker_toast_alpha(worker(12)) == 1);
+    office_sim_drop_toast(&sim, 12);
+    CHECK(office_worker_toast_alpha(worker(12)) == 0);
+    agents[1].parent_id = 0;
     expect(12, OFFICE_AT_DESK, 20);
 
     // Two workers that look for each other meet.

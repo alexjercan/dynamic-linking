@@ -1,6 +1,7 @@
 #include "office_sim.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #define WALK_SPEED 128.0f    // Room pixels per second.
@@ -21,6 +22,8 @@
 #define UNPACK_SECONDS 0.8f
 /* A fired employee disappears after this time, also if it did not reach the door. */
 #define LEAVE_TIMEOUT 60.0f
+#define TOAST_SECONDS 7.0f
+#define TOAST_FADE_SECONDS 0.8f
 /* After a stall, continue from the same place instead of jumping across the room. */
 #define STEP_LIMIT 0.1f
 /* A seated employee moves up to reach the keyboard. */
@@ -327,6 +330,7 @@ void office_sim_update(Office_Sim *sim, float seconds) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         Office_Worker *worker = &sim->workers[i];
         if (!worker->info.id) continue;
+        if (!worker->toast.held) worker->toast.left = fmaxf(0, worker->toast.left - seconds);
         update_desk_need(worker, seconds);
         if (worker->unpack_left > 0) {
             worker->unpack_left = fmaxf(0, worker->unpack_left - seconds);
@@ -400,17 +404,47 @@ void office_sim_gather(Office_Sim *sim, bool meeting) {
     }
 }
 
+static void say(Office_Worker *worker, const char *recipient, const char *text) {
+    Office_Toast *toast = &worker->toast;
+    int used = recipient ? snprintf(toast->text, sizeof toast->text, OFFICE_TOAST_RECIPIENT, recipient) : 0;
+    snprintf(toast->text + used, sizeof toast->text - (size_t)used, "%s", text);
+    toast->left = TOAST_SECONDS;
+}
+
+void office_sim_hold_toast(Office_Sim *sim, uint32_t agent) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        sim->workers[i].toast.held = agent && sim->workers[i].info.id == agent;
+}
+
+void office_sim_drop_toast(Office_Sim *sim, uint32_t agent) {
+    Office_Worker *worker = agent ? find_worker(sim, agent) : NULL;
+    if (worker) worker->toast = (Office_Toast){0};
+}
+
+float office_worker_toast_alpha(const Office_Worker *worker) {
+    return fminf(1, worker->toast.left / TOAST_FADE_SECONDS);
+}
+
 void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
     Office_Worker *worker = find_worker(sim, event->agent);
     if (!worker) return;
     Office_Errand errand = {.target = event->target, .spot = -1, .left = ERRAND_SECONDS};
     switch (event->kind) {
     case AGENT_EVENT_TODO: errand.place = OFFICE_AT_WHITEBOARD; break;
-    case AGENT_EVENT_PEER_MSG: errand.place = OFFICE_AT_AGENT; break;
+    case AGENT_EVENT_PEER_MSG: {
+        const Office_Worker *recipient = find_worker(sim, event->target);
+        if (recipient) say(worker, recipient->info.name, event->text);
+        errand.place = OFFICE_AT_AGENT;
+        break;
+    }
     case AGENT_EVENT_BACKGROUND: errand.place = OFFICE_AT_SERVER_RACK; break;
     case AGENT_EVENT_ATTACH_PREVIEW: errand.place = OFFICE_AT_PRINTER; break;
     case AGENT_EVENT_WORK_TOOL:
         worker->desk_left = DESK_IDLE_SECONDS;
+        return;
+    case AGENT_EVENT_REPLY:
+        // The work that the agents give each other would make too many popups.
+        if (event->direct || !worker->info.parent_id) say(worker, NULL, event->text);
         return;
     case AGENT_EVENT_ASK_USER:
         return;  // The summary shows how long the question is open.

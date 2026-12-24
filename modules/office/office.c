@@ -14,6 +14,7 @@
 #include "office_ui_folder.h"
 #include "office_ui_monitor.h"
 #include "office_ui_props.h"
+#include "office_ui_toast.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -26,7 +27,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 7u
+#define OFFICE_LAYOUT_VERSION 8u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -444,6 +445,8 @@ static void draw_badges(Office_View view) {
         if (worker->info.waiting || worker->info.failed) {
             rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
             draw_badge(view, worker, worker->info.waiting ? BADGE_QUESTION : BADGE_ERROR, rise);
+        } else if (worker->toast.left > 0) {
+            continue;  // The popup shows what it says.
         } else if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT) ||
                    speaks_at_table(worker)) {
             draw_badge(view, worker, BADGE_SPEECH + animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT), rise);
@@ -509,14 +512,27 @@ static const char *open_path(void) {
     return agent_namespaces_view(state->spaces, agent_namespaces_at(state->spaces, 0)).path;
 }
 
-/* Hover shows a tooltip. A click on an agent opens its bubble, and a click outside closes it. */
+/* The chat bubble and the computer of an agent show the text already. */
+static void drop_read_toasts(void) {
+    uint32_t desk = office_monitor_desk();
+    office_sim_drop_toast(&state->sim, office_bubble_agent());
+    if (desk) office_sim_drop_toast(&state->sim, state->sim.workers[desk - 1].info.id);
+}
+
+/* Hover shows a tooltip, or keeps a popup. A click on an agent or its popup opens its bubble, and a click outside closes it. */
 static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
     Vector2 mouse = ui_mouse_position(), room;
     bool free_mouse = mouse.y < ui->height && !office_monitor_desk() && !office_clock_is_open() &&
                       !office_props_is_open() && !office_folder_is_open() && !office_bubble_contains(mouse);
     uint32_t folder = agent_namespaces_at(state->spaces, 0), open = office_bubble_agent();
+    uint32_t speaker = free_mouse ? office_toast_at(mouse) : 0;
+    office_sim_hold_toast(&state->sim, speaker);
     if (!free_mouse) return;
+    if (speaker) {
+        if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) office_bubble_open(state->spaces, folder, speaker);
+        return;
+    }
     const Office_Prop *prop = office_view_prop(view, mouse);
     const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
     if (worker != NULL) {
@@ -690,7 +706,9 @@ static void update(float delta_seconds) {
     draw_room(ui, view);
     handle_keys();
     handle_mouse(ui, view);
+    drop_read_toasts();
     draw_badges(view);
+    office_toast_draw(ui, view, &state->sim);
     office_bubble_update(ui, view, state->spaces, &state->sim);
     office_monitor_update(ui, state->spaces, &state->sim);
     office_clock_update(ui, state->spaces);

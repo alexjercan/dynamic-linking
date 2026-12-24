@@ -297,18 +297,28 @@ def test_events(folder, temp):
         seen = len(events(build))
 
         def expect(*expected):
-            """The Clanker tool events since the last call. The fake CLI also runs its own bash tool in each turn."""
+            """The Clanker tool events since the last call, without the replies. The fake CLI also runs its own bash tool in each turn."""
             nonlocal seen
             until(lambda: not any(agent.busy for agent in request(build, LIST).agents[:2]), "both idle")
             new = events(build)[seen:]
             seen += len(new)
             assert {event["tool"] for event in new if event["kind"] == "work"} <= {"bash"}, new
             assert [(event["kind"], event["agent"], event["target"], event["tool"])
-                    for event in new if event["kind"] != "work"] == list(expected), new
+                    for event in new if event["kind"] not in ("work", "reply")] == list(expected), new
             return [event["agent"] for event in new if event["kind"] == "work"]
+
+        def said(*fields):
+            """The newest event with a text."""
+            event = [event for event in events(build) if event.get("text")][-1]
+            assert (event["kind"], event["agent"], event["target"], event["direct"]) == fields, event
+            return event["text"]
 
         client.tool(TODO_CREATE, {"title": "Task"})
         client.tool(SEND, {"agent_id": child, "message": "Hello"})
+        until(lambda: any(event["kind"] == "reply" and event["agent"] == child for event in events(build)), "reply to the peer")
+        # The message of another agent is not from the user.
+        assert "Hello" in said("reply", child, 0, False)
+        assert [event["text"] for event in events(build) if event["kind"] == "peer"] == ["Hello"]
         client.tool(ATTACH_FILES, {"paths": ["notes.txt"]})
         client.tool(PREVIEW_FILE, {"path": "notes.txt"})
         client.tool(BACKGROUND_START, {"argv": ["true"]})
@@ -325,6 +335,14 @@ def test_events(folder, temp):
         # The end of the background job starts a turn. The fake CLI repeats the message in its reply.
         until(lambda: b": Clanker background job #1 exited" in request(build, GET, boss).transcript, "job turn")
         expect()
+        assert "background job #1" in said("reply", boss, 0, False)
+
+        # The event has the start of a long Markdown reply, in one line.
+        prompt(build, child, b"## Plan\n\n**Fix** `main` and #12\n" + "\u00e9".encode() * 200, b"Plan")
+        expect()
+        text = said("reply", child, 0, True)
+        assert " Plan Fix main and #12 \u00e9" in text and text.endswith("\u00e9...") and "\n" not in text, text
+        assert 155 < len(text.encode()) <= 160
 
         # A harness reports its own tools and Clanker's. Each call gives one event.
         prompt(build, boss, b"Present deliverable", b"Before file")

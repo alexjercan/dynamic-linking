@@ -215,11 +215,31 @@ While the turn still runs, **Dismiss** is **Stop**.
 The bubble saves unsent text when it closes and before a reload. After a reload,
 the same bubble is open. Answers that you did not submit are lost.
 
-`office_ui_bubble.c` draws the frame and the tail from square blocks, so they
-stay sharp at each scale. `office_ui_chat.c` is the conversation: the messages,
+`office_ui_paper.c` draws the frame and the tail from square blocks, so they
+stay sharp at each scale. The popups use it too. `office_ui_bubble.c` is the bubble. `office_ui_chat.c` is the conversation: the messages,
 the tool calls, the questions, and the text field. The computer uses it too, with
 other colors. `office_ui.c` has the font, the panels, and the buttons for all
 windows of the Office.
+
+### Popups
+
+An employee that speaks shows the start of the text in a popup above its head,
+in one or two lines.
+
+| Popup | When |
+| --- | --- |
+| `-> Emma: Please verify...` | The agent sends a message to another agent |
+| The last text of the turn | A turn of a boss ends, or a turn of another agent that you prompted, steered, or answered |
+
+Other turns of an agent with a boss are quiet, because the agents give each
+other much work. A turn that you stop is quiet too.
+
+A popup fades after 7 seconds. A new one of the same agent replaces it. It stays
+while the mouse is on it, also when the employee walks away. Click it to open the
+chat bubble. An agent has no popup while its bubble or its computer is open.
+Popups are behind all windows.
+
+`office_sim.c` has the text and the time. `office_ui_toast.c` draws the popups.
 
 ### Dictation
 
@@ -465,11 +485,12 @@ oldest first. Call it in each frame, after `agent_namespaces_tick`.
 | Event | Cause |
 | --- | --- |
 | `AGENT_EVENT_TODO` | Any to-do tool, also one that only reads |
-| `AGENT_EVENT_PEER_MSG` | `send_message`. `target` is the recipient. |
+| `AGENT_EVENT_PEER_MSG` | `send_message`. `target` is the recipient, and `text` is the start of the message. |
 | `AGENT_EVENT_BACKGROUND` | Any background job tool |
 | `AGENT_EVENT_ATTACH_PREVIEW` | `attach_files` or `preview_file` |
 | `AGENT_EVENT_ASK_USER` | `ask_user` |
 | `AGENT_EVENT_WORK_TOOL` | The start of a tool of the harness, such as `bash` |
+| `AGENT_EVENT_REPLY` | A turn is complete. `text` is the start of its last text, and `direct` tells if the user took part in the turn. A stopped turn makes no event. |
 
 A rejected Clanker tool call makes no event. The manager keeps 256 events. If
 nobody reads them in time, it drops the oldest ones and reports how many. Use
@@ -483,6 +504,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_room.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_toast.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
@@ -495,16 +517,16 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 
 The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
-the chat bubble with a fake recorder, and the fifth one checks the computer. These three use fake CLIs
-of all five harnesses. The sixth one checks the themes, the settings, and the
-names on the desks. The seventh one checks the tool cards, the to-do tickets, and
-the memos in every theme. The eighth one checks the cards of agents, files, and
-jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
-whiteboard, the printer, and the server rack. The tenth one checks
+the chat bubble with a fake recorder, the fifth one checks the popups, and the sixth one checks
+the computer. These four use fake CLIs of all five harnesses. The seventh one checks the themes, the settings, and the
+names on the desks. The eighth one checks the tool cards, the to-do tickets, and
+the memos in every theme. The ninth one checks the cards of agents, files, and
+jobs, the hidden calls, and **Copy** with all harnesses. The tenth one checks the
+whiteboard, the printer, and the server rack. The eleventh one checks
 the team, the retro, the all-hands, and the dictation at the coffee table with all
-harnesses. The eleventh one checks the building
+harnesses. The twelfth one checks the building
 directory. The last one checks the installed
 standalone program, its start window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last ten tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last eleven tests. This needs ImageMagick.

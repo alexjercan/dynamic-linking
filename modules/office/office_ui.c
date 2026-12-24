@@ -133,11 +133,16 @@ void office_ui_text(const Office_UI *context, const char *text, int x, int y, in
                           ELLIPSIS_COLUMNS, color);
 }
 
-/* Break lines at spaces. Draws only with a color. Returns the number of rows. */
-static int wrap(const Office_UI *context, const char *text, int x, int y, int width, const Color *color) {
+/* Break lines at spaces. Draws only with a color. The last row of a limit has the rest of the text,
+ * cut to the width. Zero is no limit. Returns the number of rows. */
+static int wrap(const Office_UI *context, const char *text, int x, int y, int width, int limit, const Color *color) {
     int columns = width / context->editing.cell_width, rows = 0;
     if (columns < 1) columns = 1;
     do {
+        if (rows + 1 == limit) {
+            if (color != NULL) office_ui_text(context, text, x, y + rows * context->editing.line_height, columns, *color);
+            return limit;
+        }
         const char *end = text, *space = NULL;
         int column = 0;
         for (; *end != '\0' && *end != '\n' && column < columns; ++column) {
@@ -154,11 +159,19 @@ static int wrap(const Office_UI *context, const char *text, int x, int y, int wi
 }
 
 int office_ui_wrapped_height(Office_UI *context, const char *text, int width) {
-    return wrap(context, text, 0, 0, width, NULL) * context->editing.line_height;
+    return wrap(context, text, 0, 0, width, 0, NULL) * context->editing.line_height;
 }
 
 void office_ui_draw_wrapped(Office_UI *context, const char *text, int x, int y, int width, Color color) {
-    wrap(context, text, x, y, width, &color);
+    wrap(context, text, x, y, width, 0, &color);
+}
+
+int office_ui_cut_height(Office_UI *context, const char *text, int width, int rows) {
+    return wrap(context, text, 0, 0, width, rows, NULL) * context->editing.line_height;
+}
+
+void office_ui_draw_cut(Office_UI *context, const char *text, int x, int y, int width, int rows, Color color) {
+    wrap(context, text, x, y, width, rows, &color);
 }
 
 int office_ui_button_width(const Office_UI *context, const char *label) {

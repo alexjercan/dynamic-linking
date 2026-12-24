@@ -5,6 +5,8 @@
 #include "office_map.h"
 
 #define OFFICE_ERRAND_LIMIT 4
+/* The start of a popup with a message to another agent. */
+#define OFFICE_TOAST_RECIPIENT "-> %s: "
 
 /* Where a worker is or wants to be. The agent never chooses this: it follows from what the agent does. */
 typedef enum {
@@ -28,6 +30,13 @@ typedef struct {
     float age;        // Seconds since this errand became the current one.
 } Office_Errand;
 
+/* What an agent said, in a popup above its employee. A new one replaces it. */
+typedef struct {
+    char text[AGENT_NAME_CAP + AGENT_EVENT_TEXT_CAP + sizeof OFFICE_TOAST_RECIPIENT];
+    float left;  // Seconds to show. Zero means no popup.
+    bool held;   // The time stops while the user points at it.
+} Office_Toast;
+
 typedef struct {
     Agent_Summary info;  // From the last sync. A zero ID means that the desk is free.
     Office_Tile tile;    // The tile that the worker stands on or walks to.
@@ -41,6 +50,7 @@ typedef struct {
     size_t errand_count;
     bool carrying_box;   // A new employee brings its things. It does nothing else until they are on the desk.
     float unpack_left;   // Seconds to unpack. Not zero only while the box stands on the desk.
+    Office_Toast toast;
 } Office_Worker;
 
 /* A fired employee. Its agent is gone already. It packs its things and leaves through the door. */
@@ -72,6 +82,10 @@ void office_sim_event(Office_Sim *sim, const Agent_Event *event);
 /* Call the employees to the coffee table at once. A meeting is for everybody. A break is only for
  * the ones that are idle, and work ends it. */
 void office_sim_gather(Office_Sim *sim, bool meeting);
+/* Stop the time of the popup of one agent, or of none with a zero agent. */
+void office_sim_hold_toast(Office_Sim *sim, uint32_t agent);
+/* Remove the popup of an agent. */
+void office_sim_drop_toast(Office_Sim *sim, uint32_t agent);
 void office_sim_update(Office_Sim *sim, float seconds);
 
 const Office_Worker *office_sim_worker(const Office_Sim *sim, uint32_t agent);
@@ -86,6 +100,8 @@ bool office_worker_thinking(const Office_Worker *worker);
 bool office_worker_typing(const Office_Worker *worker);
 /* From 0 to 1 on the way in through the door. */
 float office_worker_alpha(const Office_Worker *worker);
+/* Zero without a popup. Goes from 1 to 0 in its last moment. */
+float office_worker_toast_alpha(const Office_Worker *worker);
 /* From 1 to 0 on the way out through the door. */
 float office_leaver_alpha(const Office_Leaver *leaver);
 

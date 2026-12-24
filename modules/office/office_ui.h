@@ -41,6 +41,9 @@ int office_ui_columns(const char *text);
 /* The height of text in rows of a width in pixels. */
 int office_ui_wrapped_height(Office_UI *ui, const char *text, int width);
 void office_ui_draw_wrapped(Office_UI *ui, const char *text, int x, int y, int width, Color color);
+/* The same with a limit of rows. "..." replaces the end of a longer text. */
+int office_ui_cut_height(Office_UI *ui, const char *text, int width, int rows);
+void office_ui_draw_cut(Office_UI *ui, const char *text, int x, int y, int width, int rows, Color color);
 int office_ui_button_width(const Office_UI *ui, const char *label);
 int office_ui_button_height(const Office_UI *ui);
 /* Returns true when the button is clicked. */

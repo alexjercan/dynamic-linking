@@ -16,6 +16,7 @@ static void log_events(Agent_Namespaces *spaces) {
     static const char *const kinds[] = {
         [AGENT_EVENT_TODO] = "todo", [AGENT_EVENT_PEER_MSG] = "peer", [AGENT_EVENT_BACKGROUND] = "background",
         [AGENT_EVENT_ATTACH_PREVIEW] = "attach", [AGENT_EVENT_ASK_USER] = "ask", [AGENT_EVENT_WORK_TOOL] = "work",
+        [AGENT_EVENT_REPLY] = "reply",
     };
     if (access(EVENT_HOLD, F_OK) == 0) return;
     Agent_Event events[EVENT_BATCH];
@@ -31,6 +32,8 @@ static void log_events(Agent_Namespaces *spaces) {
             json_object_object_add(entry, "agent", json_object_new_int64(events[i].agent));
             json_object_object_add(entry, "target", json_object_new_int64(events[i].target));
             json_object_object_add(entry, "tool", json_object_new_string(events[i].tool));
+            json_object_object_add(entry, "text", json_object_new_string(events[i].text));
+            json_object_object_add(entry, "direct", json_object_new_boolean(events[i].direct));
             fprintf(log, "%s\n", json_object_to_json_string_ext(entry, JSON_C_TO_STRING_PLAIN));
             json_object_put(entry);
         }

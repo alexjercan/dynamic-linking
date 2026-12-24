@@ -235,13 +235,17 @@ static void write_sim(void) {
         Rectangle area = office_worker_area(worker);
         fprintf(output, "%s{\"id\":%u,\"desk\":%zu,\"x\":%d,\"y\":%d,\"place\":\"%s\",\"arrived\":%s,\"walking\":%s,"
                 "\"thinking\":%s,\"desk_left\":%.2f,\"facing\":%d,\"waiting\":%u,\"failed\":%u,\"running\":%u,\"target\":%u,"
-                "\"box\":%s,\"unpacks\":%s}",
+                "\"box\":%s,\"unpacks\":%s,",
                 separator, worker->info.id, i + 1, (int)area.x, (int)area.y, places[worker->place],
                 worker->arrived ? "true" : "false", office_worker_walking(worker) ? "true" : "false",
                 office_worker_thinking(worker) ? "true" : "false", worker->desk_left, worker->facing,
                 worker->info.waiting, worker->info.failed, worker->info.running,
                 worker->errand_count ? worker->errands[0].target : 0,
                 worker->carrying_box ? "true" : "false", worker->unpack_left > 0 ? "true" : "false");
+        struct json_object *toast = json_object_new_string(worker->toast.left > 0 ? worker->toast.text : "");
+        write_area(output, "toast_area", office_toast_area(i));
+        fprintf(output, "\"toast_left\":%.2f,\"toast\":%s}", worker->toast.left, json_object_to_json_string(toast));
+        json_object_put(toast);
         separator = ",";
     }
     static const char *const stages[] = {

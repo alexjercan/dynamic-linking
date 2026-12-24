@@ -227,6 +227,7 @@ typedef struct {
         Review_Delivery result;
     } review_delivery;
     bool question_reply;
+    bool direct; // The user takes part in the current turn.
     Agent_Question question;
     int64_t question_interrupt_at;
     bool history_failed;
@@ -474,6 +475,7 @@ static bool send_tool_name(const char *name) {
 static void observe_peer_tool(Agent *a, size_t index, const char *id, Json *input, Agent_Tool_State state);
 static Agent *find_agent(const Aids_Array *agents, uint32_t id);
 static void free_history_row(History_Row *row);
+static void redact_history(const Agent *a, Aids_String_Builder *history, size_t start);
 
 static Json *json_field(Json *obj, const char *key) {
     Json *value = NULL;
@@ -511,7 +513,42 @@ static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
     return true;
 }
 
-void agent_mcp_event(Agent_Manager *manager, Agent_Event_Kind kind, uint32_t agent, uint32_t target, const char *tool) {
+/* Put the start of a Markdown text in one line, without the marks for bold text, code, and headings. */
+static void copy_speech(char dst[AGENT_EVENT_TEXT_CAP], const char *text) {
+    static const char ellipsis[] = "...";
+    size_t len = 0;
+    bool line_start = true, space = false;
+    for (; *text; ++text) {
+        if ((unsigned char)*text <= ' ') {
+            line_start |= *text == '\n';
+            space = len > 0;
+            continue;
+        }
+        if (*text == '`') continue;
+        size_t heading = line_start ? strspn(text, "#") : 0;
+        if (heading && text[heading] == ' ') {
+            text += heading - 1;
+            continue;
+        }
+        if (text[0] == '*' && text[1] == '*') {
+            ++text;
+            continue;
+        }
+        line_start = false;
+        if (len + space + 1 >= AGENT_EVENT_TEXT_CAP) {
+            len = AGENT_EVENT_TEXT_CAP - sizeof ellipsis;
+            while (((unsigned char)dst[len] & 0xc0) == 0x80) --len;
+            memcpy(dst + len, ellipsis, sizeof ellipsis);
+            return;
+        }
+        if (space) dst[len++] = ' ';
+        space = false;
+        dst[len++] = *text;
+    }
+    dst[len] = '\0';
+}
+
+void agent_mcp_event(Agent_Manager *manager, Agent_Event_Kind kind, uint32_t agent, uint32_t target, const char *tool, const char *text) {
     if (!manager->office) return;
     if (manager->events.count == EVENT_LIMIT) {
         // Keep the newest: they show what the agents do now.
@@ -522,6 +559,16 @@ void agent_mcp_event(Agent_Manager *manager, Agent_Event_Kind kind, uint32_t age
     Agent_Event *event = &manager->events.items[(manager->events.first + manager->events.count++) % EVENT_LIMIT];
     *event = (Agent_Event){.kind = kind, .agent = agent, .target = target};
     snprintf(event->tool, sizeof event->tool, "%s", tool);
+    if (!text) return;
+    const Agent *speaker = find_agent(&manager->agents, agent);
+    Aids_String_Builder safe = {.items.item_size = 1};
+    bool copied = append_text(&safe, text);
+    if (copied) redact_history(speaker, &safe, 0);
+    if (copied && aids_string_builder_appendc(&safe, '\0') == AIDS_OK) {
+        copy_speech(event->text, (const char *)safe.items.items);
+        event->direct = kind == AGENT_EVENT_REPLY && speaker->direct;
+    } else fputs("Could not allocate the text of an agent event\n", stderr);
+    aids_string_builder_free(&safe);
 }
 
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
@@ -562,7 +609,7 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
     }
     // The MCP server records Clanker's own tools when it accepts the call.
     if (added && !chat_clanker_tool(aids_string_slice_from_cstr(call->name)))
-        agent_mcp_event(a->manager, AGENT_EVENT_WORK_TOOL, a->info.id, 0, call->name);
+        agent_mcp_event(a->manager, AGENT_EVENT_WORK_TOOL, a->info.id, 0, call->name, NULL);
     if (state != AGENT_TOOL_RUNNING) {
         if (call->state == AGENT_TOOL_RUNNING && call->started_ms >= 0) call->elapsed_ms = now_ms() - call->started_ms;
         call->state = state;
@@ -921,6 +968,7 @@ static void finish_turn(Agent *a) {
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
     a->question_reply = false;
+    a->direct = false;
 }
 
 static int64_t now_ms(void) {
@@ -977,6 +1025,7 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
     if (pending) redact_history(a, &pending->text, 0);
     else redact_history(a, &a->transcript, start);
     a->resume = true;
+    a->direct |= origin == ROW_USER;
     a->info.busy = AGENT_ACTIVE;
     a->watch.worked = true;
     a->last_output = now_ms();
@@ -988,6 +1037,20 @@ static const char *submit_prompt(Agent *a, const char *prompt, bool steer, Histo
     return submit_prompt_record(a, prompt, steer, origin, NULL);
 }
 
+static void record_reply(Agent *a) {
+    History_Row *rows = (History_Row *)a->live.items;
+    size_t i = a->live.count;
+    while (i && rows[i - 1].kind != ROW_ASSISTANT) --i;
+    if (!i) return;
+    Aids_String_Builder *text = &rows[i - 1].text;
+    if (aids_string_builder_appendc(text, '\0') != AIDS_OK) {
+        history_error(a);
+        return;
+    }
+    agent_mcp_event(a->manager, AGENT_EVENT_REPLY, a->info.id, 0, "", (const char *)text->items.items);
+    --text->items.count;
+}
+
 static void done(void *context, bool cancelled, bool completed) {
     Agent *a = context;
     if (completed) initial_prompt_delivered(a, a->turn_revision);
@@ -997,6 +1060,7 @@ static void done(void *context, bool cancelled, bool completed) {
         if (last_row(a) && last_row(a)->kind == ROW_ASSISTANT) answer(a, "\n", true);
         answer(a, TRANSCRIPT_CANCELLED, true);
     }
+    if (completed && !cancelled) record_reply(a);
     finish_turn(a);
     if (!a->history_failed) {
         status(a, AGENT_STATUS_READY);

@@ -1071,7 +1071,7 @@ static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const c
 }
 
 /* Tools that are not here cause no event. */
-static void record_event(Agent_Manager *manager, uint32_t caller, const char *name, uint32_t target) {
+static void record_event(Agent_Manager *manager, uint32_t caller, const char *name, uint32_t target, const char *message) {
     static const struct { const char *tool; Agent_Event_Kind kind; } events[] = {
         {TODO_CREATE_TOOL, AGENT_EVENT_TODO}, {TODO_LIST_TOOL, AGENT_EVENT_TODO}, {TODO_GET_TOOL, AGENT_EVENT_TODO},
         {TODO_CLAIM_TOOL, AGENT_EVENT_TODO}, {TODO_UPDATE_TOOL, AGENT_EVENT_TODO}, {TODO_DELETE_TOOL, AGENT_EVENT_TODO},
@@ -1082,7 +1082,7 @@ static void record_event(Agent_Manager *manager, uint32_t caller, const char *na
         {MCP_BG_DELETE, AGENT_EVENT_BACKGROUND},
     };
     for (size_t i = 0; i < sizeof events / sizeof *events; ++i)
-        if (!strcmp(name, events[i].tool)) agent_mcp_event(manager, events[i].kind, caller, target, name);
+        if (!strcmp(name, events[i].tool)) agent_mcp_event(manager, events[i].kind, caller, target, name, message);
 }
 
 /* Bad tool arguments return Invalid params, not a result from a partial action.
@@ -1281,7 +1281,11 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         put_id(data, ARG_AGENT_ID, target);
         put_string(data, OUT_STATE, OUT_DELETED);
     } else goto invalid;
-    if (!error) record_event(manager, caller, name, !strcmp(name, MCP_SEND) ? arg_id(args, ARG_AGENT_ID) : 0);
+    if (!error) {
+        bool sent = !strcmp(name, MCP_SEND);
+        record_event(manager, caller, name, sent ? arg_id(args, ARG_AGENT_ID) : 0,
+                     sent ? string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1) : NULL);
+    }
     return envelope(id, RPC_RESULT, tool_result(data, error));
 
 invalid:
