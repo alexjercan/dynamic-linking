@@ -28,13 +28,13 @@ static void write_windows(FILE *output) {
     write_area(output, "bubble_area", bubble.area);
     write_area(output, "bubble_anchor", bubble.anchor);
     fprintf(output, "\"bubble\":%u,\"messages\":%zu,\"scroll\":%d,\"scroll_limit\":%d,\"question\":%u,\"notice\":%s%s%s,",
-            office_bubble_agent(), bubble.messages, bubble.scroll, bubble.scroll_limit, bubble.question,
-            bubble.notice ? "\"" : "", bubble.notice ? bubble.notice : "null", bubble.notice ? "\"" : "");
-    write_area(output, "microphone", bubble.microphone);
-    write_area(output, "send", bubble.send);
-    fprintf(output, "\"page\":%u,", bubble.page);
-    fprintf(output, "\"recording\":%s,\"dictating\":%s,", bubble.recording ? "true" : "false", bubble.dictating ? "true" : "false");
-    struct json_object *draft = json_object_new_string(bubble.draft), *answer = json_object_new_string(bubble.answer);
+            office_bubble_agent(), bubble.chat.messages, bubble.chat.scroll, bubble.chat.scroll_limit, bubble.chat.question,
+            bubble.chat.notice ? "\"" : "", bubble.chat.notice ? bubble.chat.notice : "null", bubble.chat.notice ? "\"" : "");
+    write_area(output, "microphone", bubble.chat.microphone);
+    write_area(output, "send", bubble.chat.send);
+    fprintf(output, "\"page\":%u,", bubble.chat.page);
+    fprintf(output, "\"recording\":%s,\"dictating\":%s,", bubble.chat.recording ? "true" : "false", bubble.chat.dictating ? "true" : "false");
+    struct json_object *draft = json_object_new_string(bubble.chat.draft ? bubble.chat.draft : ""), *answer = json_object_new_string(bubble.chat.answer ? bubble.chat.answer : "");
     fprintf(output, "\"draft\":%s,", json_object_to_json_string(draft));
     fprintf(output, "\"answer\":%s,", json_object_to_json_string(answer));
     json_object_put(draft);
@@ -42,20 +42,46 @@ static void write_windows(FILE *output) {
 }
 
 /* The computer, with the controls that a click can reach. */
+/* The conversation on the computer. */
+static struct json_object *json_chat(void) {
+    Office_Chat_Info chat = office_chat_info();
+    struct json_object *json = json_object_new_object(), *rows = json_object_new_array();
+    json_object_object_add(json, "messages", json_object_new_int64((int64_t)chat.messages));
+    json_object_object_add(json, "tools", json_object_new_int64((int64_t)chat.tools));
+    json_object_object_add(json, "scroll", json_object_new_int(chat.scroll));
+    json_object_object_add(json, "scroll_limit", json_object_new_int(chat.scroll_limit));
+    json_object_object_add(json, "question", json_object_new_int64(chat.question));
+    json_object_object_add(json, "notice", json_object_new_string(chat.notice ? chat.notice : ""));
+    json_object_object_add(json, "draft", json_object_new_string(chat.draft ? chat.draft : ""));
+    json_object_object_add(json, "recording", json_object_new_boolean(chat.recording));
+    json_object_object_add(json, "dictating", json_object_new_boolean(chat.dictating));
+    for (size_t i = 0; i < chat.row_count; ++i) {
+        Rectangle area = chat.rows[i].area;
+        struct json_object *row = json_object_new_object();
+        json_object_object_add(row, "title", json_object_new_string(chat.rows[i].title));
+        json_object_object_add(row, "open", json_object_new_boolean(chat.rows[i].open));
+        json_object_object_add(row, "x", json_object_new_int((int)(area.x + area.width / 2)));
+        json_object_object_add(row, "y", json_object_new_int((int)(area.y + area.height / 2)));
+        json_object_array_add(rows, row);
+    }
+    json_object_object_add(json, "rows", rows);
+    return json;
+}
+
 static void write_monitor(FILE *output) {
     const Office_Monitor_Info *monitor = office_monitor_info();
     struct json_object *json = json_object_new_object(), *controls = json_object_new_array();
     json_object_object_add(json, "desk", json_object_new_int64(office_monitor_desk()));
     json_object_object_add(json, "agent", json_object_new_int64(monitor->agent));
     json_object_object_add(json, "notice", json_object_new_string(monitor->notice ? monitor->notice : ""));
-    json_object_object_add(json, "detail", json_object_new_string(monitor->detail ? monitor->detail : ""));
-    json_object_object_add(json, "tools", json_object_new_int64((int64_t)monitor->tools));
-    json_object_object_add(json, "jobs", json_object_new_int64((int64_t)monitor->jobs));
+    json_object_object_add(json, "chat", json_chat());
     for (size_t i = 0; i < monitor->control_count; ++i) {
         Rectangle area = monitor->controls[i].area;
         struct json_object *control = json_object_new_object();
         json_object_object_add(control, "name", json_object_new_string(monitor->controls[i].name));
         if (monitor->controls[i].item) json_object_object_add(control, "item", json_object_new_string(monitor->controls[i].item));
+        json_object_object_add(control, "left", json_object_new_int((int)area.x));
+        json_object_object_add(control, "right", json_object_new_int((int)(area.x + area.width)));
         json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
         json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
         json_object_array_add(controls, control);

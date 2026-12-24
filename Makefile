@@ -70,7 +70,7 @@ CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(L
 
 OFFICE_MODULE = modules/office/office.c
 # The office runs the agent manager and the text parts of the chat window.
-OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_monitor ui_folder theme ui_clock ui_voice ui_window ui_props ui_todos ui_files ui_jobs)
+OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_chat ui_monitor ui_folder theme ui_clock ui_voice ui_window ui_props ui_todos ui_files ui_jobs)
 OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript file) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
 OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/themes/*.json))

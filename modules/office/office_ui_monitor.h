@@ -4,8 +4,8 @@
 #include "office_sim.h"
 #include "office_ui.h"
 
-/* The computer on a desk. On a free desk it hires an agent. On a taken desk it shows the tool
- * calls and background jobs of the agent, and changes its settings or fires it. */
+/* The computer on a desk. On a free desk it hires an agent. On a taken desk it shows the
+ * conversation with the agent and its tool calls, and changes its settings or fires it. */
 
 #define OFFICE_MONITOR_CONTROLS 96
 
@@ -20,6 +20,8 @@ void office_monitor_open(const Office_Monitor_Host *host, const Agent_Namespaces
                          const Office_Sim *sim, uint32_t desk);
 /* The number of the open desk, or zero. */
 uint32_t office_monitor_desk(void);
+/* Save the unsent text of the chat. */
+void office_monitor_save(const Agent_Namespaces *spaces);
 void office_monitor_close(void);
 /* Handle the input and draw. Closes itself if the agent is gone. */
 void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim);
@@ -29,8 +31,6 @@ typedef struct {
     Rectangle area;
     uint32_t agent;      // Zero while hiring.
     const char *notice;  // Empty without a message.
-    const char *detail;  // Text of the selected tool call or job.
-    size_t tools, jobs;
     size_t control_count;
     struct {
         const char *name, *item;  // item selects one of several controls with this name. It can be NULL.

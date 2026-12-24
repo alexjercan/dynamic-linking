@@ -2,13 +2,10 @@
 
 #include "../agent/agent_options.h"
 #include "../agent/agent_protocol.h"
-#include "../agent/chat_tool.h"
-#include "../agent/chat_transcript.h"
-#include "../agent/platform.h"
 #include "office_theme.h"
 #include "office_tooltip.h"
+#include "office_ui_chat.h"
 
-#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,27 +14,19 @@
 #define SCREEN_ROWS 27
 #define GAP 6
 #define FIELD_PAD 4
-#define PROMPT_ROWS 5
+#define PROMPT_ROWS 4
 #define PORTRAIT_SIZE 32
-#define LIST_COLUMNS_PERCENT 44 // Width of the lists on the Activity page.
-#define TOOLS_PERCENT 62        // Height of the tool list. The rest is for the jobs.
-#define REFRESH_SECONDS 0.25
-#define DETAIL_LIMIT 32768      // Bytes of output on the screen.
+#define CONTEXT_BLOCK 8         // Width of one block of the context bar.
+#define FIRE_GAP_COLUMNS 12     // Between Keep and Yes, fire. A wrong click deletes an agent.
+#define HOVER_LIGHT 0.12f
+#define EDGE_SHADE -0.35f
 #define CONTEXT_HIGH 90
 #define CONTEXT_WARNING 70
 #define MENU_ROWS 8
 
-#define CUT_START "(The start of the output is not shown.)\n"
-#define CUT_END "\n(The rest of the output is not shown.)"
-
 typedef enum { PAGE_ACTIVITY, PAGE_SETTINGS } Page;
 typedef enum { MENU_NONE, MENU_PARENT, MENU_HARNESS, MENU_MODEL, MENU_PROMPT } Menu;
-typedef enum { SELECT_NEWEST, SELECT_TOOL, SELECT_JOB } Selection;
-
-typedef struct {
-    uint64_t serial;
-    size_t at;  // Offset of the record in the transcript.
-} Tool_Row;
+typedef enum { BUTTON_PLAIN, BUTTON_PRIMARY, BUTTON_DANGER, BUTTON_DANGER_SOLID } Button_Kind;
 
 typedef struct {
     char name[AGENT_NAME_CAP], threshold[AGENT_THRESHOLD_TEXT_CAP], prompt[AGENT_INITIAL_PROMPT_CAP];
@@ -52,7 +41,7 @@ typedef struct {
     bool confirm_fire;
 } Form;
 
-/* The computer is closed after a reload of the module. */
+/* The computer is closed after a reload of the module. The unsent text of the chat is saved. */
 static struct {
     uint32_t desk, agent, folder;  // A zero desk means closed. A zero agent means hiring.
     const Office_Monitor_Host *host;
@@ -62,16 +51,6 @@ static struct {
     char notice[AGENT_STATUS_CAP];
     bool notice_good;
     Form form;
-    /* Activity */
-    Aids_String_Builder transcript, delta, detail;
-    uint64_t history_end, history_revision;
-    bool history_known;
-    Aids_Array tools;  // Tool_Row, oldest first.
-    double refresh_at;
-    Selection selection;
-    uint64_t selected;  // Serial of a tool call, or job ID.
-    int tool_scroll, job_scroll;
-    Editor detail_edit;
 } monitor;
 
 /* Choices of the form. Loaded when a computer opens. */
@@ -98,21 +77,18 @@ static void say(const char *text, bool good) {
 
 /* Data */
 
-static void clear_activity(void) {
-    aids_string_builder_free(&monitor.transcript);
-    aids_string_builder_free(&monitor.delta);
-    aids_string_builder_free(&monitor.detail);
-    aids_array_free(&monitor.tools);
-}
-
 static void clear_choices(void) {
     for (size_t i = 0; i < AGENT_OFFICE_TEMPLATE_COUNT; ++i) agent_content_clear(&prompts[i]);
     aids_array_free(&user_prompts);
     agent_skills_clear(skills, &skill_count);
 }
 
+void office_monitor_save(const Agent_Namespaces *spaces) {
+    if (monitor.agent) office_chat_save(spaces);
+}
+
 void office_monitor_close(void) {
-    clear_activity();
+    if (monitor.agent) office_chat_close();
     clear_choices();
     memset(&monitor, 0, sizeof monitor);
     info = (Office_Monitor_Info){0};
@@ -206,25 +182,24 @@ void office_monitor_open(const Office_Monitor_Host *host, const Agent_Namespaces
     monitor.folder = folder;
     monitor.host = host;
     monitor.fresh = true;
-    aids_string_builder_init(&monitor.transcript);
-    aids_string_builder_init(&monitor.delta);
-    aids_string_builder_init(&monitor.detail);
-    aids_array_init(&monitor.tools, sizeof(Tool_Row));
     load_choices(host->resources);
     fill_form(spaces, agent->id ? agent : NULL);
+    if (agent->id) office_chat_open(spaces, folder, agent->id);
 }
 
-/* Send a command to the agent manager. The reply of a command does not hold the wanted history. */
+/* Send a command to the agent manager. */
 static bool command(Agent_Namespaces *spaces, Agent_Request request, const char *done) {
     Agent_Reply reply;
+    Aids_String_Builder history;  // The chat reads the history itself.
     request.namespace_id = monitor.folder;
-    monitor.delta.items.count = 0;
-    if (!agent_namespaces_request(spaces, &request, &reply, &monitor.delta)) {
+    aids_string_builder_init(&history);
+    bool fits = agent_namespaces_request(spaces, &request, &reply, &history);
+    aids_string_builder_free(&history);
+    if (!fits) {
         say("The command ran, but its reply did not fit in memory.", false);
         return false;
     }
     say(reply.ok ? done : reply.status[0] ? reply.status : "The office refused the command.", reply.ok);
-    monitor.refresh_at = 0;
     return reply.ok;
 }
 
@@ -258,157 +233,6 @@ static bool submit(Agent_Namespaces *spaces) {
     return command(spaces, request, monitor.agent ? "Saved." : "");
 }
 
-static bool store_history(const Agent_Reply *reply) {
-    Aids_Array *text = &monitor.transcript.items;
-    size_t kept = text->count ? text->count - 1 : 0;
-    if (kept < reply->history_at) return false;
-    text->count = reply->history_at;
-    if (monitor.delta.items.count &&
-        aids_string_builder_append_slice(&monitor.transcript, aids_string_slice_from_parts(
-            monitor.delta.items.items, monitor.delta.items.count)) != AIDS_OK) return false;
-    static const unsigned char end = '\0';
-    return aids_string_builder_append_slice(&monitor.transcript, aids_string_slice_from_parts(&end, 1)) == AIDS_OK;
-}
-
-static bool find_tools(void) {
-    size_t before = monitor.tools.count;
-    monitor.tools.count = 0;
-    const char *start = (const char *)monitor.transcript.items.items;
-    for (const char *cursor = start; *cursor;) {
-        Tool_Row row = {.at = (size_t)(cursor - start)};
-        Chat_Message message = chat_next_message(&cursor);
-        if (!message.tool_name.len) continue;
-        row.serial = message.tool_serial;
-        if (aids_array_append(&monitor.tools, &row) != AIDS_OK) return false;
-    }
-    // Keep the visible rows in place when new calls come in above them.
-    if (monitor.tool_scroll > 0 && monitor.tools.count > before) monitor.tool_scroll += (int)(monitor.tools.count - before);
-    return true;
-}
-
-/* LIST reads the history of an agent. GET would start the CLI of a stopped agent. */
-static void read_history(Agent_Namespaces *spaces) {
-    if (GetTime() < monitor.refresh_at) return;
-    monitor.refresh_at = GetTime() + REFRESH_SECONDS;
-    Agent_Request request = {.command = AGENT_LIST, .id = monitor.agent, .namespace_id = monitor.folder};
-    if (monitor.history_known) {
-        request.history_id = monitor.agent;
-        request.history_namespace = monitor.folder;
-        request.history_at = monitor.history_end;
-        request.history_revision = monitor.history_revision;
-    }
-    Agent_Reply reply;
-    monitor.history_known = agent_namespaces_request(spaces, &request, &reply, &monitor.delta) && reply.ok &&
-                            store_history(&reply) && find_tools();
-    if (!monitor.history_known) {
-        monitor.transcript.items.count = monitor.tools.count = 0;
-        say("Could not read the tool calls.", false);
-        return;
-    }
-    monitor.history_end = reply.history_end;
-    monitor.history_revision = reply.history_revision;
-}
-
-static Chat_Message tool_message(const Tool_Row *row) {
-    const char *cursor = (const char *)monitor.transcript.items.items + row->at;
-    return chat_next_message(&cursor);
-}
-
-static bool add_slice(Aids_String_Slice text) {
-    return !text.len || aids_string_builder_append_slice(&monitor.detail, text) == AIDS_OK;
-}
-
-static bool add_text(const char *text) {
-    return add_slice(aids_string_slice_from_cstr(text));
-}
-
-/* Cut long text between two characters, and end it with a zero byte. */
-static bool finish_detail(size_t body, bool keep_end) {
-    Aids_Array *text = &monitor.detail.items;
-    bool ok = true;
-    if (text->count - body > DETAIL_LIMIT) {
-        unsigned char *bytes = text->items;
-        size_t mark = sizeof CUT_START - 1;
-        // Remove at least as much as the mark needs.
-        size_t cut = keep_end ? text->count - DETAIL_LIMIT + mark : body + DETAIL_LIMIT;
-        while (cut < text->count && (bytes[cut] & 0xc0) == 0x80) ++cut;
-        if (keep_end) {
-            memmove(bytes + body + mark, bytes + cut, text->count - cut);
-            memcpy(bytes + body, CUT_START, mark);
-            text->count -= cut - body - mark;
-        } else {
-            text->count = cut;
-            ok = add_text(CUT_END);
-        }
-    }
-    static const unsigned char end = '\0';
-    return ok && add_slice(aids_string_slice_from_parts(&end, 1));
-}
-
-static const char *tool_state(Agent_Tool_State state) {
-    switch (state) {
-    case AGENT_TOOL_RUNNING: return "running";
-    case AGENT_TOOL_COMPLETE: return "done";
-    case AGENT_TOOL_FAILED: return "failed";
-    case AGENT_TOOL_UNFINISHED: break;
-    }
-    return "unfinished";
-}
-
-static bool describe_tool(const Tool_Row *row) {
-    Chat_Message message = tool_message(row);
-    Tool_Display display;
-    Aids_String_Builder output;
-    aids_string_builder_init(&output);
-    bool ok = chat_tool_display(message.text, chat_tool_icon(message.tool_name), message.tool_state == AGENT_TOOL_FAILED,
-                                &display, &output);
-    ok = ok && add_slice(message.tool_name) && add_text(TextFormat(", %s", tool_state(message.tool_state))) &&
-         (!display.timed || add_text(TextFormat(", %.1fs", display.seconds))) &&
-         (!display.meta[0] || (add_text(", ") && add_text(display.meta))) && add_text("\n") &&
-         (!message.preview.len || (add_slice(message.preview) && add_text("\n")));
-    size_t body = monitor.detail.items.count;
-    ok = ok && (!output.items.count || (add_text("\n") && add_slice(aids_string_slice_from_parts(output.items.items, output.items.count)))) &&
-         finish_detail(body, false);
-    aids_string_builder_free(&output);
-    return ok;
-}
-
-static const Background_Job *find_job(const Background_Pool *pool, uint32_t id) {
-    const Background_Job *job = pool ? background_first(pool) : NULL;
-    while (job && background_job_view(job, 0).id != id) job = background_next(job);
-    return job;
-}
-
-static bool describe_job(const Background_Job *job) {
-    Background_Job_View view = background_job_view(job, platform_monotonic_ms());
-    bool ok = add_text(TextFormat("Job #%u, %s", view.id, office_job_state(view.state))) &&
-              (!view.has_exit_code || add_text(TextFormat(", exit code %d", view.exit_code))) && add_text("\n") &&
-              add_text(view.command) && add_text("\n") && (!view.error || (add_text(view.error) && add_text("\n")));
-    size_t body = monitor.detail.items.count;
-    return ok && add_text("\n") && (!view.truncated || add_text(CUT_START)) && background_append_output(job, &monitor.detail) &&
-           finish_detail(body, true);
-}
-
-static const Tool_Row *selected_tool(void) {
-    const Tool_Row *rows = (const Tool_Row *)monitor.tools.items;
-    if (monitor.selection == SELECT_NEWEST && monitor.tools.count) return &rows[monitor.tools.count - 1];
-    for (size_t i = monitor.tools.count; monitor.selection == SELECT_TOOL && i-- > 0;)
-        if (rows[i].serial == monitor.selected) return &rows[i];
-    return NULL;
-}
-
-static const char *detail_text(const Background_Pool *pool) {
-    monitor.detail.items.count = 0;
-    const Tool_Row *tool = selected_tool();
-    const Background_Job *job = monitor.selection == SELECT_JOB ? find_job(pool, (uint32_t)monitor.selected) : NULL;
-    if (!tool && !job) {
-        monitor.selection = SELECT_NEWEST;
-        return monitor.tools.count ? "" : "This agent has not used a tool.";
-    }
-    if (!(tool ? describe_tool(tool) : describe_job(job))) return "Could not read this output.";
-    return (const char *)monitor.detail.items.items;
-}
-
 /* Controls */
 
 static bool inside(Rectangle area) {
@@ -431,9 +255,44 @@ static bool clicked(const char *name, const char *item, Rectangle area) {
     return inside(area) && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
 }
 
-static bool button(const Office_UI *ui, const char *label, Rectangle area, bool enabled) {
+static bool button(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Button_Kind kind) {
+    const Office_Theme *theme = office_theme();
+    const struct { Color fill, border, text; } looks[] = {
+        [BUTTON_PLAIN] = {theme->button, theme->button_border, theme->text},
+        [BUTTON_PRIMARY] = {theme->primary, theme->primary_border, theme->primary_text},
+        [BUTTON_DANGER] = {theme->danger, theme->danger_border, theme->danger_text},
+        [BUTTON_DANGER_SOLID] = {theme->danger_solid, theme->danger_border, theme->primary_text},
+    }, *look = &looks[enabled ? kind : BUTTON_PLAIN];
     if (enabled) remember(label, NULL, area);
-    return office_ui_button(ui, label, area, enabled && monitor.accept) && inside(area);
+    bool hover = enabled && inside(area);
+    int b = ui->border, columns = office_ui_columns(label);
+    Color fill = hover ? ColorBrightness(look->fill, HOVER_LIGHT) : look->fill;
+    office_ui_box(ui, area, look->border, fill);
+    // A dark lower edge, as on a real key.
+    DrawRectangle((int)area.x + b, (int)(area.y + area.height) - 2 * b, (int)area.width - 2 * b, b, ColorBrightness(fill, EDGE_SHADE));
+    office_ui_text(ui, label, (int)(area.x + (area.width - columns * ui->editing.cell_width) / 2),
+                   (int)(area.y + (area.height - ui->editing.line_height) / 2), columns, enabled ? look->text : theme->button_border);
+    return hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
+}
+
+static bool chat_button(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind) {
+    static const Button_Kind kinds[] = {
+        [OFFICE_CHAT_BUTTON] = BUTTON_PLAIN, [OFFICE_CHAT_BUTTON_PRIMARY] = BUTTON_PRIMARY,
+        [OFFICE_CHAT_BUTTON_RECORDING] = BUTTON_DANGER_SOLID,
+    };
+    return button(ui, label, area, enabled, kinds[kind]);
+}
+
+/* A field or a list. */
+static void sunken_box(const Office_UI *ui, Rectangle area, bool active) {
+    office_ui_box(ui, area, active ? office_theme()->border_active : office_theme()->border, office_theme()->input);
+}
+
+/* One of several choices. */
+static void choice_box(const Office_UI *ui, Rectangle area, bool chosen) {
+    const Office_Theme *theme = office_theme();
+    office_ui_box(ui, area, chosen ? theme->accent_border : inside(area) ? theme->border_active : theme->border,
+                  chosen ? theme->accent : theme->panel);
 }
 
 /* Draw from the right edge and move the edge. */
@@ -447,10 +306,6 @@ static Rectangle from_right(const Office_UI *ui, float *right, float y, const ch
 static void text(const Office_UI *ui, const char *value, Rectangle area, Color color) {
     office_ui_text(ui, value, area.x, area.y + (area.height - ui->editing.line_height) / 2,
                    (int)area.width / ui->editing.cell_width, color);
-}
-
-static void text_slice(const Office_UI *ui, Aids_String_Slice value, Rectangle area, Color color) {
-    text(ui, TextFormat("%.*s", (int)(value.len > 512 ? 512 : value.len), (const char *)value.str), area, color);
 }
 
 static void set_clip(Office_UI *ui, Rectangle area) {
@@ -467,31 +322,28 @@ static void end_clip(Office_UI *ui, Rectangle outer) {
 
 static bool field(Office_UI *ui, const char *name, Editor *editor, char *value, size_t capacity, Rectangle area,
                   const char *placeholder) {
-    Text_Layout layout = {.rect = {.x = area.x, .height = area.height}};
+    int b = ui->border, width = (int)area.width - 2 * b;
+    Text_Layout layout = {.rect = {.x = area.x + b, .height = area.height}};
     remember(name, NULL, area);
     if (monitor.accept) editor_update(&ui->editing, editor, (Text_Buffer){.fixed = value, .capacity = capacity}, &layout,
-                                      (int)area.y, (int)area.width, true, false, NULL);
-    else editor_layout(&ui->editing, &layout, value, (int)area.y, (int)area.width, false, NULL);
-    DrawRectangleRec(area, office_theme()->input);
-    DrawRectangleLinesEx(area, 1, editor->focused ? office_theme()->border_active : office_theme()->border);
+                                      (int)area.y, width, true, false, NULL);
+    else editor_layout(&ui->editing, &layout, value, (int)area.y, width, false, NULL);
+    sunken_box(ui, area, editor->focused);
     editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, value, placeholder, true);
     editor_free_layout(&layout);
     return editor->focused;
 }
 
-/* A text area. Without a capacity, the user can only select and copy the text. */
-static void text_area(Office_UI *ui, const char *name, Editor *editor, char *value, const char *read_only,
-                      size_t capacity, Rectangle area, const char *placeholder) {
-    Text_Layout layout = {.rect.x = area.x, .fixed_multiline_height = (int)area.height};
-    int bottom = (int)(area.y + area.height), width = (int)area.width;
-    const char *shown = read_only ? read_only : value;
+static void text_area(Office_UI *ui, const char *name, Editor *editor, char *value, size_t capacity, Rectangle area,
+                      const char *placeholder) {
+    Text_Layout layout = {.rect.x = area.x + ui->border, .fixed_multiline_height = (int)area.height};
+    int bottom = (int)(area.y + area.height), width = (int)area.width - 2 * ui->border;
     remember(name, NULL, area);
-    Text_Buffer buffer = {.fixed = value, .capacity = capacity, .read_only = read_only, .enter_inserts_newline = true};
+    Text_Buffer buffer = {.fixed = value, .capacity = capacity, .enter_inserts_newline = true};
     if (monitor.accept) editor_update(&ui->editing, editor, buffer, &layout, bottom, width, true, true, NULL);
-    else editor_layout(&ui->editing, &layout, shown, bottom, width, true, NULL);
-    DrawRectangleRec(area, office_theme()->input);
-    DrawRectangleLinesEx(area, 1, editor->focused && !read_only ? office_theme()->border_active : office_theme()->border);
-    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, shown, placeholder, true);
+    else editor_layout(&ui->editing, &layout, value, bottom, width, true, NULL);
+    sunken_box(ui, area, editor->focused);
+    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, value, placeholder, true);
     editor_free_layout(&layout);
 }
 
@@ -512,9 +364,8 @@ static int scroll_rows(Rectangle area, int row_height, int count, int *first) {
 
 static void select_box(Office_UI *ui, const char *name, const char *value, Rectangle area, Menu menu, bool enabled) {
     bool open = monitor.form.menu == menu;
-    DrawRectangleRec(area, office_theme()->input);
-    DrawRectangleLinesEx(area, 1, open || (enabled && inside(area)) ? office_theme()->border_active : office_theme()->border);
-    text(ui, value, (Rectangle){area.x + FIELD_PAD, area.y, area.width - 3 * ui->editing.cell_width, area.height},
+    sunken_box(ui, area, open || (enabled && inside(area)));
+    text(ui, value, (Rectangle){area.x + ui->border + FIELD_PAD, area.y, area.width - 3 * ui->editing.cell_width, area.height},
          enabled || open ? office_theme()->text : office_theme()->muted);
     if (enabled || open) text(ui, open ? "^" : "v", (Rectangle){area.x + area.width - 2 * ui->editing.cell_width, area.y,
                                                                 ui->editing.cell_width, area.height}, office_theme()->muted);
@@ -601,16 +452,17 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     }
     int row_height = ui->editing.line_height + 2;
     int shown = limit_int((int)count, 1, MENU_ROWS);
-    Rectangle popup = {box.x, box.y + box.height, box.width, shown * row_height + 2};
+    int b = ui->border;
+    Rectangle popup = {box.x, box.y + box.height, box.width, shown * row_height + 2 * b};
     if (popup.y + popup.height > screen.y + screen.height) popup.y = box.y - popup.height;
     monitor.accept = !monitor.fresh;  // Only the menu takes input.
     clip = popup;
     info.control_count = 0;
     scroll_rows((Rectangle){popup.x, popup.y, popup.width, shown * row_height}, row_height, (int)count, &form->menu_scroll);
-    DrawRectangleRec(popup, office_theme()->screen);
+    office_ui_panel(ui, popup, office_theme()->border_active);
     size_t picked = count;
     for (size_t i = form->menu_scroll; i < count && (int)i < form->menu_scroll + shown; ++i) {
-        Rectangle row = {popup.x + 1, popup.y + 1 + ((int)i - form->menu_scroll) * row_height, popup.width - 2, row_height};
+        Rectangle row = {popup.x + b, popup.y + b + ((int)i - form->menu_scroll) * row_height, popup.width - 2 * b, row_height};
         const char *name = NULL, *value;
         switch (form->menu) {
         case MENU_NONE: break;
@@ -620,13 +472,12 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
         case MENU_PROMPT: prompt_choice(project, i, &name, &value); break;
         }
         bool hover = inside(row);
-        if (hover) DrawRectangleRec(row, office_theme()->panel);
+        if (hover) DrawRectangleRec(row, office_theme()->accent);
         text(ui, name, (Rectangle){row.x + FIELD_PAD, row.y, row.width - 2 * FIELD_PAD, row.height},
              hover ? office_theme()->heading : office_theme()->text);
         if (clicked("Choice", name, row)) picked = i;
     }
     scroll_bar(popup, form->menu_scroll, shown, (int)count);
-    DrawRectangleLinesEx(popup, 1, office_theme()->border_active);
     if (picked < count) {
         const char *name, *value;
         switch (form->menu) {
@@ -665,9 +516,9 @@ static void draw_skills(Office_UI *ui, Rectangle area) {
         if (attached_and_missing(i)) ids[count++] = form->skills.ids[i];
     missing = count;
     for (size_t i = 0; i < skill_count; ++i) ids[count++] = skills[i].id;
-    DrawRectangleRec(area, office_theme()->input);
-    DrawRectangleLinesEx(area, 1, office_theme()->border);
-    Rectangle rows = {area.x + FIELD_PAD, area.y + 1, area.width - 2 * FIELD_PAD, area.height - 2};
+    int pad = ui->border + FIELD_PAD;
+    sunken_box(ui, area, false);
+    Rectangle rows = {area.x + pad, area.y + ui->border, area.width - 2 * pad, area.height - 2 * ui->border};
     int height = ui->editing.line_height, visible = scroll_rows(rows, height, (int)count, &form->skill_scroll);
     if (!count) text(ui, "No skills found", (Rectangle){rows.x, rows.y, rows.width, height}, office_theme()->muted);
     const char *toggled = NULL;
@@ -692,9 +543,8 @@ static void draw_avatars(const Office_UI *ui, Rectangle row) {
     for (uint32_t i = 0; i < AGENT_OFFICE_AVATARS; ++i) {
         Rectangle box = {row.x + i * step, row.y, size, size};
         bool chosen = monitor.form.avatar == i + 1;
-        DrawRectangleRec(box, chosen ? office_theme()->accent : office_theme()->panel);
+        choice_box(ui, box, chosen);
         monitor.host->portrait(i + 1, box);
-        DrawRectangleLinesEx(box, chosen ? ui->border : 1, chosen || inside(box) ? office_theme()->border_active : office_theme()->border);
         if (clicked("Avatar", numbers[i], box)) monitor.form.avatar = i + 1;
     }
 }
@@ -708,12 +558,11 @@ static void draw_thinking(const Office_UI *ui, Rectangle row) {
         Rectangle box = {row.x + (int)(i * step), row.y, (int)step - 2, row.height};
         const char *label = agent_thinking_label(harness->levels[i]);
         bool chosen = form->thinking == i;
-        DrawRectangleRec(box, chosen ? office_theme()->accent : office_theme()->panel);
-        if (chosen || inside(box)) DrawRectangleLinesEx(box, 1, office_theme()->border_active);
+        choice_box(ui, box, chosen);
         int width = office_ui_columns(label) * ui->editing.cell_width;
         if (width > box.width) width = (int)box.width;
         text(ui, label, (Rectangle){box.x + (int)(box.width - width) / 2, box.y, width, box.height},
-             chosen ? office_theme()->heading : office_theme()->text);
+             chosen ? office_theme()->accent_text : office_theme()->text);
         if (clicked("Thinking", label, box)) form->thinking = i;
     }
 }
@@ -782,7 +631,7 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     select_box(ui, "Preset", "Use a preset...", boxes[MENU_PROMPT], MENU_PROMPT, true);
     right.y -= GAP - 2;
     Rectangle prompt = {right.x, right.y, right.width, (PROMPT_ROWS - 1) * line + FIELD_HEIGHT};
-    text_area(ui, "Instructions", &form->prompt_edit, form->prompt, NULL, sizeof form->prompt, prompt, "What this agent does");
+    text_area(ui, "Instructions", &form->prompt_edit, form->prompt, sizeof form->prompt, prompt, "What this agent does");
     right.y += prompt.height + GAP;
     float space = area.y - form->scroll + content - right.y - line;
     Rectangle skill_box = next_row(&right, TextFormat("Skills (%u)", form->skills.count), space);
@@ -807,134 +656,57 @@ static void draw_context(const Office_UI *ui, const Agent_Summary *agent, Rectan
     text(ui, "Context", (Rectangle){row.x, row.y, label, row.height}, office_theme()->muted);
     Rectangle bar = {row.x + label, row.y + row.height / 2 - 4, row.width - label - value_width - 2 * GAP, 8};
     if (bar.width > 0) {
-        DrawRectangleRec(bar, office_theme()->panel);
         // Blocks, as on an old terminal.
-        int blocks = (int)bar.width / 8, filled = percent >= 100 ? blocks : (int)(blocks * percent / 100 + 0.5);
-        for (int i = 0; i < filled; ++i) DrawRectangle((int)bar.x + i * 8, (int)bar.y, 6, 8, color);
+        int blocks = (int)bar.width / CONTEXT_BLOCK, filled = percent >= 100 ? blocks : (int)(blocks * percent / 100 + 0.5);
+        for (int i = 0; i < blocks; ++i)
+            DrawRectangle((int)bar.x + i * CONTEXT_BLOCK, (int)bar.y, CONTEXT_BLOCK - 2, (int)bar.height, i < filled ? color : office_theme()->panel);
     }
     text(ui, value, (Rectangle){row.x + row.width - value_width, row.y, value_width, row.height}, office_theme()->text);
 }
 
-static Color tool_color(Agent_Tool_State state) {
-    return state == AGENT_TOOL_FAILED ? office_theme()->danger_border : state == AGENT_TOOL_RUNNING ? office_theme()->heading :
-           state == AGENT_TOOL_COMPLETE ? office_theme()->led : office_theme()->muted;
-}
-
-static void select_detail(Selection selection, uint64_t id) {
-    monitor.selection = selection;
-    monitor.selected = id;
-    monitor.detail_edit = (Editor){0};
-}
-
-static Rectangle list_frame(Office_UI *ui, const char *title, Rectangle area) {
-    int line = ui->editing.line_height;
-    text(ui, title, (Rectangle){area.x, area.y, area.width, line}, office_theme()->muted);
-    Rectangle box = {area.x, area.y + line, area.width, area.height - line};
-    DrawRectangleRec(box, office_theme()->input);
-    DrawRectangleLinesEx(box, 1, office_theme()->border);
-    return (Rectangle){box.x + 2, box.y + 2, box.width - 4, box.height - 4};
-}
-
-static void draw_tools(Office_UI *ui, Rectangle area) {
-    int count = (int)monitor.tools.count, line = ui->editing.line_height, cell = ui->editing.cell_width;
-    Rectangle rows = list_frame(ui, TextFormat("Tool calls (%d), newest first", count), area);
-    int visible = scroll_rows(rows, line, count, &monitor.tool_scroll);
-    const Tool_Row *selected = selected_tool(), *tools = (const Tool_Row *)monitor.tools.items;
-    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, office_theme()->muted);
-    for (int i = monitor.tool_scroll; i < count && i < monitor.tool_scroll + visible; ++i) {
-        const Tool_Row *tool = &tools[count - 1 - i];
-        Chat_Message message = tool_message(tool);
-        Rectangle row = {rows.x, rows.y + (i - monitor.tool_scroll) * line, rows.width, line};
-        if (tool == selected) DrawRectangleRec(row, office_theme()->accent);
-        else if (inside(row)) DrawRectangleRec(row, office_theme()->panel);
-        DrawRectangle((int)row.x + 3, (int)row.y + line / 2 - 3, 6, 6, tool_color(message.tool_state));
-        float x = row.x + 2 * cell, end = row.x + row.width - cell;
-        int name = office_ui_columns(TextFormat("%.*s", (int)message.tool_name.len, (const char *)message.tool_name.str)) * cell;
-        if (name > end - x) name = (int)(end - x);
-        text_slice(ui, message.tool_name, (Rectangle){x, row.y, name, line}, office_theme()->text);
-        x += name + cell;
-        if (x < end) text_slice(ui, message.preview, (Rectangle){x, row.y, end - x, line}, office_theme()->muted);
-        if (clicked("Tool", NULL, row)) select_detail(i == 0 ? SELECT_NEWEST : SELECT_TOOL, tool->serial);
-    }
-    scroll_bar(rows, monitor.tool_scroll, visible, count);
-}
-
-static void draw_jobs(Office_UI *ui, Agent_Namespaces *spaces, const Background_Pool *pool, Rectangle area) {
-    const Background_Job *jobs[BACKGROUND_HISTORY_LIMIT];
-    int count = 0, line = ui->editing.line_height, cell = ui->editing.cell_width;
-    for (const Background_Job *job = pool ? background_first(pool) : NULL; job && count < BACKGROUND_HISTORY_LIMIT; job = background_next(job))
-        jobs[count++] = job;
-    info.jobs = (size_t)count;
-    Rectangle rows = list_frame(ui, TextFormat("Background jobs (%d), newest first", count), area);
-    int visible = scroll_rows(rows, line, count, &monitor.job_scroll);
-    if (!count) text(ui, "None", (Rectangle){rows.x + GAP, rows.y, rows.width, line}, office_theme()->muted);
-    int64_t now = platform_monotonic_ms();
-    uint32_t act_on = 0;
-    bool stop = false;
-    for (int i = monitor.job_scroll; i < count && i < monitor.job_scroll + visible; ++i) {
-        Background_Job_View job = background_job_view(jobs[count - 1 - i], now);
-        Rectangle row = {rows.x, rows.y + (i - monitor.job_scroll) * line, rows.width, line};
-        bool active = job.state < BACKGROUND_DONE;
-        if (monitor.selection == SELECT_JOB && monitor.selected == job.id) DrawRectangleRec(row, office_theme()->accent);
-        else if (inside(row)) DrawRectangleRec(row, office_theme()->panel);
-        Color color = active ? office_theme()->heading : job.state == BACKGROUND_DONE && !(job.has_exit_code && job.exit_code) ? office_theme()->led : office_theme()->danger_border;
-        DrawRectangle((int)row.x + 3, (int)row.y + line / 2 - 3, 6, 6, color);
-        const char *label = active ? "Stop" : "Remove";
-        int width = (office_ui_columns(label) + 1) * cell;
-        Rectangle action = {row.x + row.width - width - cell, row.y, width, line};
-        bool can_act = !active || job.state == BACKGROUND_RUNNING;
-        int64_t seconds = job.duration_ms > 0 ? job.duration_ms / 1000 : 0;
-        text(ui, TextFormat("#%u %s %" PRId64 "s  %s", job.id, office_job_state(job.state), seconds, job.command),
-             (Rectangle){row.x + 2 * cell, row.y, action.x - row.x - 3 * cell, line}, office_theme()->text);
-        if (can_act) {
-            text(ui, label, action, inside(action) ? office_theme()->heading : office_theme()->muted);
-            if (clicked(active ? "Stop job" : "Remove job", NULL, action)) {
-                act_on = job.id;
-                stop = active;
-            }
-        }
-        if (!act_on && clicked("Job", NULL, (Rectangle){row.x, row.y, action.x - row.x - 1, row.height}))
-            select_detail(SELECT_JOB, job.id);
-    }
-    scroll_bar(rows, monitor.job_scroll, visible, count);
-    // The rows point into the pool, so change it after the last one.
-    if (act_on) {
-        const char *error = agent_namespaces_background_action(spaces, monitor.folder, monitor.agent, act_on, stop);
-        say(error ? error : "", !error);
-    }
+/* The conversation looks like the rest of the computer. */
+static Office_Chat_Style chat_style(void) {
+    const Office_Theme *theme = office_theme();
+    return (Office_Chat_Style){
+        .text = theme->text, .muted = theme->muted, .strong = theme->heading, .link = theme->border_active,
+        .good = theme->led, .active = theme->heading, .failure = theme->danger_border,
+        .code = theme->screen, .rule = theme->border, .thumb = theme->border,
+        .agent_fill = theme->panel, .agent_border = theme->border,
+        .user_fill = theme->accent, .user_border = theme->accent_border, .user_text = theme->accent_text, .user_code = theme->screen,
+        .field = theme->input, .field_border = theme->border, .field_active = theme->border_active,
+        .card = theme->panel, .card_border = theme->accent_border, .card_text = theme->text,
+        .card_hover = theme->button, .card_chosen = theme->accent,
+        .row_hover = theme->panel, .added = theme->led, .removed = theme->danger_border,
+        .work = true, .button = chat_button,
+    };
 }
 
 static void draw_activity(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent, Rectangle area) {
-    int line = ui->editing.line_height;
-    draw_context(ui, agent, (Rectangle){area.x, area.y, area.width, line});
-    area.y += line + GAP;
-    area.height -= line + GAP;
-    Rectangle left = {area.x, area.y, (int)(area.width * LIST_COLUMNS_PERCENT / 100), area.height};
-    Rectangle tools = {left.x, left.y, left.width, (int)(left.height * TOOLS_PERCENT / 100)};
-    draw_tools(ui, tools);
-    draw_jobs(ui, spaces, agent_namespaces_background(spaces, monitor.folder, monitor.agent),
-              (Rectangle){left.x, tools.y + tools.height + GAP, left.width, left.height - tools.height - GAP});
-    // Read the pool again, because a button can remove a job.
-    const char *detail = detail_text(agent_namespaces_background(spaces, monitor.folder, monitor.agent));
-    float x = left.x + left.width + GAP;
-    text(ui, monitor.selection == SELECT_NEWEST ? "Details of the newest call" : "Details", (Rectangle){x, area.y, area.x + area.width - x, line},
-         office_theme()->muted);
-    // The text can become shorter while a part of it is selected.
-    size_t length = strlen(detail);
-    if (monitor.detail_edit.caret > length || monitor.detail_edit.anchor > length) monitor.detail_edit = (Editor){0};
-    text_area(ui, "Details", &monitor.detail_edit, NULL, detail, 0,
-              (Rectangle){x, area.y + line, area.x + area.width - x, area.height - line}, "");
-    info.detail = detail;
-    info.tools = monitor.tools.count;
+    int row = office_ui_button_height(ui), bottom = (int)(area.y + area.height);
+    bool enabled = monitor.accept, active = agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING;
+    float right = area.x + area.width;
+    if (active && button(ui, "Cancel turn", from_right(ui, &right, area.y, "Cancel turn"), true, BUTTON_DANGER)) office_chat_cancel_turn(ui, spaces);
+    draw_context(ui, agent, (Rectangle){area.x, area.y, right - area.x, row});
+    area.y += row + GAP;
+
+    int input = office_chat_input_height(ui, (int)area.width);
+    const char *notice = office_chat_notice() ? office_chat_notice() : monitor.notice;
+    int message = notice[0] ? office_ui_wrapped_height(ui, notice, (int)area.width) + GAP : 0;
+    Rectangle frame = {area.x, area.y, area.width, bottom - input - GAP - message - area.y};
+    int pad = ui->border + FIELD_PAD;
+    Rectangle history = {frame.x + pad, frame.y + pad, frame.width - 2 * pad, frame.height - 2 * pad};
+    if (history.height > 0) sunken_box(ui, frame, false);
+    if (message) office_ui_draw_wrapped(ui, notice, (int)area.x, (int)(frame.y + frame.height) + GAP, (int)area.width, office_theme()->heading);
+    office_chat_history_height(ui, (int)history.width);
+    office_chat_update(ui, spaces, agent, history, (Rectangle){area.x, bottom - input, area.width, input}, enabled);
 }
 
 /* Frame */
 
 static bool tab(const Office_UI *ui, const char *label, Rectangle area, bool active) {
-    bool hover = inside(area);
-    if (active || hover) DrawRectangleRec(area, active ? office_theme()->accent : office_theme()->panel);
+    choice_box(ui, area, active);
     text(ui, label, (Rectangle){area.x + ui->editing.cell_width, area.y, area.width - ui->editing.cell_width, area.height},
-         active ? office_theme()->heading : office_theme()->text);
+         active ? office_theme()->accent_text : office_theme()->text);
     return clicked(label, NULL, area);
 }
 
@@ -944,7 +716,7 @@ static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle sc
     float height = 2 * line, right = screen.x + screen.width, row = office_ui_button_height(ui);
     Rectangle portrait = {screen.x, screen.y, height, height};
     monitor.host->portrait(monitor.form.avatar, portrait);
-    *closed = button(ui, "X", from_right(ui, &right, screen.y, "X"), true);
+    *closed = button(ui, "X", from_right(ui, &right, screen.y, "X"), true, BUTTON_PLAIN);
     if (agent) {
         static const char *const labels[] = {[PAGE_ACTIVITY] = "Activity", [PAGE_SETTINGS] = "Settings"};
         for (int i = PAGE_SETTINGS; i >= PAGE_ACTIVITY; --i) {
@@ -961,60 +733,50 @@ static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle sc
     if (agent) {
         text(ui, TextFormat("%s, %s", agent->name, office_agent_state(agent)), (Rectangle){x, screen.y, width, line}, office_theme()->heading);
         size_t harness = agent_harness_index(agent->provider);
-        text(ui, TextFormat("%s, %s, %s", harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider,
+        text(ui, TextFormat("%s \u00b7 %s \u00b7 %s", harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider,
                             agent->model, agent_thinking_label(agent->thinking)),
              (Rectangle){x, screen.y + line, width, line}, office_theme()->muted);
     } else {
-        text(ui, "Hire an agent", (Rectangle){x, screen.y, width, line}, office_theme()->heading);
-        text(ui, TextFormat("Desk %u is free", monitor.desk), (Rectangle){x, screen.y + line, width, line}, office_theme()->muted);
+        text(ui, "Hire an agent", (Rectangle){x, screen.y, width, height}, office_theme()->heading);
     }
     return height;
 }
 
-static size_t agents_below(const Office_Sim *sim, uint32_t agent) {
-    size_t count = 0;
-    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
-        uint32_t id = sim->workers[i].info.id;
-        count += id && id != agent && reports_to(sim, id, agent);
-    }
-    return count;
-}
-
 /* Returns true if the computer must close. */
-static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim, const Agent_Summary *agent, Rectangle row) {
+static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent, Rectangle row) {
     Form *form = &monitor.form;
-    float right = row.x + row.width;
+    float left = row.x, right = row.x + row.width;
     const char *message = monitor.notice;
-    Color color = monitor.notice_good ? office_theme()->heading : office_theme()->danger_border;
+    Color color = monitor.notice_good ? office_theme()->heading : office_theme()->danger_text;
     bool close = false;
     if (!agent) {
-        if (button(ui, "Hire", from_right(ui, &right, row.y, "Hire"), true)) close = submit(spaces);
-    } else if (monitor.page == PAGE_ACTIVITY) {
-        bool busy = agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING;
-        if (button(ui, "Cancel turn", from_right(ui, &right, row.y, "Cancel turn"), busy))
-            command(spaces, (Agent_Request){.command = AGENT_CANCEL, .id = agent->id}, "");
+        if (button(ui, "Hire", from_right(ui, &right, row.y, "Hire"), true, BUTTON_PRIMARY)) close = submit(spaces);
     } else if (form->confirm_fire) {
-        size_t below = agents_below(sim, agent->id);
-        if (button(ui, "Yes, fire", from_right(ui, &right, row.y, "Yes, fire"), true)) {
+        if (button(ui, "Yes, fire", from_right(ui, &right, row.y, "Yes, fire"), true, BUTTON_DANGER_SOLID)) {
             close = command(spaces, (Agent_Request){.command = AGENT_DELETE, .id = agent->id}, "");
             form->confirm_fire = false;
         }
-        if (button(ui, "Keep", from_right(ui, &right, row.y, "Keep"), true)) form->confirm_fire = false;
-        message = !below ? TextFormat("Fire %s? This deletes its chat.", agent->name) :
-                  TextFormat("Fire %s and %zu agent%s below it? This deletes their chats.", agent->name, below, below == 1 ? "" : "s");
-        color = office_theme()->danger_border;
+        right -= FIRE_GAP_COLUMNS * ui->editing.cell_width;
+        if (button(ui, "Keep", from_right(ui, &right, row.y, "Keep"), true, BUTTON_PLAIN)) form->confirm_fire = false;
+        message = TextFormat("Fire %s?", agent->name);
+        color = office_theme()->danger_text;
     } else {
-        if (button(ui, "Save", from_right(ui, &right, row.y, "Save"), true)) submit(spaces);
-        Rectangle fire = from_right(ui, &right, row.y, "Fire...");
-        if (button(ui, "Fire...", fire, true)) {
+        if (button(ui, "Save", from_right(ui, &right, row.y, "Save"), true, BUTTON_PRIMARY)) submit(spaces);
+        Rectangle fire = {row.x, row.y, office_ui_button_width(ui, "Fire..."), row.height};
+        left += fire.width + 2 * GAP;
+        if (button(ui, "Fire...", fire, true, BUTTON_DANGER)) {
             form->confirm_fire = true;
             say("", true);
         }
-        DrawRectangleLinesEx(fire, 1, office_theme()->danger_border);
     }
     if (close) return true;
-    text(ui, message, (Rectangle){row.x, row.y, right - row.x, row.height}, color);
+    text(ui, message, (Rectangle){left, row.y, right - left, row.height}, color);
     return false;
+}
+
+/* A line between the parts of the screen. */
+static void draw_rule(const Office_UI *ui, Rectangle content, float y) {
+    DrawRectangle((int)content.x, (int)y, (int)content.width, ui->border, office_theme()->border);
 }
 
 void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim) {
@@ -1022,19 +784,24 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     const Office_Worker *worker = monitor.agent ? office_sim_worker(sim, monitor.agent) : NULL;
     // Another agent can delete this one, or hire someone for this desk.
     if (monitor.agent ? worker == NULL : sim->workers[monitor.desk - 1].info.id != 0) {
+        office_monitor_save(spaces);
         office_monitor_close();
         return;
     }
     const Agent_Summary *agent = worker ? &worker->info : NULL;
     monitor.accept = !monitor.fresh;
-    info.control_count = info.tools = info.jobs = 0;
+    info.control_count = 0;
     info.agent = monitor.agent;
-    info.detail = "";
-    if (agent) read_history(spaces);
+    if (agent) {
+        const Office_Chat_Style style = chat_style();
+        office_chat_begin(ui, spaces, &style);
+    }
     // Escape closes an open menu first.
     bool closed = monitor.accept && monitor.form.menu == MENU_NONE && ui_key_pressed(KEY_ESCAPE);
 
-    Office_UI_Case box = office_ui_case(ui, TextFormat("CLANKER PC  DESK %u", monitor.desk),
+    const char *label = TextFormat("CLANKER PC \u00b7 DESK %u", monitor.desk);
+    if (agent) label = TextFormat("%s \u00b7 %s", label, TextToUpper(agent->name));
+    Office_UI_Case box = office_ui_case(ui, label,
                                         SCREEN_COLUMNS * ui->editing.cell_width, SCREEN_ROWS * ui->editing.line_height);
     info.area = box.outer;
     Rectangle screen = box.screen, content = {screen.x + GAP, screen.y + GAP, screen.width - 2 * GAP, screen.height - 2 * GAP};
@@ -1042,16 +809,28 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     // A menu covers the other controls.
     monitor.accept = monitor.accept && monitor.form.menu == MENU_NONE;
     bool pressed_close;
-    float header = draw_header(ui, agent, content, &pressed_close) + GAP, footer = office_ui_button_height(ui);
+    bool chatting = agent && monitor.page == PAGE_ACTIVITY;
+    float header = draw_header(ui, agent, content, &pressed_close) + GAP;
+    draw_rule(ui, content, content.y + header);
+    header += ui->border + GAP;
+    // The chat has its own buttons at the bottom.
+    float footer = chatting ? 0 : office_ui_button_height(ui), rule = chatting ? 0 : ui->border + 2 * GAP;
     Rectangle bottom = {content.x, content.y + content.height - footer, content.width, footer};
-    if (draw_footer(ui, spaces, sim, agent, bottom) || closed || pressed_close) {
+    bool finished = closed || pressed_close;
+    if (!chatting) {
+        draw_rule(ui, content, bottom.y - GAP - ui->border);
+        finished = draw_footer(ui, spaces, agent, bottom) || finished;
+    }
+    if (finished) {
+        office_monitor_save(spaces);
         office_monitor_close();
         return;
     }
     // A command can change the list of agents. The next frame shows it.
     monitor.accept = !monitor.fresh;
-    Rectangle body = {content.x, content.y + header, content.width, content.height - header - footer - GAP};
-    if (agent && monitor.page == PAGE_ACTIVITY) draw_activity(ui, spaces, agent, body);
+    Rectangle body = {content.x, content.y + header, content.width, content.height - header - footer - rule};
+    // The header can change the page.
+    if (chatting) draw_activity(ui, spaces, agent, body);
     else draw_form(ui, spaces, sim, body, screen);
     if (*ui->editing.notice) {
         say(*ui->editing.notice, false);

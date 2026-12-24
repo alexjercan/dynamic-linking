@@ -87,6 +87,10 @@ def test_switch(office, agent):
         open_desk(office, desk_point(1), 1)
         office.screenshot(f"theme-{theme}-computer.png")
         close_desk(office)
+        desk = office.workers()[agent]["desk"]
+        open_desk(office, desk_point(desk), desk)
+        office.screenshot(f"theme-{theme}-chat.png")
+        close_desk(office)
         open_bubble(office, agent)
         office.screenshot(f"theme-{theme}-bubble.png")
         office.xdo("key", "Escape")

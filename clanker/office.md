@@ -160,17 +160,18 @@ and all questions have an answer.
 The bubble saves unsent text when it closes and before a reload. After a reload,
 the same bubble is open. Answers that you did not submit are lost.
 
-`office_ui_bubble.c` is the bubble. It uses the text field and the Markdown
-layout of the chat window. It draws the frame and the tail from square blocks,
-so they stay sharp at each scale. `office_ui.c` has the font, the panels, and
-the buttons for all windows of the Office.
+`office_ui_bubble.c` draws the frame and the tail from square blocks, so they
+stay sharp at each scale. `office_ui_chat.c` is the conversation: the messages,
+the tool calls, the questions, and the text field. The computer uses it too, with
+other colors. `office_ui.c` has the font, the panels, and the buttons for all
+windows of the Office.
 
 ### Dictation
 
 The button shows `Rec` during a recording, and `...` while it waits for the last
 text. The text goes to the end of the prompt, or of the answer where the
 recording started. You cannot send before the last text is there, and dictation
-never sends. The recording stops without the last text when the bubble closes,
+never sends. The recording stops without the last text when the window closes,
 at a reload, and when a question opens or ends.
 
 The Office uses the recorder and the speech-to-text service of Clanker. Set the
@@ -189,18 +190,27 @@ and auto-claim of to-dos. The models are those of Clanker, from
 `$XDG_STATE_HOME/clanker/models.json`. A preset replaces the instructions.
 See [Skills and prompts](#skills-and-prompts).
 
-**Activity.** The desk of an agent opens this page. It shows the tool calls, the
-background jobs, and the context use. Click a tool call or a job to read its
-details. **Stop** stops a job, and **Remove** deletes a finished one. **Cancel
-turn** ends the turn. The page does not start the CLI of a stopped agent.
+**Activity.** The desk of an agent opens this page. It is the full conversation,
+as in Clanker, with the context use above it.
+
+- Each tool call is one row. Click it to read its input and output, and click
+  the text to copy it. Four or more calls in a row are one row that you can open.
+- Files, messages between agents, and `/btw` answers are here too.
+- The text field, **Mic**, the commands, and questions work as in the
+  [chat bubble](#chat-bubble). `/btw` works only here.
+- **Cancel turn** is at the top while a turn is active, away from **Send**.
+- Background jobs are not here. They belong to the server rack.
+
+The page does not start the CLI of a stopped agent, but a prompt does.
 
 **Settings.** This page changes the agent and keeps its chat. The harness is
 fixed: fire the agent and hire a new one to change it. "Reports to" does not
 list the agents below this agent, so a loop is not possible. **Fire...** asks
 first, then deletes the agent, all agents below it, and their chats. Their desks
-are free again.
+are free again. The buttons that delete are away from the others.
 
-A module reload closes the computer. Changes that you did not save are lost.
+A module reload closes the computer. The unsent text of the chat is saved.
+Settings that you did not save are lost.
 
 `office_ui_monitor.c` is the computer. `modules/agent/agent_options.c` has the
 harnesses and thinking levels, which the chat window also uses.

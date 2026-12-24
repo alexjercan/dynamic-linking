@@ -166,7 +166,10 @@ __attribute__((destructor)) void clanker_office_shutdown(void) {
     office_ui_unload();
     chat_input_release();
     // After a reload, the next generation has the state and the saved text.
-    if (state != NULL) office_bubble_save(state->spaces);
+    if (state != NULL) {
+        office_bubble_save(state->spaces);
+        office_monitor_save(state->spaces);
+    }
     office_bubble_unload();
     office_monitor_close();
     office_folder_close();
@@ -575,6 +578,7 @@ static void *reload_state(uint32_t *version) {
     if (state != NULL) {
         state->bubble_agent = office_bubble_agent();
         office_bubble_save(state->spaces);
+        office_monitor_save(state->spaces);
     }
     // The writer thread runs code from this module, so it must finish before the module unloads.
     state_writer_stop();

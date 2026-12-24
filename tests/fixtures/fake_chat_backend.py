@@ -472,6 +472,11 @@ for line in sys.stdin:
                 if not early:
                     send(type="tool_execution_start", args=args, **frame)
                 send(type="tool_execution_end", result=report, isError=report.get("isError", False), **frame)
+        if request["message"] == "Make many calls":
+            for i in range(5):
+                send(type="tool_execution_start", toolCallId=f"pi-many-{i}", toolName="bash", args={"command": f"echo {i}"})
+                send(type="tool_execution_end", toolCallId=f"pi-many-{i}", toolName="bash", isError=i == 4,
+                     result={"content": [{"type": "text", "text": f"Output {i}"}]})
         send(type="tool_execution_start", toolCallId="pi-bash", toolName="bash",
              args={"command": "head notes.txt\nprintf 'done\\n'"})
         send(type="tool_execution_end", toolCallId="pi-bash", toolName="bash",

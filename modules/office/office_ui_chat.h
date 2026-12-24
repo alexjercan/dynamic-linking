@@ -1,0 +1,71 @@
+#ifndef OFFICE_UI_CHAT_H
+#define OFFICE_UI_CHAT_H
+
+#include "../agent/agent_manager.h"
+#include "office_ui.h"
+
+/* The conversation with one agent: the messages, the open question, and the text field. A window
+ * of the Office owns the frame around it and gives the colors. Only one conversation is open at a
+ * time. */
+
+typedef enum { OFFICE_CHAT_BUTTON, OFFICE_CHAT_BUTTON_PRIMARY, OFFICE_CHAT_BUTTON_RECORDING } Office_Chat_Button;
+
+typedef struct {
+    Color text, muted, strong, link;
+    Color good, active, failure;             // The states of a tool call. failure is also for errors.
+    Color code, rule, thumb;
+    Color agent_fill, agent_border;
+    Color user_fill, user_border, user_text, user_code;
+    Color field, field_border, field_active;
+    Color card, card_border, card_text, card_hover, card_chosen;  // A question.
+    Color row_hover, added, removed;         // Tool calls and their changes to a file.
+    bool work;         // Show tool calls, files, and messages between agents, and accept /btw.
+    bool start_agent;  // Start the CLI of a stopped agent when its conversation opens.
+    /* Draw a button. Returns true for a click. */
+    bool (*button)(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind);
+} Office_Chat_Style;
+
+/* Load the unsent text of the agent. */
+void office_chat_open(const Agent_Namespaces *spaces, uint32_t folder, uint32_t agent);
+/* The agent of the open conversation, or zero. */
+uint32_t office_chat_agent(void);
+/* Save the unsent text. Answers to an open question are not saved. */
+void office_chat_save(const Agent_Namespaces *spaces);
+/* Free the conversation without saving. Stops the dictation. */
+void office_chat_close(void);
+
+/* Call once in each frame, before the other functions. Reads new messages and dictated text. */
+void office_chat_begin(Office_UI *ui, Agent_Namespaces *spaces, const Office_Chat_Style *style);
+/* The height of all messages in a width. */
+int office_chat_history_height(const Office_UI *ui, int width);
+/* The height of the open question or of the text field in a width. */
+int office_chat_input_height(Office_UI *ui, int width);
+/* Handle the input and draw. input has the height from office_chat_input_height. */
+void office_chat_update(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent,
+                        Rectangle history, Rectangle input, bool enabled);
+/* End the turn of the agent. */
+void office_chat_cancel_turn(Office_UI *ui, Agent_Namespaces *spaces);
+/* An error or a hint, or NULL. */
+const char *office_chat_notice(void);
+
+#define OFFICE_CHAT_ROWS 32
+
+/* What the last frame showed, for tests. */
+typedef struct {
+    size_t messages, tools;    // tools counts all calls, also those that a closed group hides.
+    int scroll, scroll_limit;  // Pixels above the newest message.
+    uint32_t question, page;   // page is the visible item of the question.
+    const char *notice;        // An error, or NULL.
+    const char *draft, *answer;
+    bool recording, dictating;
+    Rectangle microphone, send;
+    size_t row_count;
+    struct {
+        const char *title;
+        Rectangle area;
+        bool open;
+    } rows[OFFICE_CHAT_ROWS];  // Visible rows that open and close with a click.
+} Office_Chat_Info;
+Office_Chat_Info office_chat_info(void);
+
+#endif

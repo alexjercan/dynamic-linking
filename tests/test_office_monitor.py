@@ -1,14 +1,20 @@
 """The computer on an Office desk: hire, watch, edit, and fire agents with real clicks and typing."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
 
 from test_chat import GET, LIST, PROMPT, request, until
-from test_mcp import BACKGROUND_START, SEND, TODO_CREATE, Mcp
+from test_mcp import ASK_USER, BACKGROUND_START, Mcp
 from test_office_sim import HARNESSES, HOLD, hire, office_window
-from test_office_ui import click, move, open_bubble
+from test_office_ui import click, move, open_bubble, tap
 from test_office_ui import shown as shown_window
+from test_voice import PCM, PCM_PATH, TAIL, fake_recorder
 from test_workspace import CONFIGS
 
 
@@ -195,34 +201,133 @@ def test_settings(office):
     return grace.id, claude.id
 
 
+def control(office, name):
+    return next(control for control in monitor(office)["controls"] if control["name"] == name)
+
+
+def chat(office, label, check):
+    return shown(office, label, lambda state: check(state["chat"]))["chat"]
+
+
+def press_row(office, title, index=-1):
+    """Open or close a row of the conversation."""
+    row = until(lambda: ([row for row in monitor(office)["chat"]["rows"] if row["title"] == title] or [None])[index], f"row {title}")
+    move(office, (row["x"], row["y"]))
+    office.xdo("sleep", "0.05")
+    click(office)
+    chat(office, f"changed row {title}", lambda chat: any(
+        now["title"] == title and now["open"] != row["open"] for now in chat["rows"]))
+
+
+def say(office, text):
+    office.xdo("type", "--delay", "15", text)
+    chat(office, "typed text", lambda chat: chat["draft"] == text)
+    press(office, "Send")
+
+
+def idle(office, id):
+    until(lambda: not request(office.build, GET, id).agent(id).busy, "end of the turn")
+
+
 def test_activity(office, boss):
-    """The computer shows tool calls, jobs, and their output while the agent works."""
+    """The computer shows the conversation, with a row for each tool call, and accepts prompts."""
     client = Mcp(office.build, 0, "pi")
     open_desk(office, DESK_1, 1)
-    assert request(office.build, PROMPT, boss, prompt=HOLD).ok
-    client.tool(TODO_CREATE, {"title": "Watch the screen"})
-    first = client.tool(BACKGROUND_START, {"argv": ["sh", "-c", "echo hello from the job; sleep 60"]})["job_id"]
-    shown(office, "tool calls and job", lambda state: state["tools"] >= 1 and state["jobs"] == 1)
-    press(office, "Tool")
-    shown(office, "details of a call", lambda state: ", done" in state["detail"] or ", running" in state["detail"])
-    press(office, "Job")
-    shown(office, "job output", lambda state: f"Job #{first}, running" in state["detail"] and "hello from the job" in state["detail"])
+    say(office, "Hello from the desk")
+    # The prompt, the call, and the reply.
+    chat(office, "reply", lambda chat: chat["messages"] >= 2 and chat["tools"] == 1 and chat["draft"] == "")
+    idle(office, boss)
+    title = monitor(office)["chat"]["rows"][-1]["title"]
+    press_row(office, title)
     office.screenshot("4-activity.png")
-    press(office, "Stop job")
-    shown(office, "stopped job", lambda state: f"Job #{first}, stopped" in state["detail"])
-    until(lambda: agents(office)["Grace"].busy, "turn")
+    press_row(office, title)
+
+    # A long run of calls is one row.
+    say(office, "Make many calls")
+    chat(office, "group", lambda chat: chat["tools"] == 7 and any(row["title"] == "Group" for row in chat["rows"]))
+    idle(office, boss)
+    press_row(office, "Group")
+    office.screenshot("4-activity-group.png")
+    press_row(office, "Group")
+
+    # A background job is not here. It is at the server rack.
+    before = monitor(office)["chat"]
+    client.tool(BACKGROUND_START, {"argv": ["sleep", "60"]})
+    office.xdo("sleep", "0.5")
+    after = monitor(office)["chat"]
+    assert (after["tools"], len(after["rows"])) == (before["tools"], len(before["rows"]))
+
+    # The turn has its own button, far from Send.
+    say(office, HOLD.decode())
     press(office, "Cancel turn")
-    until(lambda: not agents(office)["Grace"].busy, "cancelled turn", timeout=15)
-    press(office, "Remove job")
-    shown(office, "removed job", lambda state: state["jobs"] == 0)
+    idle(office, boss)
+
+    # A question takes the place of the text field.
+    assert request(office.build, PROMPT, boss, prompt=HOLD).ok
+    client.tool(ASK_USER, {"questions": [{"question": "Which color?", "options": ["Red", "Blue"], "allowFreeform": True}]})
+    chat(office, "question", lambda chat: chat["question"])
+    idle(office, boss)
+    office.screenshot("4-activity-question.png")
+    tap(office, "Down", "Down")  # From the options to the text field.
+    office.xdo("type", "--delay", "15", "Green")
+    press(office, "Submit")
+    chat(office, "answered question", lambda chat: not chat["question"])
+    until(lambda: b"Green" in request(office.build, GET, boss).transcript, "answer")
+    idle(office, boss)
+
+    # The page and the window keep the unsent text.
+    office.xdo("type", "--delay", "15", "Not sent")
+    chat(office, "typed text", lambda chat: chat["draft"] == "Not sent")
+    press(office, "Settings")
+    press(office, "Activity")
+    chat(office, "kept text", lambda chat: chat["draft"] == "Not sent")
+    close(office)
+    open_desk(office, DESK_1, 1)
+    chat(office, "saved text", lambda chat: chat["draft"] == "Not sent")
+    write_field(office, "")
     close(office)
 
 
+def write_field(office, text):
+    """Replace the prompt."""
+    office.xdo("keydown", "ctrl", "sleep", "0.05", "key", "a", "sleep", "0.05", "keyup", "ctrl", "sleep", "0.05",
+               "keydown", "BackSpace", "sleep", "0.05", "keyup", "BackSpace")
+    if text:
+        office.xdo("type", "--delay", "15", text)
+    chat(office, "replaced text", lambda chat: chat["draft"] == text)
+
+
+def test_microphone(office, clip):
+    """Speech goes into the text field and is not sent."""
+    open_desk(office, DESK_1, 1)
+    messages = monitor(office)["chat"]["messages"]
+    press(office, "Mic")
+    chat(office, "spoken text", lambda chat: chat["recording"] and chat["draft"] == "hello world")
+    office.screenshot("4-activity-recording.png")
+    press(office, "Rec")
+    chat(office, "last text", lambda chat: not chat["dictating"] and chat["draft"] == "hello world again")
+    assert monitor(office)["chat"]["messages"] == messages
+    # Closing the computer stops the recorder.
+    write_field(office, "")
+    press(office, "Mic")
+    chat(office, "recording", lambda chat: chat["recording"])
+    recorder = int(until(lambda: Path(f"{clip}.pid").exists() and Path(f"{clip}.pid").read_text(), "recorder"))
+    close(office)
+    until(lambda: not Path(f"/proc/{recorder}").exists(), "stopped recorder")
+
+
 def test_fire(office, boss, claude):
-    """Fire asks first, names the agents below, and frees the desks."""
+    """Fire asks first, far from Save and Keep, and frees the desk."""
     open_desk(office, DESK_2, 2)
     press(office, "Settings")
+    until(lambda: any(control["name"] == "Save" for control in monitor(office)["controls"]), "settings")
+    fire, save = control(office, "Fire..."), control(office, "Save")
+    assert save["left"] - fire["right"] > 400, "Fire is far from Save"
     press(office, "Fire...")
+    shown(office, "confirmation", lambda state: any(control["name"] == "Keep" for control in state["controls"]))
+    keep, confirm = control(office, "Keep"), control(office, "Yes, fire")
+    assert confirm["left"] - keep["right"] > 60, "Keep is far from Yes, fire"
+    assert confirm["left"] > fire["right"], "a double click on Fire does not confirm"
     press(office, "Keep")
     press(office, "Fire...")
     office.screenshot("5-fire.png")
@@ -231,6 +336,9 @@ def test_fire(office, boss, claude):
     assert claude not in {agent.id for agent in agents(office).values()}
     assert open_desk(office, DESK_2, 2)["agent"] == 0, "the desk is free"
     close(office)
+    # The first turn has the instructions of the agent, so the fake CLI cannot hold it.
+    assert request(office.build, PROMPT, boss, prompt=b"First").ok
+    until(lambda: b"First" in (reply := request(office.build, GET, boss)).transcript and not reply.agent(boss).busy, "first turn")
     # A busy agent stays, and the computer says why.
     assert request(office.build, PROMPT, boss, prompt=HOLD).ok
     until(lambda: agents(office)["Grace"].busy, "turn")
@@ -241,7 +349,7 @@ def test_fire(office, boss, claude):
     shown(office, "refused", lambda state: "Wait for the agent to stop" in state["notice"])
     press(office, "Activity")
     press(office, "Cancel turn")
-    until(lambda: not agents(office)["Grace"].busy, "cancelled turn", timeout=15)
+    idle(office, boss)
     press(office, "Settings")
     press(office, "Fire...")
     press(office, "Yes, fire")
@@ -272,13 +380,58 @@ def test_stopped(open_office):
         office.screenshot("7-large.png")
 
 
+@contextmanager
+def speech(*replies):
+    """A speech-to-text service with fixed replies, and the settings that use it."""
+    texts = iter(replies)
+
+    class Speech(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"text": next(texts, "")}).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Speech) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield {"url": f"http://127.0.0.1:{server.server_port}/inference", "model": "", "keyEnv": ""}
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_life():
     with office_window() as open_office, open_office() as office:
         test_hire(office)
         test_one_window(office)
         boss, claude = test_settings(office)
-        test_activity(office, boss)
         test_fire(office, boss, claude)
+
+
+def test_talk():
+    with office_window() as open_office, open_office() as office:
+        boss = hire(office.build, b"Grace", CONFIGS["pi"])
+        until(lambda: office.workers(), "agent")
+        test_activity(office, boss)
+
+
+def test_speech():
+    clip = Path(os.environ[PCM_PATH])
+    clip.write_bytes(PCM + TAIL)
+    with office_window() as open_office, speech("hello world", "again") as service, open_office() as office:
+        settings = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
+        settings.parent.mkdir(mode=0o700, exist_ok=True)
+        settings.write_text(json.dumps(service))
+        settings.chmod(0o600)
+        fake_recorder(Path(office.env["PATH"].split(os.pathsep)[0]))
+        hire(office.build, b"Ada", CONFIGS["pi"])
+        until(lambda: office.workers(), "agent")
+        test_microphone(office, clip)
 
 
 def test_sleep():
@@ -287,10 +440,11 @@ def test_sleep():
 
 
 def main():
-    with ThreadPoolExecutor() as pool:
-        for part in [pool.submit(test_life), pool.submit(test_sleep)]:
+    with TemporaryDirectory(prefix="clanker-speech-") as folder, ThreadPoolExecutor() as pool:
+        os.environ[PCM_PATH] = str(Path(folder) / "clip.pcm")
+        for part in [pool.submit(test_life), pool.submit(test_talk), pool.submit(test_speech), pool.submit(test_sleep)]:
             part.result()
-    print("PASS: Office computer hires, shows work, edits, and fires with all harnesses")
+    print("PASS: Office computer hires, chats, dictates, edits, and fires with all harnesses")
 
 
 if __name__ == "__main__":

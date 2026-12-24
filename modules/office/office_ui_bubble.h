@@ -3,6 +3,7 @@
 
 #include "office_sim.h"
 #include "office_ui.h"
+#include "office_ui_chat.h"
 
 /* The conversation with one agent, in a speech bubble at its employee. It shows what the user and
  * the agent said. It does not show tool calls. It is part of the room, so it has its own colors. */
@@ -22,13 +23,7 @@ void office_bubble_update(Office_UI *ui, Office_View view, Agent_Namespaces *spa
 /* What the last frame showed, for tests. */
 typedef struct {
     Rectangle area, anchor;
-    size_t messages;
-    int scroll, scroll_limit;  // Pixels above the newest message.
-    uint32_t question, page;   // page is the visible item of the question.
-    const char *notice;        // An error, or NULL.
-    const char *draft, *answer;
-    bool recording, dictating;
-    Rectangle microphone, send;
+    Office_Chat_Info chat;
 } Office_Bubble_Info;
 Office_Bubble_Info office_bubble_info(void);
 
