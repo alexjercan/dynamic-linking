@@ -25,6 +25,8 @@ typedef struct {
 } Tool_Display;
 
 const char *chat_todo_tool(Aids_String_Slice name);
+/* A tool of Clanker's own MCP server, with any prefix that a harness adds. */
+bool chat_clanker_tool(Aids_String_Slice name);
 Tool_Icon chat_tool_icon(Aids_String_Slice name);
 // Read a transcript tool record. If out is NULL, only read its timing.
 bool chat_tool_display(Aids_String_Slice body, Tool_Icon icon, bool failed,

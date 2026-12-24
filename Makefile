@@ -76,7 +76,7 @@ OFFICE_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) -fPIC -shared -Wl,-z,defs
 OFFICE_REGISTER = register $(OFFICE_MODULE) $(OFFICE_WATCH) -- $(CC) $(OFFICE_FLAGS) $(LDFLAGS) {source} $(OFFICE_SRC) -o {output} $(RAYLIB_LIBS) -lm
 
 LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register run-office office-register office-assets test-linux test-chat-editor
 all: build/clanker
@@ -107,6 +107,10 @@ test-chat-editor: build/test-chat-editor
 build/test-chat-editor: tests/fixtures/chat_editor.c $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
 	$(CC) $(CHAT_CFLAGS) $(LDFLAGS) $< $(filter-out modules/agent/chat_editor.c,$(CHAT_SRC)) -o $@ $(CHAT_LIBS)
+
+build/test-office: tests/fixtures/office.c tests/fixtures/agent_mailbox.h $(CHAT_WATCH) Makefile
+	mkdir -p build
+	$(CC) $(CHAT_CFLAGS) $(LDFLAGS) $< $(CHAT_SRC) -o $@ $(CHAT_LIBS)
 
 build/test-voice.so: tests/fixtures/voice.c $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build

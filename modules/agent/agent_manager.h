@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 41u
+#define AGENT_MANAGER_STATE_VERSION 42u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -188,6 +188,7 @@ typedef struct {
     const Agent_Skill_Set *skills; // Borrowed. CREATE/EDIT: NULL keeps no skills on create and preserves them on edit.
     uint32_t take_unsent; // Move a prompt that startup could not submit into the reply.
     uint32_t before; // MOVE_FOLDER/MOVE_AGENT: target ID to insert before. Zero moves to the end.
+    uint32_t set_parent, parent_id; // Office CREATE/EDIT: the agent to report to. Zero parent_id means nobody.
 } Agent_Request;
 
 typedef struct {
@@ -235,8 +236,24 @@ typedef struct {
 
 /* Use on the window thread only. No callbacks are retained across reloads. */
 Agent_Namespaces *agent_namespaces_open(const char *resources);
+/* An Office: one folder with its own state, and no overseer, folder catalog, or browser review.
+ * Agents can message only their parent, their children, and agents with the same parent. */
+Agent_Namespaces *agent_office_open(const char *resources, const char *folder);
 void agent_namespaces_destroy(Agent_Namespaces *spaces);
 void agent_namespaces_tick(Agent_Namespaces *spaces);
+/* What the agents of an Office do, oldest first. Only accepted Clanker tool calls make an event. */
+typedef enum {
+    AGENT_EVENT_TODO, AGENT_EVENT_PEER_MSG, AGENT_EVENT_BACKGROUND, AGENT_EVENT_ATTACH_PREVIEW, AGENT_EVENT_ASK_USER,
+    AGENT_EVENT_WORK_TOOL, // A tool of the harness, when the call starts.
+} Agent_Event_Kind;
+typedef struct {
+    Agent_Event_Kind kind;
+    uint32_t agent, target; // target is the recipient of PEER_MSG. Otherwise zero.
+    char tool[AGENT_TOOL_NAME_CAP]; // Clanker tools have no harness prefix.
+} Agent_Event;
+/* Move up to capacity events to out. lost receives the number of events that were dropped since
+ * the last call because nobody read them in time. Projects of Clanker never have events. */
+size_t agent_namespaces_events(Agent_Namespaces *spaces, uint32_t ns, Agent_Event *out, size_t capacity, uint64_t *lost);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
 // Folder ID at sidebar position index, or zero.
 uint32_t agent_namespaces_at(const Agent_Namespaces *spaces, size_t index);

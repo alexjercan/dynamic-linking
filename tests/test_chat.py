@@ -21,6 +21,7 @@ from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
+CHAT_MAILBOX = "tests/fixtures/agent_mailbox.h"
 AGENT_MODULE = Path("modules/agent")
 STATE_VERSION = AGENT_MODULE / "agent_manager.h"
 CLI_LAUNCH_LOG = "chat-cli-launches"
@@ -49,7 +50,8 @@ class Request(Structure):
                 ("question_id", c_uint32), ("answers", QuestionAnswer * 3), ("compact_threshold", c_uint32),
                 ("namespace_id", c_uint32), ("history_namespace", c_uint32), ("history_revision", c_uint64),
                 ("auto_claim_todos", c_uint32), ("initial_prompt", c_char_p),
-                ("skills", c_void_p), ("take_unsent", c_uint32), ("before", c_uint32)]
+                ("skills", c_void_p), ("take_unsent", c_uint32), ("before", c_uint32),
+                ("set_parent", c_uint32), ("parent_id", c_uint32)]
 
 
 class Summary(Structure):
@@ -534,6 +536,7 @@ def prepare_chat_workspace(work):
         shutil.copytree(ROOT / folder, work / folder)
     (work / CHAT_FIXTURE).parent.mkdir(parents=True)
     shutil.copyfile(ROOT / CHAT_FIXTURE, work / CHAT_FIXTURE)
+    shutil.copyfile(ROOT / CHAT_MAILBOX, work / CHAT_MAILBOX)
     shutil.copyfile(FIXTURES / "resize_window.c", work / "resize_window.c")
     fake_bin = work / "fake-bin"
     fake_bin.mkdir()

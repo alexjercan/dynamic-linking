@@ -75,6 +75,9 @@ typedef struct {
 } Agent_Detail;
 
 bool agent_mcp_is_overseer(const Agent_Manager *);
+bool agent_mcp_is_office(const Agent_Manager *);
+/* Record what an agent does, for an Office to show. Other managers ignore it. */
+void agent_mcp_event(Agent_Manager *, Agent_Event_Kind, uint32_t agent, uint32_t target, const char *tool);
 const Agent_Namespaces *agent_mcp_projects(const Agent_Manager *overseer);
 /* Manager of an open project, for the functions above. NULL sets error. */
 Agent_Manager *agent_mcp_project(const Agent_Manager *overseer, uint32_t project, const char **error);

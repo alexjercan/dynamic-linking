@@ -89,6 +89,11 @@
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
 #define OVERSEER_UNAVAILABLE "Clanker is unavailable. Another instance may be using it. See the terminal."
+#define OFFICE_ONE_FOLDER "The office has one folder."
+#define OFFICE_ONLY_PARENT "Only an office can set who an agent reports to."
+#define OFFICE_TREE_MESSAGES "You can message only your parent, your children, and agents with the same parent. " \
+    "Pass the request through your parent."
+#define EVENT_LIMIT 256u
 #define TODO_AUTO_PROMPT "Clanker automatically claimed project to-do #%" PRIu32 " for you.\n" \
     "Use " TODO_GET_TOOL " with this ID to read its scope and parent context. Verify that it is still assigned to you. " \
     "Work on this to-do. Use " TODO_UPDATE_TOOL " to mark it completed after verification or blocked with the reason. " \
@@ -195,6 +200,8 @@ struct Agent_Manager {
     size_t preset_count;
     bool overseer; // Holds at most one agent, which cannot be deleted.
     Agent_Namespaces *spaces; // Set for the overseer only.
+    bool office; // Messages follow the tree, parents can change, and events are recorded.
+    struct { Agent_Event items[EVENT_LIMIT]; size_t first, count; uint64_t lost; } events; // Ring.
 };
 
 typedef struct {
@@ -498,6 +505,19 @@ static bool todo_preview(Agent *a, Tool_Call *call, Json *input) {
     return true;
 }
 
+void agent_mcp_event(Agent_Manager *manager, Agent_Event_Kind kind, uint32_t agent, uint32_t target, const char *tool) {
+    if (!manager->office) return;
+    if (manager->events.count == EVENT_LIMIT) {
+        // Keep the newest: they show what the agents do now.
+        manager->events.first = (manager->events.first + 1) % EVENT_LIMIT;
+        --manager->events.count;
+        ++manager->events.lost;
+    }
+    Agent_Event *event = &manager->events.items[(manager->events.first + manager->events.count++) % EVENT_LIMIT];
+    *event = (Agent_Event){.kind = kind, .agent = agent, .target = target};
+    snprintf(event->tool, sizeof event->tool, "%s", tool);
+}
+
 static void record_tool(void *context, const char *id, const char *name, Agent_Tool_State state,
                         const char *preview, Json *input, Json *output, Json *extra, int64_t duration_ms) {
     Agent *a = context;
@@ -509,7 +529,8 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
         observe_peer_tool(a, index, id, input, state);
         return;
     }
-    if (index == a->tools.count) {
+    bool added = index == a->tools.count;
+    if (added) {
         if (!name || !*name) return;
         Tool_Call entry = {.serial = ++a->tool_serial, .id = strdup(id),
                            .duration_ms = -1, .elapsed_ms = -1,
@@ -533,6 +554,9 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
         for (size_t i = 0; i < len; ++i) call->name[i] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
         call->name[len] = '\0';
     }
+    // The MCP server records Clanker's own tools when it accepts the call.
+    if (added && !chat_clanker_tool(aids_string_slice_from_cstr(call->name)))
+        agent_mcp_event(a->manager, AGENT_EVENT_WORK_TOOL, a->info.id, 0, call->name);
     if (state != AGENT_TOOL_RUNNING) {
         if (call->state == AGENT_TOOL_RUNNING && call->started_ms >= 0) call->elapsed_ms = now_ms() - call->started_ms;
         call->state = state;
@@ -1498,6 +1522,18 @@ static bool valid_overseer_name(const Agent_Manager *manager, Aids_String_Slice 
     return !manager->overseer || (name.len == fixed.len && !memcmp(name.str, fixed.str, fixed.len));
 }
 
+static bool agent_in_subtree(const Agent_Manager *manager, const Agent *agent, uint32_t root);
+
+/* id is zero for a new agent. */
+static const char *parent_error(const Agent_Manager *manager, uint32_t id, const Agent_Request *r) {
+    if (!r->set_parent) return NULL;
+    if (!manager->office) return OFFICE_ONLY_PARENT;
+    if (!r->parent_id) return NULL;
+    const Agent *parent = find_agent(&manager->agents, r->parent_id);
+    if (!parent) return "The agent to report to does not exist.";
+    return agent_in_subtree(manager, parent, id) ? "An agent cannot report to itself or to an agent below it." : NULL;
+}
+
 static const char *validate_create(const Agent_Manager *manager, const Agent_Request *r) {
     if (manager->overseer && manager->agents.count) return OVERSEER_EXISTS;
     if (manager->agents.count >= AGENT_LIMIT || manager->last_id == UINT32_MAX) {
@@ -1509,7 +1545,7 @@ static const char *validate_create(const Agent_Manager *manager, const Agent_Req
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
-    return NULL;
+    return parent_error(manager, 0, r);
 }
 
 static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint32_t id) {
@@ -1519,6 +1555,7 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
         return NULL;
     }
     a->info.id = id;
+    if (r->set_parent) a->info.parent_id = r->parent_id;
     a->manager = manager;
     aids_string_builder_init(&a->line);
     aids_string_builder_init(&a->pending);
@@ -1570,6 +1607,8 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
+    const char *invalid_parent = parent_error(a->manager, a->info.id, r);
+    if (invalid_parent) return invalid_parent;
     bool restart = config_changed(a, r);
     if (restart && conversation_active(a))
         return "Cannot change configuration while the agent is working or waiting for an answer.";
@@ -1578,6 +1617,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
         if (unavailable) return unavailable;
     }
     set_name(a, name);
+    if (r->set_parent) a->info.parent_id = r->parent_id;
     set_threshold(a, r->compact_threshold);
     set_initial_prompt(a, r->initial_prompt);
     if (r->skills) a->skills = *r->skills;
@@ -1688,6 +1728,11 @@ static const char *queue_message(Agent *from, Agent *to, uint32_t project, uint3
     return error;
 }
 
+static bool tree_neighbors(const Agent *a, const Agent *b) {
+    return a->info.parent_id == b->info.id || b->info.parent_id == a->info.id ||
+           (a->info.parent_id && a->info.parent_id == b->info.parent_id);
+}
+
 const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id) {
     Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
@@ -1695,6 +1740,7 @@ const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t tar
     const char *error = NULL;
     if (!to) error = UNKNOWN_AGENT;
     else if (from == to) error = "Send messages to another agent";
+    else if (manager->office && !tree_neighbors(from, to)) error = OFFICE_TREE_MESSAGES;
     else if (!to->info.running && !to->question.id) error = "Destination agent is not running";
     else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
     else if (manager->last_message == UINT32_MAX) error = MESSAGE_ID_LIMIT;
@@ -2236,7 +2282,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_text(entry, STATE_THINKING, r.thinking, sizeof r.thinking) ||
             !read_string(json_field(entry, STATE_TRANSCRIPT), &transcript, &length) ||
             !read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold) ||
-            !read_uint(entry, STATE_PARENT, id - 1, &parent) ||
+            !read_uint(entry, STATE_PARENT, last_id, &parent) ||
             !json_object_is_type(auto_claim, json_type_boolean) ||
             !json_object_is_type(collapsed, json_type_boolean)) return false;
         r.compact_threshold = (uint32_t)threshold;
@@ -2259,7 +2305,12 @@ static bool load_state(Agent_Manager *manager, Json *state) {
     Agent *const *items = (Agent *const *)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
         uint32_t parent_id = items[i]->info.parent_id;
-        if (parent_id && !find_agent(&manager->agents, parent_id)) return false;
+        // An Office can move an agent below a newer one. More steps than agents means a cycle.
+        for (size_t steps = 0; parent_id; ++steps) {
+            const Agent *parent = find_agent(&manager->agents, parent_id);
+            if (!parent || steps == manager->agents.count) return false;
+            parent_id = parent->info.parent_id;
+        }
     }
     if (manager->agents.count ? !find_agent(&manager->agents, (uint32_t)selected) : selected != AGENT_SELECTED_ID)
         return false;
@@ -2388,20 +2439,28 @@ static void free_manager(Agent_Manager *manager) {
     free(manager);
 }
 
-/* A NULL cwd opens the overseer, which runs in its own state directory. */
-static Agent_Manager *agent_manager_create(const char *cwd, const char *resources) {
+typedef enum { MANAGER_PROJECT, MANAGER_OVERSEER, MANAGER_OFFICE } Manager_Kind;
+
+static bool open_manager_state(Agent_Manager *manager, Manager_Kind kind) {
+    if (kind == MANAGER_OVERSEER) return agent_overseer_workspace_open(&manager->workspace, manager->cwd, sizeof manager->cwd);
+    return kind == MANAGER_OFFICE ? agent_office_workspace_open(&manager->workspace, manager->cwd)
+                                  : agent_workspace_open(&manager->workspace, manager->cwd);
+}
+
+/* The overseer runs in its own state directory, so its cwd is NULL. */
+static Agent_Manager *agent_manager_create(Manager_Kind kind, const char *cwd, const char *resources) {
     Agent_Manager *manager = calloc(1, sizeof *manager);
     if (!manager) {
         aids_log(AIDS_ERROR, "Agents: Could not allocate the registry");
         return NULL;
     }
     if (cwd) memcpy(manager->cwd, cwd, strlen(cwd) + 1);
-    manager->overseer = !cwd;
+    manager->overseer = kind == MANAGER_OVERSEER;
+    manager->office = kind == MANAGER_OFFICE;
     manager->resources = resources;
     aids_array_init(&manager->agents, sizeof(Agent *));
     aids_array_init(&manager->todos.tasks, sizeof(Todo));
-    if (!(cwd ? agent_workspace_open(&manager->workspace, manager->cwd)
-              : agent_overseer_workspace_open(&manager->workspace, manager->cwd, sizeof manager->cwd))) {
+    if (!open_manager_state(manager, kind)) {
         aids_log(AIDS_ERROR, "Agents: Could not lock workspace state: %s", strerror(errno));
         goto failed;
     }
@@ -2593,6 +2652,7 @@ struct Agent_Namespaces {
     uint32_t launch, active;
     uint32_t order[NAMESPACE_LIMIT]; // Folder IDs in sidebar order. IDs stay stable while the process runs.
     Agent_Browser *browser;
+    bool office; // One folder, which stays open.
 };
 
 static Namespace *namespace_at(const Agent_Namespaces *spaces, uint32_t id) {
@@ -2752,18 +2812,46 @@ static bool catalog_update(const char *path, bool add, const char *key, Json *va
     return ok;
 }
 
-Agent_Namespaces *agent_namespaces_open(const char *resources) {
+static Agent_Namespaces *namespaces_alloc(const char *resources) {
     Agent_Namespaces *spaces = calloc(1, sizeof *spaces);
     if (!spaces) return NULL;
-    char cwd[PATH_MAX];
-    if (!platform_current_directory(cwd, sizeof cwd) ||
-        !platform_path_resolve(resources, spaces->resources, sizeof spaces->resources)) {
+    if (!platform_path_resolve(resources, spaces->resources, sizeof spaces->resources)) {
         free(spaces);
         return NULL;
     }
     aids_array_init(&spaces->folders, sizeof(Namespace));
     aids_array_init(&spaces->closing, sizeof(Agent_Manager *));
     aids_array_init(&spaces->checks, sizeof(Status_Check));
+    return spaces;
+}
+
+Agent_Namespaces *agent_office_open(const char *resources, const char *folder) {
+    char canonical[PATH_MAX];
+    if (!canonical_folder(folder, canonical)) {
+        aids_log(AIDS_ERROR, "Agents: Could not open the office folder %s", folder);
+        return NULL;
+    }
+    Agent_Namespaces *spaces = namespaces_alloc(resources);
+    if (!spaces) return NULL;
+    spaces->office = true;
+    Agent_Manager *manager = agent_manager_create(MANAGER_OFFICE, canonical, spaces->resources);
+    if (manager && (spaces->launch = namespace_append(spaces, canonical, true, manager))) {
+        spaces->active = spaces->launch;
+        return spaces;
+    }
+    if (manager) {
+        agent_mcp_http_close(manager->mcp);
+        free_manager(manager);
+    }
+    agent_namespaces_destroy(spaces);
+    return NULL;
+}
+
+Agent_Namespaces *agent_namespaces_open(const char *resources) {
+    char cwd[PATH_MAX];
+    if (!platform_current_directory(cwd, sizeof cwd)) return NULL;
+    Agent_Namespaces *spaces = namespaces_alloc(resources);
+    if (!spaces) return NULL;
     Agent_Workspace store;
     Json *document, *folders;
     bool ok = catalog_read(&store, &document, &folders);
@@ -2810,11 +2898,11 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
         if (folder->closed) continue;
         char canonical[PATH_MAX];
         if (id == spaces->launch || (canonical_folder(folder->path, canonical) && !strcmp(folder->path, canonical)))
-            folder->manager = agent_manager_create(folder->path, spaces->resources);
+            folder->manager = agent_manager_create(MANAGER_PROJECT, folder->path, spaces->resources);
         if (id == spaces->launch && !folder->manager) goto failed;
     }
     // Projects stay usable when another instance owns the overseer. agent_manager_create logs the reason.
-    spaces->overseer.manager = agent_manager_create(NULL, spaces->resources);
+    spaces->overseer.manager = agent_manager_create(MANAGER_OVERSEER, NULL, spaces->resources);
     if (spaces->overseer.manager) {
         spaces->overseer.path = spaces->overseer.manager->cwd;
         spaces->overseer.manager->spaces = spaces;
@@ -3032,6 +3120,22 @@ void agent_namespaces_tick(Agent_Namespaces *spaces) {
     agent_browser_tick(spaces->browser, spaces, now_ms());
 }
 
+size_t agent_namespaces_events(Agent_Namespaces *spaces, uint32_t ns, Agent_Event *out, size_t capacity, uint64_t *lost) {
+    Namespace *folder = namespace_at(spaces, ns);
+    *lost = 0;
+    if (!folder || !folder->manager) return 0;
+    Agent_Manager *manager = folder->manager;
+    size_t count = 0;
+    for (; count < capacity && manager->events.count; ++count) {
+        out[count] = manager->events.items[manager->events.first];
+        manager->events.first = (manager->events.first + 1) % EVENT_LIMIT;
+        --manager->events.count;
+    }
+    *lost = manager->events.lost;
+    manager->events.lost = 0;
+    return count;
+}
+
 size_t agent_namespaces_count(const Agent_Namespaces *spaces) {
     return spaces ? spaces->folders.count : 0;
 }
@@ -3119,7 +3223,7 @@ static const char *namespace_add(Agent_Namespaces *spaces, const char *path) {
     if (known && !known->closed) return "Folder is already in the sidebar.";
     if (!known && spaces->folders.count >= NAMESPACE_LIMIT) return "The folder catalog is full.";
     finish_closing_path(spaces, canonical);
-    Agent_Manager *manager = agent_manager_create(canonical, spaces->resources);
+    Agent_Manager *manager = agent_manager_create(MANAGER_PROJECT, canonical, spaces->resources);
     if (!manager) return "Could not open the folder's agent state. See the terminal.";
     if (known) {
         if (!catalog_update(canonical, false, NAMESPACE_CLOSED, json_object_new_boolean(false))) {
@@ -3190,6 +3294,7 @@ static const char *namespace_close(Agent_Namespaces *spaces, Namespace *folder, 
 }
 
 bool agent_mcp_is_overseer(const Agent_Manager *manager) { return manager->overseer; }
+bool agent_mcp_is_office(const Agent_Manager *manager) { return manager->office; }
 
 const Agent_Namespaces *agent_mcp_projects(const Agent_Manager *overseer) { return overseer->spaces; }
 
@@ -3344,7 +3449,10 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     const char *error = NULL;
     char error_text[AGENT_STATUS_CAP];
     bool snapshot = false;
-    if (request->command == AGENT_ADD_FOLDER) {
+    if (spaces->office && (request->command == AGENT_ADD_FOLDER || folder_command(request->command))) {
+        error = OFFICE_ONE_FOLDER;
+        snapshot = true;
+    } else if (request->command == AGENT_ADD_FOLDER) {
         error = namespace_add(spaces, request->prompt);
         snapshot = true;
     } else if (id == AGENT_OVERSEER_NAMESPACE && folder_command(request->command)) {

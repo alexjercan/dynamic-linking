@@ -142,17 +142,22 @@
 
 typedef struct json_object Json;
 
-static const char server_instructions[] =
-    "Clanker provides shared project to-dos, parallel delegation, and per-agent background jobs.\n\n"
-    "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n"
-    "For multi-step work, call " TODO_LIST_TOOL " first and reuse a matching task or create one. "
-    "Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n"
-    "Parallelize independent work when it will save time. Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed. "
-    "Give each agent a separate subtask with a clear scope and send its to-do ID with " MCP_SEND ". Avoid overlapping edits. "
-    "Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n"
-    "Use " MCP_BG_START " for long builds, test suites, and CI watches when you can continue working or end the turn. "
-    "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n"
-    MCP_QUESTION_GUIDANCE;
+#define SERVER_INSTRUCTIONS \
+    "Clanker provides shared project to-dos, parallel delegation, and per-agent background jobs.\n\n" \
+    "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n" \
+    "For multi-step work, call " TODO_LIST_TOOL " first and reuse a matching task or create one. " \
+    "Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n" \
+    "Parallelize independent work when it will save time. Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed. " \
+    "Give each agent a separate subtask with a clear scope and send its to-do ID with " MCP_SEND ". Avoid overlapping edits. " \
+    "Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n" \
+    "Use " MCP_BG_START " for long builds, test suites, and CI watches when you can continue working or end the turn. " \
+    "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n" \
+    MCP_QUESTION_GUIDANCE
+
+static const char server_instructions[] = SERVER_INSTRUCTIONS;
+static const char office_instructions[] = SERVER_INSTRUCTIONS "\n\n"
+    "You can use " MCP_SEND " only with your parent, your children, and agents that have the same parent_id as you. "
+    "Pass other requests through your parent.";
 
 static const char overseer_instructions[] =
     "Clanker lets you manage all of the user's projects and the agents in them. You have no project of your own.\n\n"
@@ -1052,6 +1057,21 @@ static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const c
     return true;
 }
 
+/* Tools that are not here cause no event. */
+static void record_event(Agent_Manager *manager, uint32_t caller, const char *name, uint32_t target) {
+    static const struct { const char *tool; Agent_Event_Kind kind; } events[] = {
+        {TODO_CREATE_TOOL, AGENT_EVENT_TODO}, {TODO_LIST_TOOL, AGENT_EVENT_TODO}, {TODO_GET_TOOL, AGENT_EVENT_TODO},
+        {TODO_CLAIM_TOOL, AGENT_EVENT_TODO}, {TODO_UPDATE_TOOL, AGENT_EVENT_TODO}, {TODO_DELETE_TOOL, AGENT_EVENT_TODO},
+        {MCP_SEND, AGENT_EVENT_PEER_MSG}, {MCP_ASK, AGENT_EVENT_ASK_USER},
+        {MCP_ATTACH, AGENT_EVENT_ATTACH_PREVIEW}, {MCP_PREVIEW, AGENT_EVENT_ATTACH_PREVIEW},
+        {MCP_BG_START, AGENT_EVENT_BACKGROUND}, {MCP_BG_LIST, AGENT_EVENT_BACKGROUND},
+        {BACKGROUND_OUTPUT_TOOL, AGENT_EVENT_BACKGROUND}, {MCP_BG_STOP, AGENT_EVENT_BACKGROUND},
+        {MCP_BG_DELETE, AGENT_EVENT_BACKGROUND},
+    };
+    for (size_t i = 0; i < sizeof events / sizeof *events; ++i)
+        if (!strcmp(name, events[i].tool)) agent_mcp_event(manager, events[i].kind, caller, target, name);
+}
+
 /* Bad tool arguments return Invalid params, not a result from a partial action.
  * NULL means that the reply comes later, with this ticket. */
 static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket, Json *id, Json *params) {
@@ -1247,6 +1267,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         put_id(data, ARG_AGENT_ID, target);
         put_string(data, OUT_STATE, OUT_DELETED);
     } else goto invalid;
+    if (!error) record_event(manager, caller, name, !strcmp(name, MCP_SEND) ? arg_id(args, ARG_AGENT_ID) : 0);
     return envelope(id, RPC_RESULT, tool_result(data, error));
 
 invalid:
@@ -1269,7 +1290,8 @@ static Json *initialize(const Agent_Manager *manager, Json *params) {
     const char *version = agent_mcp_supports_version(requested, strlen(requested)) ? requested : MCP_DEFAULT_VERSION;
     Json *value = json_object_new_object(), *rules = json_object_new_object(), *info = json_object_new_object();
     put_string(value, MCP_PROTOCOL, version);
-    put_string(value, OUT_INSTRUCTIONS, agent_mcp_is_overseer(manager) ? overseer_instructions : server_instructions);
+    put_string(value, OUT_INSTRUCTIONS, agent_mcp_is_overseer(manager) ? overseer_instructions :
+               agent_mcp_is_office(manager) ? office_instructions : server_instructions);
     put_string(info, MCP_NAME, AGENT_MCP_NAME);
     put_string(info, MCP_SERVER_VERSION_KEY, MCP_SERVER_VERSION);
     json_object_object_add(rules, MCP_TOOLS, json_object_new_object());

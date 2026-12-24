@@ -89,16 +89,31 @@ const char *chat_todo_tool(Aids_String_Slice name) {
     return NULL;
 }
 
+static const char *const clanker_tools[] = {
+    AGENT_MCP_LIST_TOOL, AGENT_MCP_SEND_TOOL, AGENT_MCP_CREATE_TOOL, AGENT_MCP_EDIT_TOOL,
+    AGENT_MCP_DELETE_TOOL, AGENT_MCP_ASK_TOOL, AGENT_MCP_ATTACH_TOOL, AGENT_MCP_PREVIEW_TOOL,
+    AGENT_MCP_BACKGROUND_START_TOOL, AGENT_MCP_BACKGROUND_LIST_TOOL, BACKGROUND_OUTPUT_TOOL,
+    AGENT_MCP_BACKGROUND_STOP_TOOL, AGENT_MCP_BACKGROUND_DELETE_TOOL, BACKGROUND_TOOL_NAME,
+    AGENT_MCP_LIST_PROJECTS_TOOL, AGENT_MCP_OPEN_PROJECT_TOOL, AGENT_MCP_CLOSE_PROJECT_TOOL, AGENT_MCP_ANSWER_TOOL,
+    AGENT_MCP_CHECK_TOOL, AGENT_UPDATE_NAME,
+};
+
+bool chat_clanker_tool(Aids_String_Slice name) {
+    if (chat_todo_tool(name)) return true;
+    for (size_t i = 0; i < sizeof clanker_tools / sizeof *clanker_tools; ++i) {
+        size_t length = strlen(clanker_tools[i]);
+        if (name.len < length || memcmp(name.str + name.len - length, clanker_tools[i], length)) continue;
+        // The rest is empty or has the server name, such as mcp__clanker__.
+        size_t prefix = name.len - length, server = sizeof AGENT_MCP_NAME - 1;
+        if (!prefix) return true;
+        for (size_t at = 0; at + server <= prefix; ++at)
+            if (!memcmp(name.str + at, AGENT_MCP_NAME, server)) return true;
+    }
+    return false;
+}
+
 Tool_Icon chat_tool_icon(Aids_String_Slice name) {
     if (chat_todo_tool(name)) return TOOL_TODO;
-    static const char *const clanker_tools[] = {
-        AGENT_MCP_LIST_TOOL, AGENT_MCP_SEND_TOOL, AGENT_MCP_CREATE_TOOL, AGENT_MCP_EDIT_TOOL,
-        AGENT_MCP_DELETE_TOOL, AGENT_MCP_ASK_TOOL, AGENT_MCP_ATTACH_TOOL, AGENT_MCP_PREVIEW_TOOL,
-        AGENT_MCP_BACKGROUND_START_TOOL, AGENT_MCP_BACKGROUND_LIST_TOOL, BACKGROUND_OUTPUT_TOOL,
-        AGENT_MCP_BACKGROUND_STOP_TOOL, AGENT_MCP_BACKGROUND_DELETE_TOOL, BACKGROUND_TOOL_NAME,
-        AGENT_MCP_LIST_PROJECTS_TOOL, AGENT_MCP_OPEN_PROJECT_TOOL, AGENT_MCP_CLOSE_PROJECT_TOOL, AGENT_MCP_ANSWER_TOOL,
-        AGENT_MCP_CHECK_TOOL, AGENT_UPDATE_NAME,
-    };
     if (starts(name, "mcp_") || starts(name, "MCP ") || starts(name, AGENT_MCP_NAME "_") ||
         starts(name, AGENT_MCP_NAME ".") || starts(name, AGENT_MCP_NAME "/")) return TOOL_MCP;
     for (size_t i = 0; i < sizeof clanker_tools / sizeof *clanker_tools; ++i)
