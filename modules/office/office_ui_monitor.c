@@ -34,6 +34,7 @@ typedef enum { BUTTON_PLAIN, BUTTON_PRIMARY, BUTTON_DANGER, BUTTON_DANGER_SOLID 
 typedef struct {
     char name[AGENT_NAME_CAP], threshold[AGENT_THRESHOLD_TEXT_CAP];
     Aids_String_Builder prompt;
+    bool prompt_missing;  // The saved instructions did not load.
     char used_model[AGENT_MODEL_CAP];  // The model of the agent, if the catalog does not have it.
     uint32_t parent, avatar;
     size_t harness, model, thinking;
@@ -169,7 +170,10 @@ static void fill_form(const Agent_Namespaces *spaces, const Agent_Summary *agent
     form->auto_claim = agent->auto_claim_todos;
     form->harness = agent_harness_index(agent->provider);
     form->thinking = agent_thinking_index(form->harness, agent->thinking);
-    if (!builder_set_text(&form->prompt, agent_namespaces_initial_prompt(spaces, monitor.folder, agent->id))) say(NO_PROMPT_MEMORY, false);
+    if (!builder_set_text(&form->prompt, agent_namespaces_initial_prompt(spaces, monitor.folder, agent->id))) {
+        form->prompt_missing = true;
+        say(NO_PROMPT_MEMORY, false);
+    }
     const Agent_Skill_Set *attached = agent_namespaces_skills(spaces, monitor.folder, agent->id);
     if (attached) form->skills = *attached;
     if (form->harness >= MODEL_HARNESS_COUNT) return;
@@ -213,7 +217,9 @@ static bool submit(Agent_Namespaces *spaces, const Agent_Summary *agent) {
     Form *form = &monitor.form;
     Agent_Request request = {
         .command = agent ? AGENT_EDIT : AGENT_CREATE, .id = monitor.agent,
-        .auto_claim_todos = form->auto_claim, .initial_prompt = builder_text(&form->prompt), .skills = &form->skills,
+        .auto_claim_todos = form->auto_claim, .skills = &form->skills,
+        // Instructions that did not load stay as they are, unless the user writes new ones.
+        .initial_prompt = form->prompt_missing && !*builder_text(&form->prompt) ? NULL : builder_text(&form->prompt),
         .set_parent = 1, .parent_id = form->parent, .avatar = agent ? 0 : form->avatar, .desk = agent ? 0 : monitor.desk,
     };
     Aids_String_Slice name = aids_string_slice_from_cstr(agent ? agent->name : form->name);

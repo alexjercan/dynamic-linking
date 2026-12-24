@@ -412,7 +412,7 @@ static void question_page(uint32_t page) {
 
 static void update_question(Office_UI *ui, const Agent_Question *question) {
     if ((question ? question->id : 0) == chat.question.id) return;
-    if ( office_voice_active()) {
+    if (office_voice_active()) {
         office_voice_cancel();
         chat.voice_sends = false;
         chat.notice = FIELD_CHANGED;
@@ -1295,7 +1295,7 @@ static void draw_history(const Office_UI *ui, Rectangle area, bool enabled) {
 
 /* Input */
 
-/* Valid until the next call. */
+/* Valid until the next call. Only the prefix if there is no memory for the text. */
 static const char *prefixed(const char *prefix, const Aids_String_Builder *text) {
     const char *body = builder_text(text);
     chat.label.items.item_size = 1;
@@ -1303,7 +1303,9 @@ static const char *prefixed(const char *prefix, const Aids_String_Builder *text)
     bool ok = aids_string_builder_append_slice(&chat.label, aids_string_slice_from_cstr(prefix)) == AIDS_OK &&
               aids_string_builder_append_slice(&chat.label, aids_string_slice_from_parts(
                   (const unsigned char *)body, strlen(body) + 1)) == AIDS_OK;
-    return ok ? builder_text(&chat.label) : body;
+    if (ok) return builder_text(&chat.label);
+    aids_string_builder_free(&chat.label); // A failed append keeps the old capacity without a buffer.
+    return prefix;
 }
 
 static const char *option_text(const Agent_Question_Item *item, uint32_t option) {
