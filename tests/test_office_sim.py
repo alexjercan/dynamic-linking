@@ -25,7 +25,9 @@ HARNESSES = CONFIGS | {
 }
 HOLD = b"Wait for cancellation"
 STATUS_HEIGHT = 28  # The office keeps this space free for the status bar of the loader.
-WALK = 15  # Seconds. The test module runs the room faster than normal.
+# Seconds. The test module runs the room four times as fast as normal.
+WALK = 15
+DESK_IDLE = 60 / 4
 
 
 def test_rules(work):
@@ -56,10 +58,18 @@ class Office:
             return worker if worker["arrived"] and worker["place"] == place and \
                 all(worker[key] == value for key, value in fields.items()) else None
         try:
-            return until(check, f"agent {id} at {place} {fields}", timeout=WALK)
+            return until(check, f"agent {id} at {place} {fields}", timeout=WALK + (DESK_IDLE if place == "lounge" else 0))
         except AssertionError as error:
             error.add_note(str(self.workers()))
             raise
+
+    def settled(self, id):
+        """The agent stands or sits, and has no reason to leave in the next seconds."""
+        def check():
+            worker = self.workers()[id]
+            stays = worker["place"] == "lounge" or (worker["place"] == "desk" and worker["desk_left"] > 40)
+            return worker if worker["arrived"] and stays else None
+        return until(check, f"agent {id} settled", timeout=WALK + DESK_IDLE)
 
     def screenshot(self, name):
         directory = os.environ.get(SCREENSHOT_ENV)
@@ -94,8 +104,23 @@ def test_events(office):
         office.at(id, "lounge", running=1)
     office.screenshot("1-lounge.png")
 
+    # A quick reply without a tool needs no desk.
+    codex = list(clients)[list(HARNESSES).index("codex")]
+    spot = office.workers()[codex]
+    assert request(build, PROMPT, codex, prompt=b"hi").ok
+    def replied():
+        worker = office.workers()[codex]
+        assert (worker["place"], worker["x"], worker["y"]) == ("lounge", spot["x"], spot["y"]), worker
+        return b"Codex turn" in request(build, GET, codex).transcript and not request(build, LIST).agent(codex).busy
+    until(replied, "quick reply")
+    assert office.workers()[codex]["desk_left"] == 0
+
     for id in clients:
         assert request(build, PROMPT, id, prompt=HOLD).ok
+        until(lambda: office.workers()[id]["thinking"], "thinks in the lounge")
+        if id == boss:
+            office.screenshot("2-think.png")
+    # The turns are long, so they need the desk.
     for id in clients:
         office.at(id, "desk")
     office.screenshot("2-work.png")
@@ -146,7 +171,15 @@ def test_question(office, clients, boss):
     question = request(build, GET, boss).question
     answers = (QuestionAnswer * 3)(QuestionAnswer(0, b"Blue"))
     until(lambda: request(build, ANSWER, boss, question_id=question.id, answers=answers).ok, "answer")
+    office.at(boss, "desk", waiting=0)
     office.at(boss, "lounge", waiting=0)
+
+    # The job runs, but the agent is free. It goes from the server rack to the lounge.
+    clients[boss].tool(BACKGROUND_START, {"argv": ["sleep", "60"]})
+    office.at(boss, "server")
+    assert office.at(boss, "lounge")["desk_left"] == 0
+    assert request(build, LIST).agent(boss).background_active, "the job still runs"
+    office.screenshot("5-job.png")
 
 
 def test_reload(office, boss, team):

@@ -20,7 +20,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 3u
+#define OFFICE_LAYOUT_VERSION 4u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -312,7 +312,7 @@ static void draw_worker(Office_View view, size_t desk) {
     if (office_worker_walking(worker)) {
         row = POSE_WALK + worker->facing;
         rate = WALK_FRAME_RATE;
-    } else if (office_worker_seated(worker) && !worker->info.waiting && (worker->info.busy || worker->work_left > 0)) {
+    } else if (office_worker_typing(worker)) {
         row = POSE_TYPE;
         rate = TYPE_FRAME_RATE;
     } else if (worker->arrived && (worker->place == OFFICE_AT_AGENT || worker->place == OFFICE_AT_WHITEBOARD)) {
@@ -375,7 +375,7 @@ static void draw_badges(Office_View view) {
         if (worker->info.waiting || worker->info.failed) {
             rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
             draw_badge(view, worker, worker->info.waiting ? BADGE_QUESTION : BADGE_ERROR, rise);
-        } else if (worker->arrived && worker->place == OFFICE_AT_AGENT) {
+        } else if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT)) {
             draw_badge(view, worker, BADGE_SPEECH + animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT), rise);
         }
     }

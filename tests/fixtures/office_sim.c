@@ -86,17 +86,73 @@ int main(void) {
     CHECK(worker(11)->tile.y == OFFICE_WALL_ROWS && !worker(11)->arrived);  // Walks in through the door.
     expect(11, OFFICE_AT_LOUNGE, 15);
 
-    // A turn of one frame is still visible at the desk. A turn keeps the worker there.
+    // A quick reply needs no desk. The worker thinks where it stands and looks at the user.
+    Office_Tile spot = worker(11)->tile;
+    Office_Direction rest = worker(11)->facing;
+    for (int turn = 0; turn < 3; ++turn) {
+        agents[0].busy = 1;
+        for (int i = 0; i < SECONDS(5); ++i) {
+            frame();
+            CHECK(office_worker_thinking(worker(11)) && !office_worker_walking(worker(11)));
+            CHECK(worker(11)->facing == OFFICE_DOWN);
+        }
+        agents[0].busy = 0;
+        run(SECONDS(2));
+        CHECK(at(11, OFFICE_AT_LOUNGE) && !office_worker_thinking(worker(11)) && worker(11)->facing == rest);
+        CHECK(worker(11)->tile.x == spot.x && worker(11)->tile.y == spot.y);
+    }
+
+    // A longer turn needs the desk. After the turn, the worker stays there for a minute.
+    agents[0].busy = 1;
+    run(SECONDS(5.5));
+    CHECK(office_worker_thinking(worker(11)));
+    run(SECONDS(1));
+    CHECK(!office_worker_thinking(worker(11)) && worker(11)->place == OFFICE_AT_DESK);
+    expect(11, OFFICE_AT_DESK, 15);
+    CHECK(office_worker_seated(worker(11)) && worker(11)->facing == OFFICE_UP && office_worker_typing(worker(11)));
+    run(SECONDS(90));
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].busy = 0;
+    run(SECONDS(50));
+    CHECK(at(11, OFFICE_AT_DESK) && !office_worker_typing(worker(11)));
+    // A quick reply at the desk starts the minute again.
     agents[0].busy = 1;
     frame();
+    CHECK(office_worker_typing(worker(11)));
+    agents[0].busy = 0;
+    run(SECONDS(59));
+    CHECK(at(11, OFFICE_AT_DESK));
+    run(SECONDS(2));
+    CHECK(worker(11)->place == OFFICE_AT_LOUNGE && office_worker_walking(worker(11)));
+
+    // A message on the way stops the worker, and it walks on after the reply.
+    agents[0].busy = 1;
+    run(SECONDS(1));
+    CHECK(office_worker_thinking(worker(11)) && !worker(11)->arrived);
+    agents[0].busy = 0;
+    expect(11, OFFICE_AT_LOUNGE, 20);
+
+    // A message in the last moment at the desk does not make the worker stand on its chair.
+    event(AGENT_EVENT_WORK_TOOL, 11, 0);
+    expect(11, OFFICE_AT_DESK, 15);
+    while (worker(11)->desk_left > 0) frame();
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].busy = 1;
+    run(SECONDS(1));
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].busy = 0;
+    expect(11, OFFICE_AT_LOUNGE, 80);
+
+    // A work tool sends the worker to its desk at once, also if the turn ends on the way.
+    agents[0].busy = 1;
+    frame();
+    event(AGENT_EVENT_WORK_TOOL, 11, 0);
+    frame();
+    CHECK(worker(11)->place == OFFICE_AT_DESK);
     agents[0].busy = 0;
     expect(11, OFFICE_AT_DESK, 15);
-    CHECK(office_worker_seated(worker(11)) && worker(11)->facing == OFFICE_UP);
-    expect(11, OFFICE_AT_LOUNGE, 20);
+    CHECK(office_worker_typing(worker(11)));
     agents[0].busy = 1;
-    expect(11, OFFICE_AT_DESK, 15);
-    run(SECONDS(10));
-    CHECK(at(11, OFFICE_AT_DESK));
 
     // Errands interrupt the desk, run in order, and repeated calls make one visit.
     for (int i = 0; i < 20; ++i) event(AGENT_EVENT_TODO, 11, 0);
@@ -120,15 +176,32 @@ int main(void) {
     expect(11, OFFICE_AT_PRINTER, 60);
     expect(11, OFFICE_AT_DESK, 15);
 
-    // A question and a background job also belong to the desk.
+    // A question also belongs to the desk.
     agents[0].busy = 0;
     agents[0].waiting = 1;
     run(SECONDS(10));
     CHECK(at(11, OFFICE_AT_DESK));
     agents[0].waiting = 0;
+    expect(11, OFFICE_AT_LOUNGE, 80);
+
+    // A background job does not keep the worker at its desk. From the server rack, it goes to the lounge if it is
+    // idle, and to its desk if it still has a turn.
     agents[0].background_active = 1;
+    agents[0].busy = 1;
+    event(AGENT_EVENT_BACKGROUND, 11, 0);
+    expect(11, OFFICE_AT_SERVER_RACK, 15);
+    agents[0].busy = 0;
+    expect(11, OFFICE_AT_LOUNGE, 15);
     run(SECONDS(10));
-    CHECK(at(11, OFFICE_AT_DESK));
+    CHECK(at(11, OFFICE_AT_LOUNGE));
+    agents[0].busy = 1;
+    event(AGENT_EVENT_BACKGROUND, 11, 0);
+    expect(11, OFFICE_AT_SERVER_RACK, 15);
+    expect(11, OFFICE_AT_DESK, 15);
+    agents[0].busy = 0;
+    event(AGENT_EVENT_BACKGROUND, 11, 0);
+    expect(11, OFFICE_AT_SERVER_RACK, 15);
+    expect(11, OFFICE_AT_LOUNGE, 15);
     agents[0].background_active = 0;
 
     // Talk to someone who sits, and to someone who stands. The listener faces the speaker.

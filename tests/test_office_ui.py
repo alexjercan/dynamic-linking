@@ -46,6 +46,12 @@ def click(office, button="1"):
     office.xdo("mousedown", button, "sleep", "0.05", "mouseup", button)
 
 
+def tap(office, *keys):
+    """Hold each key for a moment, because a slow frame does not see a shorter press."""
+    for key in keys:
+        office.xdo("keydown", key, "sleep", "0.1", "keyup", key)
+
+
 def tooltip(office, point, *texts):
     move(office, point)
 
@@ -62,8 +68,7 @@ def tooltip(office, point, *texts):
 
 
 def open_bubble(office, id):
-    worker = office.at(id, "lounge")
-    office.hover(worker)
+    office.hover(office.settled(id))
     click(office)
     state = shown(office, f"bubble of {id}", bubble=id)
     inside(state["bubble_area"])
@@ -76,7 +81,7 @@ def write(office, text):
 
 def send(office, text):
     write(office, text)
-    office.xdo("key", "Return")
+    tap(office, "Return")
 
 
 def reply_to(office, id, text):
@@ -113,8 +118,7 @@ def test_chat(office, id, name, client):
     inside(windows(office)["bubble_area"])
     office.screenshot(f"question-{name}.png")
     # South with the keyboard, then a typed answer.
-    office.xdo("key", "Down", "key", "space", "key", "Return")
-    office.xdo("key", "Down")
+    tap(office, "Down", "space", "Return", "Down")
     send(office, "Dark blue")
     shown(office, "answered question", question=0)
     reply = until(lambda: (r := request(build, GET, id)).agent(id).busy == 0 and b"Typed answer: Dark blue" in r.transcript and r,
@@ -127,7 +131,7 @@ def test_chat(office, id, name, client):
     for i in range(3):
         assert request(build, PROMPT, id, prompt=f"Line {i}\n\n".encode() + b"- item\n" * 8).ok
         until(lambda: not request(build, GET, id).agent(id).busy, "long reply")
-    office.at(id, "lounge")  # The bubble moves with the employee.
+    office.settled(id)  # The bubble moves with the employee.
     state = until(lambda: (s := windows(office))["scroll_limit"] and s, "long conversation")
     x, y, width, height = state["bubble_area"]
     move(office, (x + width // 2, y + height // 3))
@@ -141,7 +145,7 @@ def test_chat(office, id, name, client):
             break
         click(office, WHEEL_DOWN)
     shown(office, "newest message", scroll=0)
-    office.xdo("key", "Escape")
+    tap(office, "Escape")
     shown(office, "closed bubble", bubble=0)
 
 
@@ -206,7 +210,7 @@ def test_window(office, helper):
     send(office, "/new")
     shown(office, "new conversation", messages=0, notice=None)
     # The second click on the employee closes the bubble. It walked, so find it again.
-    office.hover(office.at(helper, "lounge"))
+    office.hover(office.settled(helper))
     click(office)
     shown(office, "closed by a second click", bubble=0)
 

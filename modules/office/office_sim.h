@@ -8,8 +8,8 @@
 
 /* Where a worker is or wants to be. The agent never chooses this: it follows from what the agent does. */
 typedef enum {
-    OFFICE_AT_DESK,        // Has a turn, a question for the user, or a background job.
-    OFFICE_AT_LOUNGE,      // Idle or stopped.
+    OFFICE_AT_DESK,        // Works, has a question for the user, or stopped working a short time ago.
+    OFFICE_AT_LOUNGE,      // Idle or stopped. An agent that only thinks also has this goal, but stands still.
     OFFICE_AT_WHITEBOARD,  // Used a to-do tool.
     OFFICE_AT_SERVER_RACK, // Used a background job tool.
     OFFICE_AT_PRINTER,     // Presented a file.
@@ -33,7 +33,8 @@ typedef struct {
     float offset;        // Pixels left to walk to tile. Zero means standing.
     Office_Place place;  // The current goal.
     bool arrived;        // Uses place.
-    float work_left;     // Seconds to stay at the desk after a turn, so that short turns are visible.
+    float think_seconds; // Length of the current turn.
+    float desk_left;     // Seconds to stay at the desk when idle. Zero means that the worker does not belong there.
     Office_Errand errands[OFFICE_ERRAND_LIMIT];
     size_t errand_count;
 } Office_Worker;
@@ -56,5 +57,8 @@ const Office_Worker *office_sim_at(const Office_Sim *sim, Vector2 room);
 Rectangle office_worker_area(const Office_Worker *worker);
 bool office_worker_seated(const Office_Worker *worker);
 bool office_worker_walking(const Office_Worker *worker);
+/* Has a turn and stands where the turn found it. */
+bool office_worker_thinking(const Office_Worker *worker);
+bool office_worker_typing(const Office_Worker *worker);
 
 #endif

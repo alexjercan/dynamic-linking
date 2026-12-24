@@ -86,18 +86,25 @@ of the agent and from its tool calls. It works in the same way for all harnesses
 
 | Agent | Employee |
 | --- | --- |
-| Works, has an open question, or waits for a background job | Sits at its desk with the monitor on |
-| Idle or stopped | Stands in the lounge. A stopped employee is dim. |
+| Starts a turn | Stays where it is, looks at you, and shows `...` |
+| Uses a tool such as `bash`, or the turn takes more than 6 seconds | Goes to its desk and works with the monitor on |
+| Has an open question | Sits at its desk |
+| Idle for less than a minute after work | Stays at its desk. A new turn starts the minute again. |
+| Idle for longer, or stopped | Stands in the lounge. A stopped employee is dim. |
 | Uses a to-do tool | Goes to the whiteboard |
 | Sends a message | Goes to the other employee and talks |
 | Uses a background job tool | Goes to the server rack |
 | Presents a file | Goes to the printer |
 
-The last four are errands. An employee does its errands in order, then goes to
-its desk or to the lounge. Many calls of the same kind in a row are one errand.
-An employee keeps the current errand and the three newest ones. If all spots of
-a place are taken, it waits at its desk or in the lounge. The lights of the
-server rack blink while a background job runs.
+The last four are errands. An employee does its errands in order. Then it goes to
+its desk if it has a turn or a question, and to the lounge if not. Many calls of
+the same kind in a row are one errand. An employee keeps the current errand and
+the three newest ones. If all spots of a place are taken, it waits at its desk or
+in the lounge.
+
+The lights of the server rack blink while a background job runs. The employee
+does not wait for the job at its desk. `DESK_THINK_SECONDS` and
+`DESK_IDLE_SECONDS` in `office_sim.c` set the two times.
 
 A crown shows an agent that reports to nobody. A `?` means that the agent asks
 you a question. A `!` means that its CLI failed. Hover an employee to see lines

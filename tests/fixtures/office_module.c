@@ -112,9 +112,10 @@ static void write_sim(void) {
         if (!worker->info.id) continue;
         Rectangle area = office_worker_area(worker);
         fprintf(output, "%s{\"id\":%u,\"desk\":%zu,\"x\":%d,\"y\":%d,\"place\":\"%s\",\"arrived\":%s,\"walking\":%s,"
-                "\"waiting\":%u,\"failed\":%u,\"running\":%u,\"target\":%u}",
+                "\"thinking\":%s,\"desk_left\":%.2f,\"facing\":%d,\"waiting\":%u,\"failed\":%u,\"running\":%u,\"target\":%u}",
                 separator, worker->info.id, i + 1, (int)area.x, (int)area.y, places[worker->place],
                 worker->arrived ? "true" : "false", office_worker_walking(worker) ? "true" : "false",
+                office_worker_thinking(worker) ? "true" : "false", worker->desk_left, worker->facing,
                 worker->info.waiting, worker->info.failed, worker->info.running,
                 worker->errand_count ? worker->errands[0].target : 0);
         separator = ",";

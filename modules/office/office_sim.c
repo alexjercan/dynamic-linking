@@ -4,7 +4,11 @@
 #include <string.h>
 
 #define WALK_SPEED 128.0f    // Room pixels per second.
-#define WORK_SECONDS 2.5f
+/* A longer turn without a work tool also needs the desk. */
+#define DESK_THINK_SECONDS 6.0f
+#define DESK_IDLE_SECONDS 60.0f
+/* Type at least this long, so that work which ended during the walk is visible. */
+#define TYPE_SECONDS 2.5f
 #define ERRAND_SECONDS 2.5f
 /* An errand ends after this time if its zone stays full or the other agent keeps walking. */
 #define ERRAND_TIMEOUT 30.0f
@@ -55,8 +59,17 @@ const Office_Worker *office_sim_worker(const Office_Sim *sim, uint32_t agent) {
     return find_worker((Office_Sim *)sim, agent);
 }
 
-static bool at_work(const Office_Worker *worker) {
-    return worker->info.busy || worker->info.waiting || worker->info.background_active || worker->work_left > 0;
+/* Has a turn that does not need the desk yet. An errand can still interrupt it. */
+static bool only_thinks(const Office_Worker *worker) {
+    return worker->info.busy && !worker->info.waiting && worker->desk_left <= 0;
+}
+
+/* Quick replies need no desk. Work, long turns, and questions do. */
+static void update_desk_need(Office_Worker *worker, float seconds) {
+    worker->think_seconds = worker->info.busy ? worker->think_seconds + seconds : 0;
+    bool belongs = worker->desk_left > 0 || worker->place == OFFICE_AT_DESK;
+    if (worker->info.waiting || (worker->info.busy && (belongs || worker->think_seconds >= DESK_THINK_SECONDS)))
+        worker->desk_left = DESK_IDLE_SECONDS;
 }
 
 /* Find the first step of a shortest path to a goal. The start is not a goal. */
@@ -143,10 +156,12 @@ static void choose_place(Office_Sim *sim, Office_Worker *worker, float seconds) 
             set_place(worker, errand->place);
             return;
         }
+        // From an errand, a worker with a turn goes to its desk, and an idle one goes to the lounge.
+        if (worker->place == errand->place) worker->desk_left = worker->info.busy ? DESK_IDLE_SECONDS : 0;
         end_errand(worker);
         seconds = 0;
     }
-    set_place(worker, at_work(worker) ? OFFICE_AT_DESK : OFFICE_AT_LOUNGE);
+    set_place(worker, worker->desk_left > 0 ? OFFICE_AT_DESK : OFFICE_AT_LOUNGE);
 }
 
 /* The worker that talks to this one now, or NULL. */
@@ -161,9 +176,17 @@ static const Office_Worker *speaker_of(const Office_Sim *sim, const Office_Worke
 
 /* A standing worker uses its place, waits, or starts to walk to the next tile. */
 static void decide(Office_Sim *sim, Office_Worker *worker) {
+    const Office_Worker *speaker = speaker_of(sim, worker);
+    if (office_worker_thinking(worker)) {
+        if (speaker) face(worker, speaker->tile);
+        else worker->facing = OFFICE_DOWN;  // Look at the user.
+        return;
+    }
     if (worker->arrived) {
-        const Office_Worker *speaker = speaker_of(sim, worker);
+        size_t count;
         if (speaker && worker->place != OFFICE_AT_DESK) face(worker, speaker->tile);
+        else if (worker->place == OFFICE_AT_LOUNGE)
+            worker->facing = office_map_spots(OFFICE_ZONE_LOUNGE, &count)[worker->info.desk - 1].facing;
         return;
     }
     Tile_Set goals = {0};
@@ -185,7 +208,6 @@ static void decide(Office_Sim *sim, Office_Worker *worker) {
         else worker->facing = spot.facing;
         return;
     }
-    const Office_Worker *speaker = speaker_of(sim, worker);
     if (speaker) {
         face(worker, speaker->tile);  // Listen before walking on.
         return;
@@ -202,7 +224,7 @@ void office_sim_update(Office_Sim *sim, float seconds) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         Office_Worker *worker = &sim->workers[i];
         if (!worker->info.id) continue;
-        if (worker->info.busy) worker->work_left = WORK_SECONDS;
+        update_desk_need(worker, seconds);
         choose_place(sim, worker, seconds);
         for (float distance = WALK_SPEED * seconds; distance > 0;) {
             if (worker->offset <= 0) decide(sim, worker);
@@ -214,7 +236,7 @@ void office_sim_update(Office_Sim *sim, float seconds) {
         if (worker->offset <= 0) decide(sim, worker);
         if (!worker->arrived) continue;
         if (worker->errand_count && worker->place == worker->errands[0].place) worker->errands[0].left -= seconds;
-        else if (worker->place == OFFICE_AT_DESK) worker->work_left = fmaxf(0, worker->work_left - seconds);
+        else if (worker->place == OFFICE_AT_DESK) worker->desk_left = fmaxf(0, worker->desk_left - seconds);
     }
 }
 
@@ -248,7 +270,7 @@ void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
     case AGENT_EVENT_BACKGROUND: errand.place = OFFICE_AT_SERVER_RACK; break;
     case AGENT_EVENT_ATTACH_PREVIEW: errand.place = OFFICE_AT_PRINTER; break;
     case AGENT_EVENT_WORK_TOOL:
-        worker->work_left = WORK_SECONDS;
+        worker->desk_left = DESK_IDLE_SECONDS;
         return;
     case AGENT_EVENT_ASK_USER:
         return;  // The summary shows how long the question is open.
@@ -268,6 +290,15 @@ void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
 
 bool office_worker_walking(const Office_Worker *worker) {
     return worker->offset > 0;
+}
+
+bool office_worker_thinking(const Office_Worker *worker) {
+    return only_thinks(worker) && worker->place == OFFICE_AT_LOUNGE && !office_worker_walking(worker);
+}
+
+bool office_worker_typing(const Office_Worker *worker) {
+    return office_worker_seated(worker) && !worker->info.waiting &&
+           (worker->info.busy || worker->desk_left > DESK_IDLE_SECONDS - TYPE_SECONDS);
 }
 
 bool office_worker_seated(const Office_Worker *worker) {
