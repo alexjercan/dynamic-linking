@@ -1,6 +1,7 @@
 #include "office_ui_clock.h"
 #include "office_cues.h"
 #include "office_sfx.h"
+#include "office_ui_window.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,7 +9,6 @@
 
 #define CLOCK_CASE_WIDTH 512
 #define CLOCK_RIM 24
-#define CLOSE_WIDTH 25
 #define GAP OFFICE_UI_PAD
 #define ACCOUNT_ROWS 28
 #define TAB_RULE 1
@@ -57,7 +57,10 @@ void office_clock_open(const char *notice, const char *resources) {
 }
 
 void office_clock_close(void) {
-    if (settings.open) office_settings_close();
+    if (settings.open) {
+        office_settings_close();
+        office_window_begin();
+    }
     settings.open = false;
     info = (Office_Clock_Info){0};
 }
@@ -248,6 +251,7 @@ static Rectangle scroll_body(Office_UI *ui, Rectangle clip, int height) {
 
 void office_clock_update(Office_UI *ui, Agent_Namespaces *spaces) {
     if (!settings.open) return;
+    office_window_begin();
     info = (Office_Clock_Info){0};
     int button = office_settings_button_height(ui), cell = ui->editing.cell_width;
     int room = room_height(ui), width = CLOCK_CASE_WIDTH - CLOCK_RIM;
@@ -262,11 +266,13 @@ void office_clock_update(Office_UI *ui, Agent_Namespaces *spaces) {
     Rectangle content = {box.screen.x + GAP, box.screen.y + GAP, box.screen.width - 2 * GAP, box.screen.height - 2 * GAP};
     info.area = box.outer;
 
-    int close_width = CLOSE_WIDTH;
-    info.close = (Rectangle){content.x + content.width - close_width, content.y, close_width, button};
-    bool close = office_ui_button(ui, CLOSE_LABEL, info.close, settings.accept);
+    Office_Window window = {.ui = ui, .accept = settings.accept};
+    float right = content.x + content.width;
+    int close_y = content.y + (button - office_ui_button_height(ui)) / 2;
+    info.close = office_window_from_right(&window, &right, close_y, CLOSE_LABEL);
+    bool close = office_window_button(&window, CLOSE_LABEL, info.close, true, OFFICE_BUTTON_PLAIN);
     office_ui_text(ui, TITLE, content.x, content.y + (button - ui->editing.line_height) / 2,
-                   ((int)content.width - close_width) / cell, office_theme()->heading);
+                   ((int)content.width - (int)info.close.width) / cell, office_theme()->heading);
     Rectangle tabs_area = {content.x, content.y + button + GAP, content.width, button};
     Office_Settings_Page next = show_tabs(ui, tabs_area);
     info.page = settings.page;
