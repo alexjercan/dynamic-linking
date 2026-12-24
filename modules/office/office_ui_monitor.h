@@ -2,6 +2,7 @@
 #define OFFICE_UI_MONITOR_H
 
 #include "office_sim.h"
+#include "office_tool.h"
 #include "office_ui.h"
 
 /* The computer on a desk. On a free desk it hires an agent. On a taken desk it shows the
@@ -13,6 +14,7 @@ typedef struct {
     const char *resources;  // Folder with the assets.
     /* Draw the face of an avatar, from 1. */
     void (*portrait)(uint32_t avatar, Rectangle area);
+    void (*icon)(Office_Icon icon, Rectangle area);
 } Office_Monitor_Host;
 
 /* Open the computer of a desk, from 1. */

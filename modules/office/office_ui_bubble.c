@@ -91,7 +91,6 @@ static bool chat_button(const Office_UI *ui, const char *label, Rectangle area, 
 
 static const Office_Chat_Style chat_style = {
     .text = ink, .muted = faded_ink, .strong = emphasis, .link = link_ink,
-    .good = soft_ink, .active = soft_ink, .failure = failure,
     .code = paper_shade, .rule = faded_ink, .thumb = soft_ink,
     .agent_fill = agent_fill, .agent_border = soft_ink,
     .user_fill = user_fill, .user_border = user_ink, .user_text = user_ink, .user_code = user_shade,

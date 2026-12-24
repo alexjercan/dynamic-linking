@@ -14,6 +14,8 @@
 #define KEY_FILE_PATH "file_path"
 #define KEY_FILE_PATH_CAMEL "filePath"
 #define KEY_PATTERN "pattern"
+#define AGY_KEY_COMMAND "CommandLine"
+#define AGY_KEY_PATH "Path"
 
 bool protocol_eq(const char *a, const char *b)
 {
@@ -176,6 +178,7 @@ const char *protocol_tool_preview(Json *input)
 {
     static const char *const keys[] = {
         KEY_COMMAND, KEY_FILE_PATH, KEY_FILE_PATH_CAMEL, KEY_PATH, KEY_QUERY, KEY_PATTERN, KEY_URL, KEY_DESCRIPTION,
+        AGY_KEY_COMMAND, AGY_KEY_PATH,
     };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
         const char *value = protocol_field(input, keys[i]);

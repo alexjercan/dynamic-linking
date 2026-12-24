@@ -25,7 +25,16 @@
     /* primary_text is also the text on danger_solid. */ \
     X(button) X(button_border) X(primary) X(primary_border) X(primary_text) \
     X(danger) X(danger_border) X(danger_text) X(danger_solid) \
-    X(led) X(scanline)
+    X(led) X(scanline) \
+    /* The terminal of an open tool call. */ \
+    X(term) X(term_text) X(term_strong) X(term_bar) \
+    X(diff_added) X(diff_added_text) X(diff_removed) X(diff_removed_text) X(diff_hunk) \
+    /* The card and the state of a tool call. */ \
+    X(tool) X(tool_hover) X(tool_border) X(tool_accent) \
+    X(ok) X(ok_border) X(ok_text) X(run) X(run_border) X(run_text) X(err) X(err_border) X(err_text) \
+    /* A message from another agent, and one to another agent. */ \
+    X(memo_in) X(memo_in_border) X(memo_in_head) X(memo_in_text) \
+    X(memo_out) X(memo_out_border) X(memo_out_head) X(memo_out_text)
 
 typedef struct {
     char id[OFFICE_THEME_ID_CAP], name[OFFICE_THEME_NAME_CAP];

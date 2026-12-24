@@ -2,27 +2,32 @@
 #define OFFICE_UI_CHAT_H
 
 #include "../agent/agent_manager.h"
+#include "office_tool.h"
 #include "office_ui.h"
 
 /* The conversation with one agent: the messages, the open question, and the text field. A window
- * of the Office owns the frame around it and gives the colors. Only one conversation is open at a
- * time. */
+ * of the Office owns the frame around it and gives the colors of the messages. The tool calls and the
+ * memos have the colors of the theme. Only one conversation is open at a time. */
 
 typedef enum { OFFICE_CHAT_BUTTON, OFFICE_CHAT_BUTTON_PRIMARY, OFFICE_CHAT_BUTTON_RECORDING } Office_Chat_Button;
 
 typedef struct {
     Color text, muted, strong, link;
-    Color good, active, failure;             // The states of a tool call. failure is also for errors.
     Color code, rule, thumb;
     Color agent_fill, agent_border;
     Color user_fill, user_border, user_text, user_code;
     Color field, field_border, field_active;
     Color card, card_border, card_text, card_hover, card_chosen;  // A question.
-    Color row_hover, added, removed;         // Tool calls and their changes to a file.
     bool work;         // Show tool calls, files, and messages between agents, and accept /btw.
     bool start_agent;  // Start the CLI of a stopped agent when its conversation opens.
     /* Draw a button. Returns true for a click. */
     bool (*button)(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind);
+    /* Only for work. */
+    void (*icon)(Office_Icon icon, Rectangle area);
+    /* Draw the face of the agent with this name. Returns false if there is none. */
+    bool (*portrait)(const char *name, Rectangle area);
+    /* Returns NULL if there is no such agent. */
+    const char *(*agent_name)(uint32_t id);
 } Office_Chat_Style;
 
 /* Load the unsent text of the agent. */
@@ -53,6 +58,7 @@ const char *office_chat_notice(void);
 /* What the last frame showed, for tests. */
 typedef struct {
     size_t messages, tools;    // tools counts all calls, also those that a closed group hides.
+    size_t memos;              // Messages between agents.
     int scroll, scroll_limit;  // Pixels above the newest message.
     uint32_t question, page;   // page is the visible item of the question.
     const char *notice;        // An error, or NULL.
@@ -61,7 +67,8 @@ typedef struct {
     Rectangle microphone, send;
     size_t row_count;
     struct {
-        const char *title;
+        const char *title;     // The name of the tool.
+        const char *label, *target;
         Rectangle area;
         bool open;
     } rows[OFFICE_CHAT_ROWS];  // Visible rows that open and close with a click.

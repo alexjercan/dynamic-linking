@@ -465,7 +465,7 @@ static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
 static bool send_tool_name(const char *name) {
     static const char *const names[] = {AGENT_MCP_SEND_TOOL,
         "mcp__" AGENT_MCP_NAME "__" AGENT_MCP_SEND_TOOL, "mcp_" AGENT_MCP_NAME "_" AGENT_MCP_SEND_TOOL,
-        AGENT_MCP_NAME "__" AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "_" AGENT_MCP_SEND_TOOL,
+        AGENT_MCP_NAME "__" AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "_" AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "-" AGENT_MCP_SEND_TOOL,
         AGENT_MCP_NAME "." AGENT_MCP_SEND_TOOL, AGENT_MCP_NAME "/" AGENT_MCP_SEND_TOOL,
     };
     if (!name) return false;

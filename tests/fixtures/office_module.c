@@ -48,6 +48,7 @@ static struct json_object *json_chat(void) {
     struct json_object *json = json_object_new_object(), *rows = json_object_new_array();
     json_object_object_add(json, "messages", json_object_new_int64((int64_t)chat.messages));
     json_object_object_add(json, "tools", json_object_new_int64((int64_t)chat.tools));
+    json_object_object_add(json, "memos", json_object_new_int64((int64_t)chat.memos));
     json_object_object_add(json, "scroll", json_object_new_int(chat.scroll));
     json_object_object_add(json, "scroll_limit", json_object_new_int(chat.scroll_limit));
     json_object_object_add(json, "question", json_object_new_int64(chat.question));
@@ -59,6 +60,8 @@ static struct json_object *json_chat(void) {
         Rectangle area = chat.rows[i].area;
         struct json_object *row = json_object_new_object();
         json_object_object_add(row, "title", json_object_new_string(chat.rows[i].title));
+        json_object_object_add(row, "label", json_object_new_string(chat.rows[i].label));
+        json_object_object_add(row, "target", json_object_new_string(chat.rows[i].target));
         json_object_object_add(row, "open", json_object_new_boolean(chat.rows[i].open));
         json_object_object_add(row, "x", json_object_new_int((int)(area.x + area.width / 2)));
         json_object_object_add(row, "y", json_object_new_int((int)(area.y + area.height / 2)));

@@ -23,6 +23,7 @@ typedef struct json_object Json;
 #define KEY_TOOL_CALL_ID "toolCallId"
 #define KEY_ARGS "args"
 #define KEY_COMMAND "command"
+#define MCP_TOOL_NAME_FORMAT "mcp__%s__%s"
 #define KEY_QUERY "query"
 #define KEY_URL "url"
 #define KEY_STATUS "status"

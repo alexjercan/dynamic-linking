@@ -208,9 +208,13 @@ See [Skills and prompts](#skills-and-prompts).
 **Activity.** The desk of an agent opens this page. It is the full conversation,
 as in Clanker, with the context use above it.
 
-- Each tool call is one row. Click it to read its input and output, and click
-  the text to copy it. Four or more calls in a row are one row that you can open.
-- Files, messages between agents, and `/btw` answers are here too.
+- Each tool call is one card with an icon, the kind of work, its target, and
+  `RUN`, `OK`, `ERR`, or `OFF` (stopped). Click it to open a terminal with the
+  result, and click the terminal to copy the text. A changed file is a diff, and
+  a to-do is a ticket. Four or more calls in a row are one card that you can open.
+- A message between agents is a memo. It is always open. `SENT` is from this
+  agent and `MEMO` is to it. Click it to copy the text.
+- Files and `/btw` answers are cards too.
 - The text field, **Mic**, the commands, and questions work as in the
   [chat bubble](#chat-bubble). `/btw` works only here.
 - **Cancel turn** is at the top while a turn is active, away from **Send**.
@@ -228,6 +232,9 @@ are away from the others.
 A module reload closes the computer. The unsent text of the chat is saved.
 Settings that you did not save are lost.
 
+`office_ui_chat.c` draws the cards and memos. `office_tool.c` chooses the icon,
+the words, and the text of a tool call in the same way for all harnesses. The
+icons are in `tool_icons.png`, in the order of `Office_Icon`.
 `office_ui_monitor.c` is the computer. `modules/agent/agent_options.c` has the
 harnesses and thinking levels, which the chat window also uses.
 
@@ -375,6 +382,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
@@ -383,9 +391,10 @@ The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
 the chat bubble with a fake recorder, and the fifth one checks the computer. These three use fake CLIs
 of all five harnesses. The sixth one checks the themes, the settings, and the
-names on the desks. The seventh one checks the whiteboard, the printer, and the
-server rack. The last one checks the standalone program, its folder
+names on the desks. The seventh one checks the tool cards, the to-do tickets, and
+the memos in every theme. The eighth one checks the whiteboard, the printer, and
+the server rack. The last one checks the standalone program, its folder
 window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last six tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last seven tests. This needs ImageMagick.

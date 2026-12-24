@@ -472,6 +472,24 @@ for line in sys.stdin:
                 if not early:
                     send(type="tool_execution_start", args=args, **frame)
                 send(type="tool_execution_end", result=report, isError=report.get("isError", False), **frame)
+        if request["message"] == "Use every tool":
+            def call(id, tool, args, isError=False, **result):
+                send(type="tool_execution_start", toolCallId=id, toolName=tool, args=args)
+                send(type="tool_execution_end", toolCallId=id, toolName=tool, isError=isError, result=result, durationMs=1200)
+            def clanker(id, tool, args):
+                call(id, f"mcp__clanker__{tool}", args, **clanker_call(tool, args))
+            def text(value):
+                return [{"type": "text", "text": value}]
+            own_id = clanker_call("list_agents", {})["structuredContent"]["self_id"]
+            call("read", "read", {"path": "modules/office/office_theme.c"}, content=text("#include <raylib.h>\n\nint main(void) {\n    return 0;\n}"))
+            call("edit", "edit", {"path": "modules/office/office.c"}, content=text("Edited"),
+                 details={"diff": "@@ -10,3 +10,3 @@\n int wide = 4;\n-int old_value = 1;\n+int new_value = 2;\n return wide;"})
+            call("bash", "bash", {"command": "make test-linux"}, isError=True, content=text("tests/test_chat.py failed\n\nCommand exited with code 2"))
+            clanker("create", "todo_create", {"title": "Draw the tool icons", "assigned_to": own_id, "status": "in_progress",
+                                              "description": "The icons need:\n\n- 16 x 16 pixels\n- `tool_icons.png` as the file"})
+            clanker("list", "todo_list", {})
+            clanker("job", "background_start", {"argv": ["sleep", "60"]})
+            call("other", "mcp__github__search_issues", {"query": "crash"}, content=text("No issues"))
         if request["message"] == "Make many calls":
             for i in range(5):
                 send(type="tool_execution_start", toolCallId=f"pi-many-{i}", toolName="bash", args={"command": f"echo {i}"})
@@ -664,6 +682,27 @@ for line in sys.stdin:
                     response = json.loads(sys.stdin.readline())
                     assert response["id"] == "permission"
                     assert response["result"]["outcome"]["outcome"] == "cancelled"
+                if params["prompt"][0]["text"] == "Use every tool":
+                    def call(id, title, raw_input, raw_output, content=()):
+                        for update in ({"sessionUpdate": "tool_call", "title": title, "status": "in_progress", "rawInput": raw_input},
+                                       {"sessionUpdate": "tool_call_update", "title": title, "status": "completed",
+                                        "rawOutput": raw_output, "content": list(content)}):
+                            send(jsonrpc="2.0", method="session/update", params={
+                                "sessionId": session_id, "update": {"toolCallId": id, **update}})
+                    if name == "agy":
+                        def clanker(id, tool, args):
+                            result = clanker_call(tool, args)["structuredContent"]
+                            call(id, "call_mcp_tool", {"ServerName": "clanker", "ToolName": tool, "Arguments": args}, json.dumps(result))
+                        call("agy-run", "run_command", {"CommandLine": "ls -l", "WaitMsBeforeAsync": 500},
+                             {"output": "Command exited with code 0.\r\nnotes.txt\r\n", "exit_code": 0})
+                        call("agy-write", "write_file", {"Path": "src/new.py", "Content": "print(1)\n"}, {},
+                             [{"type": "diff", "path": "src/new.py", "newText": "print(1)\n"}])
+                        clanker("agy-list", "todo_list", {})
+                        clanker("agy-send", "send_message", {"agent_id": 1, "message": "To-do #1 is **done**.\n\n- No files changed.\n- `make test` passed."})
+                    else:
+                        call("copilot-run", "Show the files", {"command": "ls -l"}, {"content": "notes.txt"})
+                        result = clanker_call("todo_list", {})["structuredContent"]
+                        call("copilot-list", "clanker-todo_list", {}, {"content": json.dumps(result), "structuredContent": result})
                 text = reply(params["prompt"][0]["text"])
                 if params["prompt"][0]["text"] == "First message":
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {

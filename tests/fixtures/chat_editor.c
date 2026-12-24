@@ -781,6 +781,9 @@ static void test_tool_reports(void) {
     expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"agy\",\"extra\":[{\"type\":\"diff\",\"path\":\"a.c\","
                        "\"oldText\":\"common\\nold\\ntail\\n\",\"newText\":\"common\\nnew\\ntail\\n\"}]}",
                        TOOL_EDIT, false, "", 1, 1, "--- a.c\n+++ a.c\n@@ -2,1 +2,1 @@\n-old\n+new\n");
+    expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"agy\",\"output\":{},\"extra\":[{\"type\":\"diff\",\"path\":\"new.py\","
+                       "\"newText\":\"one\\ntwo\\n\"}]}",
+                       TOOL_WRITE, false, "", 2, 0, "--- new.py\n+++ new.py\n@@ -0,0 +1,2 @@\n+one\n+two\n");
     expect_tool_report(TOOL_REPORT_PREFIX "{\"extra\":{\"oldText\":\"old1\\nkeep\\nold2\\n\",\"newText\":\"new1\\nkeep\\nnew2\\n\"}}",
                        TOOL_EDIT, false, "", 2, 2, "@@ -1,3 +1,3 @@\n-old1\n+new1\n keep\n-old2\n+new2\n");
     expect_tool_report(TOOL_REPORT_PREFIX "{\"provider\":\"pi\",\"output\":{\"structuredContent\":{\"exit_code\":0,"

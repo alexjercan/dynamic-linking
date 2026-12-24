@@ -55,6 +55,10 @@
 #define ACP_TOOL_UPDATE "tool_call_update"
 #define ACP_KEY_TITLE "title"
 #define ACP_KEY_RAW_INPUT "rawInput"
+#define AGY_MCP_TOOL "call_mcp_tool"
+#define AGY_KEY_SERVER "ServerName"
+#define AGY_KEY_TOOL "ToolName"
+#define AGY_KEY_ARGUMENTS "Arguments"
 #define ACP_KEY_RAW_OUTPUT "rawOutput"
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
@@ -183,9 +187,19 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
                 const char *status = protocol_field(update, KEY_STATUS);
                 Agent_Tool_State state = protocol_eq(status, TOOL_STATUS_COMPLETED) ? AGENT_TOOL_COMPLETE :
                                          protocol_eq(status, TOOL_STATUS_FAILED) ? AGENT_TOOL_FAILED : AGENT_TOOL_RUNNING;
-                Json *name = protocol_first_field(update, KEY_NAME, ACP_KEY_TITLE);
-                protocol_tool(p, protocol_field(update, KEY_TOOL_CALL_ID), protocol_str(name), state,
-                     protocol_first_field(update, ACP_KEY_RAW_INPUT, KEY_ARGS),
+                const char *name = protocol_str(protocol_first_field(update, KEY_NAME, ACP_KEY_TITLE));
+                Json *input = protocol_first_field(update, ACP_KEY_RAW_INPUT, KEY_ARGS);
+                char mcp_name[AGENT_TOOL_NAME_CAP];
+                if (protocol_eq(name, AGY_MCP_TOOL)) {
+                    // AGY calls every MCP tool through this one. Record the real tool.
+                    const char *server = protocol_field(input, AGY_KEY_SERVER), *tool = protocol_field(input, AGY_KEY_TOOL);
+                    if (protocol_present(server) && protocol_present(tool)) {
+                        snprintf(mcp_name, sizeof mcp_name, MCP_TOOL_NAME_FORMAT, server, tool);
+                        name = mcp_name;
+                        input = protocol_get(input, AGY_KEY_ARGUMENTS);
+                    } else if (protocol_eq(kind, ACP_TOOL_UPDATE)) name = NULL;  // Keep the name from the start of the call.
+                }
+                protocol_tool(p, protocol_field(update, KEY_TOOL_CALL_ID), name, state, input,
                      protocol_get(update, ACP_KEY_RAW_OUTPUT), protocol_get(update, KEY_CONTENT), NULL);
             } else if (p->phase == PROTOCOL_TURN && protocol_eq(kind, ACP_UPDATE_MESSAGE_CHUNK)) {
                 Json *content = protocol_get(update, KEY_CONTENT);

@@ -70,6 +70,7 @@ typedef enum {
     TEXTURE_DESK_NUMBERS,
     TEXTURE_BADGES,
     TEXTURE_BOX,
+    TEXTURE_TOOL_ICONS,
     TEXTURE_PROPS,
     TEXTURE_EMPLOYEES = TEXTURE_PROPS + OFFICE_PROP_KIND_COUNT,
     TEXTURE_COUNT = TEXTURE_EMPLOYEES + EMPLOYEE_COUNT,
@@ -124,6 +125,7 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_DESK_NUMBERS] = {OFFICE_ASSETS "desk_numbers.png", 16, 16, OFFICE_DESK_COUNT},
     [TEXTURE_BADGES] = {OFFICE_ASSETS "badges.png", 32, 32, BADGE_COUNT},
     [TEXTURE_BOX] = {OFFICE_ASSETS "box.png", 32, 32, 1},
+    [TEXTURE_TOOL_ICONS] = {OFFICE_ASSETS "tool_icons.png", OFFICE_ICON_SIZE, OFFICE_ICON_SIZE, OFFICE_ICON_COUNT},
     [TEXTURE_PROPS + OFFICE_DESK] = {OFFICE_ASSETS "desk.png", 96, 64, 3},
     [TEXTURE_PROPS + OFFICE_WHITEBOARD] = {OFFICE_ASSETS "whiteboard.png", 128, 64, 1},
     [TEXTURE_PROPS + OFFICE_SERVER_RACK] = {OFFICE_ASSETS "server_rack.png", 64, 64, 4},
@@ -457,7 +459,12 @@ static void draw_portrait(uint32_t avatar, Rectangle area) {
     DrawTexturePro(textures[TEXTURE_EMPLOYEES + avatar - 1], source, area, (Vector2){0}, 0, WHITE);
 }
 
-static const Office_Monitor_Host monitor_host = {OFFICE_RESOURCES, draw_portrait};
+static void draw_tool_icon(Office_Icon icon, Rectangle area) {
+    Rectangle source = {icon * OFFICE_ICON_SIZE, 0, OFFICE_ICON_SIZE, OFFICE_ICON_SIZE};
+    DrawTexturePro(textures[TEXTURE_TOOL_ICONS], source, area, (Vector2){0}, 0, WHITE);
+}
+
+static const Office_Monitor_Host monitor_host = {OFFICE_RESOURCES, draw_portrait, draw_tool_icon};
 
 static void open_monitor(uint32_t folder, uint32_t desk) {
     office_monitor_open(&monitor_host, state->spaces, folder, &state->sim, desk);

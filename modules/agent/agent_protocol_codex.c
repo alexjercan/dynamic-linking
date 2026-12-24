@@ -49,7 +49,7 @@
 #define CODEX_SHELL_TOOL_NAME "bash"
 #define CODEX_PATCH_TOOL_NAME "apply_patch"
 #define CODEX_SEARCH_TOOL_NAME "web_search"
-#define CODEX_MCP_TOOL_NAME_FORMAT "mcp__%s__%s"
+#define CODEX_COMMAND_ACTIONS "commandActions"
 #define CODEX_FAILED "failed"
 #define CODEX_DECLINED "declined"
 #define CODEX_IS_ERROR "isError"
@@ -164,7 +164,11 @@ static void codex_tool(Agent_Protocol *p, Json *item, const char *kind, bool com
     aids_string_builder_init(&mcp_name);
     if (protocol_eq(kind, CODEX_COMMAND_ITEM)) {
         name = CODEX_SHELL_TOOL_NAME;
-        preview = protocol_field(item, KEY_COMMAND);
+        // The command has the path of the shell before it. One action has only the text that the agent wrote.
+        Json *actions = protocol_get(item, CODEX_COMMAND_ACTIONS);
+        if (json_object_is_type(actions, json_type_array) && json_object_array_length(actions) == 1)
+            preview = protocol_field(json_object_array_get_idx(actions, 0), KEY_COMMAND);
+        if (!protocol_present(preview)) preview = protocol_field(item, KEY_COMMAND);
         output = protocol_get(item, CODEX_COMMAND_OUTPUT);
         extra = item;
     } else if (protocol_eq(kind, CODEX_FILE_ITEM)) {
@@ -173,7 +177,7 @@ static void codex_tool(Agent_Protocol *p, Json *item, const char *kind, bool com
     } else if (protocol_eq(kind, CODEX_MCP_ITEM)) {
         const char *server = protocol_field(item, CODEX_SERVER), *name_only = protocol_field(item, CODEX_TOOL);
         if (protocol_present(server) && protocol_present(name_only) &&
-            aids_string_builder_append(&mcp_name, CODEX_MCP_TOOL_NAME_FORMAT, server, name_only) == AIDS_OK &&
+            aids_string_builder_append(&mcp_name, MCP_TOOL_NAME_FORMAT, server, name_only) == AIDS_OK &&
             aids_string_builder_appendc(&mcp_name, '\0') == AIDS_OK)
             name = (const char *)mcp_name.items.items;
         input = protocol_get(item, CODEX_ARGUMENTS);

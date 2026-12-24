@@ -75,7 +75,7 @@ static Aids_String_Slice line_at(Aids_String_Slice text, size_t *at) {
 
 const char *chat_todo_tool(Aids_String_Slice name) {
     static const char *const prefixes[] = {"mcp__" AGENT_MCP_NAME "__", "mcp_" AGENT_MCP_NAME "_",
-        AGENT_MCP_NAME "__", AGENT_MCP_NAME "_", AGENT_MCP_NAME ".", AGENT_MCP_NAME "/"};
+        AGENT_MCP_NAME "__", AGENT_MCP_NAME "_", AGENT_MCP_NAME "-", AGENT_MCP_NAME ".", AGENT_MCP_NAME "/"};
     static const char *const tools[] = {TODO_CREATE_TOOL, TODO_LIST_TOOL, TODO_GET_TOOL, TODO_CLAIM_TOOL,
                                        TODO_UPDATE_TOOL, TODO_DELETE_TOOL};
     for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; ++i) if (starts(name, prefixes[i])) {
@@ -114,12 +114,12 @@ bool chat_clanker_tool(Aids_String_Slice name) {
 
 Tool_Icon chat_tool_icon(Aids_String_Slice name) {
     if (chat_todo_tool(name)) return TOOL_TODO;
-    if (starts(name, "mcp_") || starts(name, "MCP ") || starts(name, AGENT_MCP_NAME "_") ||
+    if (starts(name, "mcp_") || starts(name, "MCP ") || starts(name, AGENT_MCP_NAME "_") || starts(name, AGENT_MCP_NAME "-") ||
         starts(name, AGENT_MCP_NAME ".") || starts(name, AGENT_MCP_NAME "/")) return TOOL_MCP;
     for (size_t i = 0; i < sizeof clanker_tools / sizeof *clanker_tools; ++i)
         if (name.len == strlen(clanker_tools[i]) && starts(name, clanker_tools[i])) return TOOL_MCP;
     static const struct { const char *word; Tool_Icon icon; } words[] = {
-        {"read", TOOL_READ}, {"view", TOOL_READ}, {"open", TOOL_READ}, {"edit", TOOL_EDIT},
+        {"read", TOOL_READ}, {"view", TOOL_READ}, {"viewing", TOOL_READ}, {"open", TOOL_READ}, {"edit", TOOL_EDIT},
         {"apply", TOOL_EDIT}, {"patch", TOOL_EDIT}, {"multiedit", TOOL_EDIT}, {"replace", TOOL_EDIT},
         {"bash", TOOL_SHELL}, {"shell", TOOL_SHELL}, {"terminal", TOOL_SHELL}, {"execute", TOOL_SHELL},
         {"run", TOOL_SHELL}, {"search", TOOL_SEARCH}, {"grep", TOOL_SEARCH}, {"glob", TOOL_SEARCH},
@@ -375,6 +375,9 @@ static bool try_diff(Aids_String_Builder *out, Json *obj, Tool_Display *display)
     if (json_object_is_type(hunks, json_type_array) && json_object_array_length(hunks))
         return structured_patch(out, hunks, display);
     const char *old = field(obj, KEY_OLD_TEXT), *new = field(obj, KEY_NEW_TEXT);
+    // An ACP diff of a new file has no old text.
+    const char *type = field(obj, KEY_TYPE);
+    if (!old && new && type && strcmp(type, KEY_DIFF) == 0) old = "";
     if (!old || !new) { old = field(obj, KEY_OLD_STRING); new = field(obj, KEY_NEW_STRING); }
     if (old && new) {
         const char *path = field(obj, KEY_PATH);

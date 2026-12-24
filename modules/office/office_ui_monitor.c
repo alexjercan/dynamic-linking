@@ -47,6 +47,7 @@ typedef struct {
 static struct {
     uint32_t desk, agent, folder;  // A zero desk means closed. A zero agent means hiring.
     const Office_Monitor_Host *host;
+    const Office_Sim *sim;         // Only during an update.
     Page page;
     bool accept;  // This frame takes input. False in the frame that opened the computer.
     bool fresh;
@@ -705,20 +706,33 @@ static void draw_context(const Office_UI *ui, const Agent_Summary *agent, Rectan
     text(ui, value, (Rectangle){row.x + row.width - value_width, row.y, value_width, row.height}, office_theme()->text);
 }
 
+static bool draw_face(const char *name, Rectangle area) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *agent = &monitor.sim->workers[i].info;
+        if (!agent->id || strcmp(agent->name, name) != 0) continue;
+        monitor.host->portrait(agent->avatar, area);
+        return true;
+    }
+    return false;
+}
+
+static const char *agent_name(uint32_t id) {
+    const Office_Worker *worker = office_sim_worker(monitor.sim, id);
+    return worker != NULL ? worker->info.name : NULL;
+}
+
 /* The conversation looks like the rest of the computer. */
 static Office_Chat_Style chat_style(void) {
     const Office_Theme *theme = office_theme();
     return (Office_Chat_Style){
         .text = theme->text, .muted = theme->muted, .strong = theme->heading, .link = theme->border_active,
-        .good = theme->led, .active = theme->heading, .failure = theme->danger_border,
         .code = theme->screen, .rule = theme->border, .thumb = theme->border,
         .agent_fill = theme->panel, .agent_border = theme->border,
         .user_fill = theme->accent, .user_border = theme->accent_border, .user_text = theme->accent_text, .user_code = theme->screen,
         .field = theme->input, .field_border = theme->border, .field_active = theme->border_active,
         .card = theme->panel, .card_border = theme->accent_border, .card_text = theme->text,
         .card_hover = theme->button, .card_chosen = theme->accent,
-        .row_hover = theme->panel, .added = theme->led, .removed = theme->danger_border,
-        .work = true, .button = chat_button,
+        .work = true, .button = chat_button, .icon = monitor.host->icon, .portrait = draw_face, .agent_name = agent_name,
     };
 }
 
@@ -830,6 +844,7 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
         return;
     }
     const Agent_Summary *agent = worker ? &worker->info : NULL;
+    monitor.sim = sim;
     monitor.accept = !monitor.fresh;
     info.control_count = 0;
     info.agent = monitor.agent;

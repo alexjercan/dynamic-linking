@@ -763,6 +763,82 @@ def speech(dots):
     return c
 
 
+def tool_icons():
+    """The icons of the tool calls, in the order of Office_Icon in office_tool.h."""
+    size = 16
+    icons = [Canvas(size, size) for _ in range(11)]
+    read, write, terminal, search, board, rack, print_, network, gear, memo, aside = icons
+    read.rect(3, 1, 8, 14, WHITE)
+    read.rect(11, 4, 2, 11, WHITE)
+    read.rect(11, 3, 1, 1, STEEL_LIGHT)
+    read.rect(9, 1, 1, 4, STEEL)
+    read.rect(9, 4, 4, 1, STEEL)
+    for y, width in ((6, 6), (8, 6), (10, 4), (12, 6)):
+        read.rect(5, y, width, 1, BLUE)
+    write.rounded(1, 1, 14, 14, BLUE)
+    write.rect(4, 1, 8, 5, STEEL_LIGHT)
+    write.rect(9, 2, 2, 3, DARK)
+    write.rect(3, 8, 10, 7, WHITE)
+    write.rect(5, 10, 6, 1, STEEL)
+    write.rect(5, 12, 6, 1, STEEL)
+    terminal.rounded(1, 2, 14, 12, STEEL)
+    terminal.rect(2, 4, 12, 9, DARKER)
+    for x, y in ((4, 6), (5, 7), (6, 8), (5, 9), (4, 10)):
+        terminal.dot(x, y, GREEN_LIGHT)
+    terminal.rect(8, 10, 4, 1, GREEN_LIGHT)
+    search.ellipse(1, 1, 10, 10, STEEL)
+    search.ellipse(3, 3, 6, 6, BLUE_LIGHT)
+    search.rect(4, 4, 2, 1, WHITE)
+    for step in range(5):
+        search.rect(9 + step, 9 + step, 2, 2, WOOD)
+    board.rect(1, 2, 14, 10, WOOD)
+    board.rect(2, 3, 12, 8, WHITE)
+    for y, color in ((4, GREEN), (6, YELLOW), (8, RED)):
+        board.rect(3, y, 2, 1, color)
+        board.rect(6, y, 6, 1, STEEL_DARK)
+    board.rect(4, 12, 2, 3, WOOD_DARK)
+    board.rect(10, 12, 2, 3, WOOD_DARK)
+    rack.rect(2, 1, 12, 14, STEEL_DARK)
+    for y, color in ((2, GREEN_LIGHT), (6, GREEN_LIGHT), (10, YELLOW)):
+        rack.rect(3, y, 10, 3, DARKER)
+        rack.dot(4, y + 1, color)
+        rack.dot(6, y + 1, CYAN)
+        rack.rect(8, y + 1, 4, 1, STEEL)
+    print_.rect(4, 1, 8, 5, WHITE)
+    print_.rect(5, 3, 6, 1, STEEL)
+    print_.rounded(1, 6, 14, 6, STEEL_LIGHT)
+    print_.rect(2, 9, 12, 1, STEEL_DARK)
+    print_.dot(12, 7, GREEN)
+    print_.rect(4, 10, 8, 5, WHITE)
+    print_.rect(5, 12, 6, 1, BLUE)
+    network.rect(7, 5, 2, 4, STEEL)
+    network.rect(3, 8, 10, 2, STEEL)
+    network.rect(5, 1, 6, 5, BLUE)
+    network.rect(6, 2, 4, 3, BLUE_LIGHT)
+    for x in (1, 10):
+        network.rect(x, 10, 5, 4, GREEN)
+        network.rect(x + 1, 11, 3, 2, GREEN_LIGHT)
+    gear.rect(6, 1, 4, 14, STEEL)
+    gear.rect(1, 6, 14, 4, STEEL)
+    for x, y in ((3, 3), (11, 3), (3, 11), (11, 11)):
+        gear.rect(x, y, 2, 2, STEEL)
+    gear.ellipse(3, 3, 10, 10, STEEL_LIGHT)
+    gear.ellipse(6, 6, 4, 4, DARK)
+    memo.rect(1, 3, 14, 10, PAPER)
+    for step in range(6):
+        memo.dot(2 + step, 4 + step, STEEL_DARK)
+        memo.dot(13 - step, 4 + step, STEEL_DARK)
+    memo.rect(1, 12, 14, 1, STEEL)
+    aside.rounded(1, 2, 14, 9, WHITE)
+    aside.rect(4, 11, 3, 1, WHITE)
+    aside.rect(4, 12, 2, 1, WHITE)
+    for x in (4, 7, 10):
+        aside.rect(x, 6, 2, 2, BLUE)
+    for icon in icons:
+        icon.outline()
+    return sheet(icons)
+
+
 def assets():
     result = {
         "room.png": room_tiles(),
@@ -784,6 +860,7 @@ def assets():
         "sofa.png": sofa(),
         "coffee_table.png": coffee_table(),
         "box.png": box(),
+        "tool_icons.png": tool_icons(),
         "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3))]),
     }
     for index, employee in enumerate(EMPLOYEES, 1):
