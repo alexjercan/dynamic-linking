@@ -5317,14 +5317,6 @@ static const char *job_label(Background_State state) {
     return labels[state];
 }
 
-static void job_duration(char *text, size_t cap, int64_t ms) {
-    if (ms < 0) { *text = 0; return; }
-    int64_t seconds = ms / 1000;
-    if (seconds >= 3600) snprintf(text, cap, "%" PRId64 "h %02" PRId64 "m", seconds / 3600, seconds / 60 % 60);
-    else if (seconds >= 60) snprintf(text, cap, "%" PRId64 "m %02" PRId64 "s", seconds / 60, seconds % 60);
-    else snprintf(text, cap, "%" PRId64 ".%" PRId64 "s", seconds, ms / 100 % 10);
-}
-
 static Job_Panel *find_job_panel(void) {
     Job_Panel *panels = (Job_Panel *)job_panels.items;
     for (size_t i = 0; i < job_panels.count; ++i)
@@ -5361,8 +5353,8 @@ static Job_Details *job_detail_slot(Job_Panel *panel, uint32_t id, bool create) 
 }
 
 static bool job_detail_header(const Background_Job_View *j, Aids_String_Builder *out) {
-    char duration[32];
-    job_duration(duration, sizeof duration, j->duration_ms);
+    char duration[BACKGROUND_DURATION_CAP];
+    background_duration(duration, sizeof duration, j->duration_ms);
     return aids_string_builder_append(out, "%s\n%s", j->command, job_label(j->state)) == AIDS_OK &&
            (!*duration || aids_string_builder_append(out, " | %s", duration) == AIDS_OK) &&
            (!j->has_exit_code || aids_string_builder_append(out, " | Exit code %d", j->exit_code) == AIDS_OK) &&
@@ -5579,8 +5571,8 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
                                  stop ? error_color : action_hit ? clanker_gruber.text : clanker_gruber.muted);
         }
         right = (int)action.x - TOOL_ROW_PAD;
-        char duration[32];
-        job_duration(duration, sizeof duration, j.duration_ms);
+        char duration[BACKGROUND_DURATION_CAP];
+        background_duration(duration, sizeof duration, j.duration_ms);
         label(duration, right - text_width(duration, SMALL_TEXT_SIZE), cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
         right -= duration_width + TOOL_ROW_PAD;
         const char *state = job_label(j.state);

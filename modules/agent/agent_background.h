@@ -23,6 +23,7 @@ typedef struct Background_Pool {
 #define BACKGROUND_DELETED_KEY "deleted"
 #define BACKGROUND_OUTPUT_TOOL "background_output"
 #define BACKGROUND_NOTICE_CAP 256
+#define BACKGROUND_DURATION_CAP 32
 #define BACKGROUND_TOOL_NAME "Background job"
 #define BACKGROUND_EXIT_DETAIL "Exit code " // The detail of a notice, before the number.
 
@@ -52,6 +53,8 @@ typedef struct {
 const Background_Job *background_first(const Background_Pool *);
 const Background_Job *background_next(const Background_Job *);
 Background_Job_View background_job_view(const Background_Job *, int64_t now);
+// Writes a duration as "12.3s", "5m 00s", or "1h 05m". The text is empty when the process did not start.
+void background_duration(char *text, size_t cap, int64_t ms);
 bool background_append_output(const Background_Job *, Aids_String_Builder *);
 const char *background_remove(Background_Pool *, uint32_t id);
 const char *background_stop(Background_Pool *, uint32_t id);

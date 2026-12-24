@@ -282,6 +282,14 @@ const Background_Job *background_next(const Background_Job *job) {
     return visible_job(job->next);
 }
 
+void background_duration(char *text, size_t cap, int64_t ms) {
+    if (ms < 0) { *text = 0; return; }
+    int64_t seconds = ms / MS_PER_SECOND;
+    if (seconds >= 3600) snprintf(text, cap, "%" PRId64 "h %02" PRId64 "m", seconds / 3600, seconds / 60 % 60);
+    else if (seconds >= 60) snprintf(text, cap, "%" PRId64 "m %02" PRId64 "s", seconds / 60, seconds % 60);
+    else snprintf(text, cap, "%" PRId64 ".%" PRId64 "s", seconds, ms / 100 % 10);
+}
+
 Background_Job_View background_job_view(const Background_Job *job, int64_t now) {
     Background_State state;
     if (job->process) {

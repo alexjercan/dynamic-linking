@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 from tempfile import TemporaryDirectory
@@ -229,6 +230,11 @@ def test_rack(office, clients):
     press(office, STOP)
     shown(office, "stopped job", lambda state: controls(state, DELETE) and not controls(state, STOP))
     assert ada.tool(BACKGROUND_LIST, {})["jobs"][0]["state"] == "cancelled"
+    close(office)
+    office.clear(RACK)
+    lines = tooltip(office, RACK, "Ada, stopped")
+    assert any(re.match(r"Ada, stopped, \d+\.\ds: ", line) for line in lines), lines
+    open_prop(office, RACK, "Server rack")
     press(office, DELETE)
     shown(office, "empty rack", lambda state: not controls(state, "Job"))
     close(office)

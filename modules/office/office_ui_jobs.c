@@ -5,7 +5,6 @@
 #include "office_theme.h"
 #include "office_tooltip.h"
 
-#include <inttypes.h>
 #include <string.h>
 
 #define LIST_PERCENT 52
@@ -76,11 +75,17 @@ static Color job_color(const Background_Job_View *view) {
     return ok ? office_theme()->led : office_theme()->danger_border;
 }
 
+/* The state and the duration. A job that did not start has only a state. */
+static const char *progress(const Background_Job_View *view) {
+    char duration[BACKGROUND_DURATION_CAP];
+    background_duration(duration, sizeof duration, view->duration_ms);
+    return TextFormat("%s%s%s", office_job_state(view->state), *duration ? " " : "", duration);
+}
+
 static const char *describe(const Row *row) {
-    int64_t seconds = row->view.duration_ms > 0 ? row->view.duration_ms / 1000 : 0;
     return row->view.has_exit_code
-        ? TextFormat("#%u %s %" PRId64 "s, exit code %d", row->view.id, office_job_state(row->view.state), seconds, row->view.exit_code)
-        : TextFormat("#%u %s %" PRId64 "s", row->view.id, office_job_state(row->view.state), seconds);
+        ? TextFormat("#%u %s, exit code %d", row->view.id, progress(&row->view), row->view.exit_code)
+        : TextFormat("#%u %s", row->view.id, progress(&row->view));
 }
 
 static bool read_output(const Row *row) {
@@ -150,8 +155,7 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
         Rectangle text = {owner.x + owner.width + cell, row.y, row.x + row.width - owner.x - owner.width - 2 * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
         office_window_text(window, job->agent->name, owner, i == selected ? color : office_theme()->muted);
-        int64_t seconds = job->view.duration_ms > 0 ? job->view.duration_ms / 1000 : 0;
-        office_window_text(window, TextFormat("%s %" PRId64 "s  %s", office_job_state(job->view.state), seconds, job->view.command), text, color);
+        office_window_text(window, TextFormat("%s  %s", progress(&job->view), job->view.command), text, color);
         // A job that already stops has no button.
         if ((!running || job->view.state == BACKGROUND_RUNNING) &&
             office_window_row_button(window, running ? STOP : DELETE, job->view.command, button)) act_on = job;

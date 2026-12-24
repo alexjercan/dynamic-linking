@@ -160,9 +160,10 @@ static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
                     continue;
                 }
                 ++shown;
-                int64_t seconds = view.duration_ms > 0 ? view.duration_ms / 1000 : 0;
-                line(tooltip, pass == 0 ? office_theme()->text : office_theme()->muted, "%s, %s, %" PRId64 "s: %s",
-                     agent->name, office_job_state(view.state), seconds, view.command);
+                char duration[BACKGROUND_DURATION_CAP];
+                background_duration(duration, sizeof duration, view.duration_ms);
+                line(tooltip, pass == 0 ? office_theme()->text : office_theme()->muted, "%s, %s%s%s: %s",
+                     agent->name, office_job_state(view.state), *duration ? ", " : "", duration, view.command);
             }
         }
     }

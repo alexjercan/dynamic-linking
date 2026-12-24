@@ -385,8 +385,9 @@ file or change the chat. If the agent presents the file again, it is back in the
 list.
 
 **Server rack.** The background jobs of all agents, active ones first, with
-their live output. **Stop** ends a job. **Delete** removes a finished job from
-the list of its agent.
+their live output. The time of a job looks like `12.3s`, `5m 00s`, or `1h 05m`.
+A job that did not start shows no time. **Stop** ends a job. **Delete** removes
+a finished job from the list of its agent.
 
 The buttons that remove or stop something are red, at the right end of each row,
 and solid red under the mouse. A click in the gap next to them does nothing.

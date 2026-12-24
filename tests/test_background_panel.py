@@ -6,8 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from test_chat import ADD_FOLDER, CANCEL, CREATE, GET, PROMPT, chat_window, request, until
+from test_chat import ADD_FOLDER, CANCEL, CREATE, GET, PROMPT, chat_window, package_flags, request, until
 from test_mcp import BACKGROUND_LIST, BACKGROUND_OUTPUT, BACKGROUND_START, CREATE_AGENT, Mcp, PI
+from test_reload import FIXTURES, ROOT
 from test_workspace import CONFIGS, start
 
 
@@ -174,8 +175,20 @@ def test_panel(work, display, state_home):
               "completion still reaches chat after removing the panel entry")
 
 
+def test_duration(work):
+    program = work / "build/test-background-duration"
+    subprocess.run([
+        "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address",
+        FIXTURES / "background_duration.c", ROOT / "modules/agent/agent_background.c",
+        ROOT / "modules/agent/platform_process_linux.c", ROOT / "modules/agent/platform_file_linux.c",
+        "-o", program, *package_flags(work, "json-c", "gio-2.0"),
+    ], check=True)
+    subprocess.run([program], check=True)
+
+
 def main():
     with chat_window() as (work, display, state_home):
+        test_duration(work)
         test_panel(work, display, state_home)
     print("PASS: background panel ownership, live updates, expansion, scroll, confirmed stop, failure, and removal")
 
