@@ -1233,6 +1233,14 @@ static bool launch_cli(Agent *a) {
     return false;
 }
 
+/* A stopped agent only shows its transcript. The next prompt or message resumes its session. */
+static void rest_agent(Agent *a) {
+    a->start_on_select = false;
+    if (!a->info.running) return;
+    stop_agent(a);
+    status(a, AGENT_STATUS_STOPPED);
+}
+
 static bool start_agent(Agent *a) {
     bool started = launch_cli(a);
     a->info.failed = !started;
@@ -1795,10 +1803,14 @@ const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t tar
     if (!to) error = UNKNOWN_AGENT;
     else if (from == to) error = "Send messages to another agent";
     else if (manager->office && !tree_neighbors(from, to)) error = OFFICE_TREE_MESSAGES;
-    else if (!to->info.running && !to->question.id) error = "Destination agent is not running";
     else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
     else if (manager->last_message == UINT32_MAX) error = MESSAGE_ID_LIMIT;
     else if (to->messages.count >= AGENT_MCP_QUEUE_LIMIT) error = MESSAGE_QUEUE_FULL;
+    else if (!to->info.running && !to->question.id) {
+        // The queue waits until the session of the stopped agent is ready.
+        if (to->history_failed) error = HISTORY_ERROR;
+        else if (!start_agent(to)) error = to->status;
+    }
     return queue_message(from, to, 0, target, text, reply_to, message_id, error);
 }
 
@@ -2143,6 +2155,9 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         }
     } else if (r->command == AGENT_EDIT) {
         error = edit_agent(a, r);
+    } else if (r->command == AGENT_STOP) {
+        if (r->id == AGENT_SELECTED_ID || !a) error = UNKNOWN_AGENT;
+        else rest_agent(a);
     } else if (r->command == AGENT_MOVE_AGENT) {
         error = move_agent(manager, r->id, r->before);
         id = *selected;
@@ -2213,8 +2228,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         }
     } else error = "Unknown command";
     Agent **items = (Agent **)agents->items;
-    // Editing any agent leaves the selected agent and its visible transcript unchanged.
-    if (r->command == AGENT_EDIT) {
+    // Editing or stopping any agent leaves the selected agent and its visible transcript unchanged.
+    if (r->command == AGENT_EDIT || r->command == AGENT_STOP) {
         id = *selected;
         a = find_agent(agents, id);
     }
@@ -3610,7 +3625,7 @@ static const char *ask_btw(Agent_Namespaces *spaces, uint32_t project, Agent *a,
 
 static bool folder_command(uint32_t command) {
     return command == AGENT_CLOSE_FOLDER || command == AGENT_STOP_CLOSE_FOLDER || command == AGENT_MOVE_FOLDER ||
-           command == AGENT_TOGGLE_FOLDER;
+           command == AGENT_TOGGLE_FOLDER || command == AGENT_STOP_FOLDER;
 }
 
 static void namespace_select(Agent_Namespaces *spaces, uint32_t id) {
@@ -3642,6 +3657,13 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     } else if (request->command == AGENT_CLOSE_FOLDER || request->command == AGENT_STOP_CLOSE_FOLDER) {
         error = namespace_close(spaces, folder, id, request->command == AGENT_STOP_CLOSE_FOLDER);
         snapshot = true;
+    } else if (request->command == AGENT_STOP_FOLDER) {
+        if (!folder || folder->closed) error = "Folder is not open.";
+        else if (folder->manager) {
+            Agent **items = (Agent **)folder->manager->agents.items;
+            for (size_t i = 0; i < folder->manager->agents.count; ++i) rest_agent(items[i]);
+        }
+        snapshot = true;
     } else if (request->command == AGENT_MOVE_FOLDER) {
         error = folder && !folder->closed ? namespace_move(spaces, id, request->before) : "Folder is not open.";
         snapshot = true;
@@ -3660,7 +3682,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
         snapshot = id != spaces->active;
         scoped.command = AGENT_LIST;
         if (error) scoped.id = AGENT_SELECTED_ID;
-    } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE ||
+    } else if (id != spaces->active && (request->command == AGENT_EDIT || request->command == AGENT_DELETE || request->command == AGENT_STOP ||
                                         request->command == AGENT_TOGGLE_TREE || request->command == AGENT_MOVE_AGENT)) {
         Agent_Reply action = {0};
         handle(folder->manager, &scoped, &action);

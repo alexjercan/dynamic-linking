@@ -95,7 +95,7 @@ def test_project_editor(work, display, state_home):
 
             # An idle project also requires confirmation.
             click(929, 232)
-            click(402, 425)
+            click(489, 425)
             assert not entries()[1].get("closed")
             click(670, 368)
             until(lambda: entries()[1].get("closed"), "confirmed idle project closure")
@@ -115,13 +115,13 @@ def test_project_editor(work, display, state_home):
             assert not request(build, CLOSE_FOLDER, namespace_id=1).ok
 
             click(929, 115)
-            click(402, 425)
+            click(489, 425)
             click(266, 368)
             assert list_agents().count == 3 and list_agents().agent(leaf).busy
             assert not entries()[0].get("closed")
             assert leaf_client.agents(leaf)[leaf]["parent_id"] == child
 
-            click(402, 425)  # Cancel returned to Edit Project.
+            click(489, 425)  # Cancel returned to Edit Project.
             click(670, 368)
             until(lambda: entries()[0].get("closed"), "confirmed folder closure")
             empty = list_agents()

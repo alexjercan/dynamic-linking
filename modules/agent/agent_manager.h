@@ -140,6 +140,8 @@ enum Agent_Command {
     AGENT_MOVE_AGENT, // Move id before its sibling `before` in namespace_id.
     AGENT_RESET, // Clear the conversation and start a fresh provider session.
     AGENT_BTW, // Ask a temporary copy of the session. Allowed in every turn state.
+    AGENT_STOP, // End the CLI process of id. The next prompt or message resumes its session.
+    AGENT_STOP_FOLDER, // AGENT_STOP for each agent of namespace_id. The folder stays open.
 };
 
 enum Agent_Turn_State {

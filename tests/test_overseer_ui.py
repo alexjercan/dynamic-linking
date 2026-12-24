@@ -12,7 +12,7 @@ from test_workspace import CONFIGS, start
 TEMPLATE = Path(__file__).parents[1] / "assets/prompts/clanker.md"
 CLANKER_Y = 76  # Row center, between the Projects title and the first project.
 DOTS_X = 929
-DELETE_X, FOOTER_Y = 300, 545  # Where Edit Agent has its Delete button.
+DELETE_X, FOOTER_Y = 388, 545  # Where Edit Agent has its Delete button.
 
 
 def screenshot(ui, name):

@@ -143,8 +143,9 @@ the header for its full path. Agents run in their folder, not in the Clanker
 launch directory.
 
 Use the three dots on a folder header to open it in your file manager, copy its
-absolute path, or close the folder. **Close Folder** hides the entire tree. If
-any agents in that folder are running, Clanker asks before stopping them. If
+absolute path, stop its agents, or close the folder. **Close Folder** hides
+the entire tree. If any agents in that folder are running, Clanker asks before
+stopping them. If
 the folder contains the selected agent, closing it clears the chat selection.
 Closed folders stay hidden after restart. Add the same folder again to restore
 its agents, hierarchy, and conversations. Closing a folder does not delete its
@@ -186,6 +187,14 @@ click **Delete**, then confirm with **Delete Agent**. Stop the agent's current
 turn or wait for it to finish before deleting it. If the agent has workers,
 this also stops and deletes every descendant, including workers that are
 still running or hidden in a collapsed subtree.
+
+To free the memory of an agent that you do not need now, click the three dots
+on its card, then click **Stop**. This ends the CLI process and interrupts the
+current turn. The chat, session, settings, to-dos, and background jobs stay.
+**Stop All** in **Edit Project** does this for each agent of the project, and
+the project stays open. Click a stopped agent to read its chat. A prompt or a
+message from another agent starts it again in the same session. A stop is not
+saved: after a restart of Clanker, a click on the agent starts it.
 
 The module passes the selected model and thinking settings to the CLI without
 substituting other values. It starts Claude Code with

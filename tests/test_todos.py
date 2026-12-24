@@ -202,7 +202,7 @@ def test_todos(work, display, state_home):
         click(929, 193)  # Edit Worker.
         key("ctrl+a")
         xdo("type", "--delay", "45", "Renamed Worker")
-        click(300, 545)  # Open confirmation.
+        click(388, 545)  # Open confirmation.
         key("Return")  # Require an explicit click on Delete Agent.
         assert agents()[worker_id] == b"Worker" and child_id in agents()
         click(266, 368)  # Cancel confirmation and restore the draft.
@@ -210,7 +210,7 @@ def test_todos(work, display, state_home):
         until(lambda: agents().get(worker_id) == b"Renamed Worker", "save the agent draft after cancelling deletion")
 
         click(929, 193)
-        click(300, 545)
+        click(388, 545)
         click(681, 368)  # Confirm deletion of Worker and its child.
         until(lambda: not {worker_id, child_id} & agents().keys(), "confirm agent subtree deletion")
         assert "assigned_to" not in todo(root, deepest) and todo(root, deepest)["status"] == "completed"

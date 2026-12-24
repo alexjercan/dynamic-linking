@@ -2519,28 +2519,41 @@ static bool action_button(Rectangle box, const char *text, bool enabled, Button_
     return click(hover);
 }
 
-typedef struct { bool cancel, submit, remove; } Editor_Actions;
+typedef struct { bool cancel, stop, remove, submit; } Editor_Actions;
+
+/* The buttons from left to right are Cancel, stop, remove, and submit. NULL hides a button. */
+typedef struct {
+    const char *submit, *remove, *stop;
+    Button_Style style; // Of submit.
+    bool ready, can_stop;
+} Editor_Footer;
 
 static int editor_footer_height(int bottom) {
     return bottom < 500 ? 44 : 64;
 }
 
-static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, const char *submit_text,
-                                         Button_Style style, const char *remove_text, bool accept, bool ready) {
+static Editor_Actions draw_editor_footer(Rectangle dialog, int bottom, bool accept, Editor_Footer info) {
     int footer = editor_footer_height(bottom);
     int height = bottom < 500 ? 30 : 38;
     int edge = (int)(dialog.y + dialog.height) - footer;
     int y = edge + (footer - height) / 2;
     int left = (int)dialog.x + DIALOG_PADDING, right = (int)(dialog.x + dialog.width) - DIALOG_PADDING;
-    int width = 80, gap = 8, submit_width = text_width(submit_text, BUTTON_TEXT_SIZE) + 30;
+    int width = 80, gap = 8, submit_width = text_width(info.submit, BUTTON_TEXT_SIZE) + 30;
     DrawRectangle((int)dialog.x + 1, edge, (int)dialog.width - 2, footer - 1, clanker_gruber.bg);
     DrawLine((int)dialog.x, edge, (int)(dialog.x + dialog.width) - 1, edge, clanker_gruber.border);
-    Editor_Actions result;
+    Editor_Actions result = {0};
     result.cancel = action_button((Rectangle){left, y, width, height}, "Cancel", accept, BUTTON_NORMAL);
     result.submit = action_button((Rectangle){right - submit_width, y, submit_width, height},
-                                  submit_text, accept && ready, style);
-    result.remove = remove_text && action_button((Rectangle){left + width + gap, y, width, height},
-                                                 remove_text, accept, BUTTON_DANGER);
+                                  info.submit, accept && info.ready, info.style);
+    if (info.stop) {
+        left += width + gap;
+        result.stop = action_button((Rectangle){left, y, width, height}, info.stop,
+                                    accept && info.can_stop, BUTTON_NORMAL);
+    }
+    if (info.remove) {
+        left += width + gap;
+        result.remove = action_button((Rectangle){left, y, width, height}, info.remove, accept, BUTTON_DANGER);
+    }
     return result;
 }
 
@@ -2614,7 +2627,8 @@ static Editor_Actions draw_editor_confirmation(int bottom, bool accept, Editor_C
                  info.affects_subtree ? error_color : clanker_gruber.muted);
     if (info.error && *info.error)
         fitted_label(info.error, left, y + dialog_pixels(105, scale), inner, SMALL_TEXT_SIZE, error_color);
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, info.button, BUTTON_DANGER, NULL, accept, info.ready);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, accept, (Editor_Footer){
+        .submit = info.button, .style = BUTTON_DANGER, .ready = info.ready});
     buttons.cancel |= accept && ui_key_pressed(KEY_ESCAPE);
     return buttons;
 }
@@ -3439,14 +3453,19 @@ static void draw_editor(int bottom, bool accept_input) {
     }
     const char *submit_text = agent_editor.id ? "Save Changes" : overseer ? "Start Clanker" : "Create Agent";
     bool can_submit = manager && (agent_editor.id || (!unavailable && has_models));
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, submit_text,
-        BUTTON_PRIMARY, agent_editor.id && !overseer ? "Delete" : NULL, controls, can_submit);
+    const Agent_Summary *agent = agent_editor.id ? project_agent(agent_editor.namespace_id, agent_editor.id) : NULL;
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, controls, (Editor_Footer){
+        .submit = submit_text, .style = BUTTON_PRIMARY, .ready = can_submit,
+        .remove = agent_editor.id && !overseer ? "Delete" : NULL,
+        .stop = agent_editor.id ? "Stop" : NULL, .can_stop = agent && agent->running});
     DrawRectangleLinesEx((Rectangle){x, y, w, height}, 1, clanker_gruber.border);
     if (agent_editor.menu != NO_MENU) {
         draw_dropdown(agent_editor.menu == HARNESS_MENU ? harness :
                       agent_editor.menu == TEMPLATE_MENU ? templates : model, menu_open, bottom);
     } else if (closed || buttons.cancel) {
         close_editor();
+    } else if (buttons.stop) {
+        if (queue_action(AGENT_STOP, agent_editor.id)) queued.namespace_id = agent_editor.namespace_id;
     } else if (buttons.remove) {
         agent_editor.confirm_delete = true;
         notice = NULL;
@@ -4102,11 +4121,14 @@ static void draw_project_editor(int bottom, bool accept_input) {
     if (notice)
         fitted_label(notice, left, y + height - footer - metrics.pad_bottom / 2 - SMALL_TEXT_SIZE / 2,
                      inner, SMALL_TEXT_SIZE, clanker_gruber.muted);
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, "Save Changes", BUTTON_INACTIVE_PRIMARY,
-                                                "Close", accept, false);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, accept, (Editor_Footer){
+        .submit = "Save Changes", .style = BUTTON_INACTIVE_PRIMARY, .remove = "Close",
+        .stop = "Stop All", .can_stop = folder.running > 0});
     DrawRectangleLinesEx(dialog, 1, clanker_gruber.border);
     if (closed || buttons.cancel || (accept && ui_key_pressed(KEY_ESCAPE))) close_project_editor();
-    else if (buttons.remove) {
+    else if (buttons.stop) {
+        if (queue_action(AGENT_STOP_FOLDER, 0)) queued.namespace_id = project_editor.id;
+    } else if (buttons.remove) {
         project_editor.confirm_close = true;
         notice = NULL;
     }
@@ -5672,8 +5694,9 @@ static void draw_todo_editor(int bottom, bool accept) {
         DrawRectangle(left, bar_y, inner * (int)task->completed / (int)task->leaves, 3, green_color);
     }
 
-    Editor_Actions buttons = draw_editor_footer(dialog, bottom, edit ? "Save Changes" : "Add",
-                                                BUTTON_PRIMARY, edit ? "Delete" : NULL, controls, true);
+    Editor_Actions buttons = draw_editor_footer(dialog, bottom, controls, (Editor_Footer){
+        .submit = edit ? "Save Changes" : "Add", .style = BUTTON_PRIMARY,
+        .remove = edit ? "Delete" : NULL, .ready = true});
     if (todo_editor.error[0])
         fitted_label(todo_editor.error, left, y + body - SMALL_TEXT_SIZE / 2, inner, SMALL_TEXT_SIZE, error_color);
 
