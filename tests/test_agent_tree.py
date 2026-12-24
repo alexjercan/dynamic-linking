@@ -25,6 +25,8 @@ def test_tree(work, display, state_home):
     def create(name, namespace=1):
         reply = request(build, CREATE, name=name, namespace_id=namespace, **CONFIGS["pi"])
         assert reply.ok and reply.namespace_id == namespace and reply.agent(reply.id).parent_id == 0
+        # Its launch is then in the log before the launch of the next agent.
+        until(lambda: request(build, GET, reply.id, namespace_id=namespace).status == b"Ready", "agent ready")
         return reply.id
 
     def spawn(caller, name):

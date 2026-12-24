@@ -24,13 +24,18 @@ def reaped(pid):
     return not Path(f"/proc/{pid}").exists()
 
 
+def create_ready(build, name):
+    """Create an agent in the first folder. Its launch is in the log before the launch of the next agent."""
+    # A reopened folder is not selected, so name it in each request.
+    agent = request(build, CREATE, name=name, namespace_id=1, **CONFIGS["pi"]).id
+    until(lambda: request(build, GET, agent, namespace_id=1).status == b"Ready", "agent ready")
+    return agent
+
+
 def running_folder(build):
     start_index = launch_count(build)
-    # The reopened folder is not selected, so name it in each request.
-    first = request(build, CREATE, name=b"First", namespace_id=1, **CONFIGS["pi"]).id
-    second = request(build, CREATE, name=b"Second", namespace_id=1, **CONFIGS["pi"]).id
-    for agent in (first, second):
-        until(lambda: request(build, GET, agent, namespace_id=1).status == b"Ready", "agent ready")
+    for name in (b"First", b"Second"):
+        create_ready(build, name)
     pids = provider_pids(build, start_index)
     assert len(pids) == 2 and not any(map(reaped, pids)), pids
     return pids

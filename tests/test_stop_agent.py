@@ -10,7 +10,7 @@ from test_chat import (
     ADD_FOLDER, CREATE, EDIT, GET, LIST, PROMPT, STOP, STOP_FOLDER, chat_window, launches, prepare_chat_workspace,
     prompt, request, session_open, until,
 )
-from test_folder_close import provider_pids, reaped
+from test_folder_close import create_ready, provider_pids, reaped
 from test_mcp import PI_HOLD, SEND, Mcp
 from test_overseer import NAME, OVERSEER, overseer, ready
 from test_overseer_status import HARNESSES
@@ -82,9 +82,7 @@ def test_buttons(work, display, state_home):
         request(build, GET)  # The app has created its private state directories.
         (state_home / "clanker/overseer/cwd/build").mkdir()  # For the fake CLI records.
         ui = Sidebar(build, display)
-        first, second = (request(build, CREATE, name=name, **CONFIGS["pi"]).id for name in (b"First", b"Second"))
-        for id in (first, second):
-            until(lambda: request(build, GET, id).status == b"Ready", "agent ready")
+        first, second = (create_ready(build, name) for name in (b"First", b"Second"))
         assert request(build, ADD_FOLDER, prompt=os.fsencode(extra)).ok
         other = request(build, CREATE, name=b"Other", namespace_id=2, **CONFIGS["pi"]).id
         until(lambda: request(build, GET, other, namespace_id=2).status == b"Ready", "other project ready")
