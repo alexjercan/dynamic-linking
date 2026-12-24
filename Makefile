@@ -68,10 +68,17 @@ WINDOWS_SHARE = build/windows/share/clanker
 
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
-LINUX_TESTS = test_reload test_loader_ui test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
+OFFICE_MODULE = modules/office/office.c
+OFFICE_SRC = modules/office/office_map.c
+OFFICE_ART = $(sort $(wildcard assets/office/*.png))
+OFFICE_WATCH = $(OFFICE_SRC) modules/office/office_map.h $(LOADER_HDR) $(OFFICE_ART)
+OFFICE_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) -fPIC -shared -Wl,-z,defs
+OFFICE_REGISTER = register $(OFFICE_MODULE) $(OFFICE_WATCH) -- $(CC) $(OFFICE_FLAGS) $(LDFLAGS) {source} $(OFFICE_SRC) -o {output} $(RAYLIB_LIBS) -lm
+
+LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
-.PHONY: all extensions extension-zips run chat-register test-linux test-chat-editor
+.PHONY: all extensions extension-zips run chat-register run-office office-register office-assets test-linux test-chat-editor
 all: build/clanker
 
 run: all
@@ -79,6 +86,15 @@ run: all
 
 chat-register:
 	@printf '%s\n' '$(CHAT_REGISTER)'
+
+run-office: all
+	printf '%s\n' '$(OFFICE_REGISTER)' | ./build/clanker
+
+office-register:
+	@printf '%s\n' '$(OFFICE_REGISTER)'
+
+office-assets:
+	python3 modules/office/gen_assets.py
 
 test-linux: test-chat-editor
 	@set -e; for test in $(LINUX_TESTS); do python3 tests/$$test.py; done
