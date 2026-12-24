@@ -172,7 +172,7 @@ static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
 }
 
 void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
-                         const Office_Sim *sim, const Office_Prop *prop) {
+                         const Office_Sim *sim, const Office_Prop *prop, int seconds) {
     const Todo_Tree *todos = agent_namespaces_todos(spaces, folder);
     switch (prop->kind) {
     case OFFICE_DESK: desk(tooltip, spaces, folder, todos, &sim->workers[prop->number - 1], prop->number); break;
@@ -180,6 +180,7 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
     case OFFICE_SERVER_RACK: server_rack(tooltip, spaces, folder, sim); break;
     case OFFICE_CLOCK:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
+        line(tooltip, office_theme()->text, "%02d:%02d", seconds / 3600, seconds / 60 % 60);
         line(tooltip, office_theme()->muted, "Click for the settings");
         break;
     case OFFICE_COFFEE_TABLE:

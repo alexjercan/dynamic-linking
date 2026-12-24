@@ -63,7 +63,7 @@ WINDOWS_SHARE = build/windows/share/clanker
 
 OFFICE_MODULE = modules/office/office.c
 # The office runs the agent manager and the text parts of the chat window.
-OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip tool ui_bubble ui_chat ui_monitor ui_folder recent theme ui_clock ui_settings ui_voice ui_paper ui_toast ui_window ui_props ui_todos ui_files ui_jobs ui_coffee sfx cues)
+OFFICE_UI = $(addprefix modules/office/office_,map light sim ui tooltip tool ui_bubble ui_chat ui_monitor ui_folder recent theme ui_clock ui_settings ui_voice ui_paper ui_toast ui_window ui_props ui_todos ui_files ui_jobs ui_coffee sfx cues)
 OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript file settings) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT)) modules/agent/connection_probe.c
 OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/sfx/*.wav assets/office/themes/*.json))
@@ -99,7 +99,7 @@ DEPFILES = $(sort $(patsubst %.o,%.d,$(CHAT_OBJ) $(OFFICE_OBJ) $(BROWSER_HOST_OB
     build/windows/obj/projects/clanker/main.o $(patsubst %.c,build/obj/%.o,$(RELOAD_SOURCE))))
 
 LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_toast test_office_monitor test_office_tools test_office_results test_office_theme test_office_settings test_office_sfx test_office_cues test_office_props test_office_coffee test_office_directory test_office_browser test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_stop_agent test_voice_send test_file_preview test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_toast test_office_monitor test_office_tools test_office_results test_office_theme test_office_light test_office_settings test_office_sfx test_office_cues test_office_props test_office_coffee test_office_directory test_office_browser test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_stop_agent test_voice_send test_file_preview test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register office-register office-assets test-linux test-chat-editor
 all: build/linker

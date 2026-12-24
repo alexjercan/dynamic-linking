@@ -8,6 +8,7 @@
 #include "office_recent.h"
 #include "office_sfx.h"
 #include "office_sim.h"
+#include "office_light.h"
 #include "office_theme.h"
 #include "office_tooltip.h"
 #include "office_ui_bubble.h"
@@ -21,6 +22,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <rlgl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -67,12 +69,23 @@
 #define BOX_CARRY_RISE 3
 #define BOX_BEHIND_RISE 12  // The body hides a lower box.
 #define BOX_SIDE 7
+/* The clock, in room pixels. The hands turn around the center of its sheet. */
+#define CLOCK_CENTER_X 15
+#define CLOCK_CENTER_Y 16
+#define CLOCK_RADIUS 10
+#define HOUR_HAND 5
+#define MINUTE_HAND 8
+#define HOUR_COLOR ((Color){52, 54, 72, 255})
+#define MINUTE_COLOR ((Color){208, 72, 72, 255})
 
 typedef enum {
     TEXTURE_ROOM,
     TEXTURE_RUG_WORK,
     TEXTURE_RUG_LOUNGE,
     TEXTURE_LIGHT,
+    TEXTURE_GLOW_LAMP,
+    TEXTURE_GLOW_SCREEN,
+    TEXTURE_GLOW_RACK,
     TEXTURE_CHAIR,
     TEXTURE_DESK_NUMBERS,
     TEXTURE_BADGES,
@@ -92,6 +105,9 @@ typedef enum {
     ROOM_WALL_BOTTOM,
     ROOM_TILE_COUNT,
 } Room_Tile;
+
+/* Frames of the lamp sheet. */
+typedef enum { LAMP_OFF, LAMP_ON, LAMP_FRAME_COUNT } Lamp_Frame;
 
 /* Frames of the badge sheet. */
 typedef enum {
@@ -131,6 +147,9 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_RUG_WORK] = {OFFICE_ASSETS "rug_work.png", 32, 96, 3},
     [TEXTURE_RUG_LOUNGE] = {OFFICE_ASSETS "rug_lounge.png", 32, 96, 3},
     [TEXTURE_LIGHT] = {OFFICE_ASSETS "light.png", 96, 96, 1},
+    [TEXTURE_GLOW_LAMP] = {OFFICE_ASSETS "glow_lamp.png", 300, 260, 1},
+    [TEXTURE_GLOW_SCREEN] = {OFFICE_ASSETS "glow_screen.png", 112, 84, 1},
+    [TEXTURE_GLOW_RACK] = {OFFICE_ASSETS "glow_rack.png", 90, 80, 1},
     [TEXTURE_CHAIR] = {OFFICE_ASSETS "chair.png", 32, 32, 1},
     [TEXTURE_DESK_NUMBERS] = {OFFICE_ASSETS "desk_numbers.png", 16, 16, OFFICE_DESK_COUNT},
     [TEXTURE_BADGES] = {OFFICE_ASSETS "badges.png", 32, 32, BADGE_COUNT},
@@ -146,8 +165,8 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_PROPS + OFFICE_SOFA] = {OFFICE_ASSETS "sofa.png", 96, 64, 1},
     [TEXTURE_PROPS + OFFICE_COFFEE_TABLE] = {OFFICE_ASSETS "coffee_table.png", 64, 32, 1},
     [TEXTURE_PROPS + OFFICE_PLANT] = {OFFICE_ASSETS "plant.png", 32, 64, 1},
-    [TEXTURE_PROPS + OFFICE_LAMP] = {OFFICE_ASSETS "lamp.png", 32, 64, 1},
-    [TEXTURE_PROPS + OFFICE_WINDOW] = {OFFICE_ASSETS "window.png", 64, 64, 1},
+    [TEXTURE_PROPS + OFFICE_LAMP] = {OFFICE_ASSETS "lamp.png", 32, 64, LAMP_FRAME_COUNT},
+    [TEXTURE_PROPS + OFFICE_WINDOW] = {OFFICE_ASSETS "window.png", 64, 64, OFFICE_LOOK_COUNT},
     [TEXTURE_PROPS + OFFICE_CLOCK] = {OFFICE_ASSETS "clock.png", 32, 32, 1},
     [TEXTURE_EMPLOYEES] = EMPLOYEE_SHEET(1), EMPLOYEE_SHEET(2), EMPLOYEE_SHEET(3),
     EMPLOYEE_SHEET(4), EMPLOYEE_SHEET(5), EMPLOYEE_SHEET(6), EMPLOYEE_SHEET(7), EMPLOYEE_SHEET(8),
@@ -167,6 +186,16 @@ static const char *office_error;
 static bool standalone;
 static Office_Tooltip tooltip;  // Of this frame.
 static Texture2D textures[TEXTURE_COUNT];
+static int clock_time;       // Of this frame, in seconds after midnight.
+static Office_Light light;   // Of this frame.
+/* The light of the whole room at 1x. Drawn again only when what it shows changes. */
+static struct {
+    RenderTexture2D target;
+    bool drawn;
+    Color tint;
+    unsigned char lamps;
+    unsigned screens;  // One bit for each desk.
+} layer;
 static bool tried_textures;
 static const char *failed_asset;
 static bool tried_themes, restored_settings, previewed_settings;
@@ -178,6 +207,9 @@ static void unload_textures(void) {
         if (textures[i].id != 0) UnloadTexture(textures[i]);
         textures[i] = (Texture2D){0};
     }
+    if (layer.target.id != 0) UnloadRenderTexture(layer.target);
+    layer.target = (RenderTexture2D){0};
+    layer.drawn = false;
 }
 
 /* Save the unsent text, close all windows, and stop the agents. */
@@ -223,6 +255,13 @@ static void load_textures(void) {
         }
         SetTextureFilter(textures[i], TEXTURE_FILTER_POINT);
     }
+    layer.target = LoadRenderTexture(OFFICE_WIDTH, OFFICE_HEIGHT);
+    if (layer.target.id == 0) {
+        TraceLog(LOG_ERROR, "OFFICE: Could not create the light layer");
+        failed_asset = "the light layer";
+        unload_textures();
+        return;
+    }
     TraceLog(LOG_INFO, "OFFICE: Loaded %d images", TEXTURE_COUNT);
 }
 
@@ -232,9 +271,13 @@ static void draw_part(Office_View view, Texture_Id id, Rectangle source, int x, 
     DrawTexturePro(textures[id], source, target, (Vector2){0}, 0, tint);
 }
 
-static void draw_frame(Office_View view, Texture_Id id, int frame, int x, int y) {
+static void draw_tinted(Office_View view, Texture_Id id, int frame, int x, int y, Color tint) {
     const Sheet *sheet = &sheets[id];
-    draw_part(view, id, (Rectangle){frame * sheet->width, 0, sheet->width, sheet->height}, x, y, WHITE);
+    draw_part(view, id, (Rectangle){frame * sheet->width, 0, sheet->width, sheet->height}, x, y, tint);
+}
+
+static void draw_frame(Office_View view, Texture_Id id, int frame, int x, int y) {
+    draw_tinted(view, id, frame, x, y, WHITE);
 }
 
 static int rug_slice(int offset, int length) {
@@ -321,14 +364,47 @@ static void draw_nameplate(const Office_UI *ui, Office_View view, const Office_P
     office_ui_text(ui, name, (int)plate->x + pad, (int)plate->y + ui->border, columns, office_theme()->text);
 }
 
-static void draw_prop(const Office_UI *ui, Office_View view, const Office_Prop *prop) {
-    draw_frame(view, TEXTURE_PROPS + prop->kind, prop_frame(prop),
-               prop->sprite.x * OFFICE_TILE_SIZE, prop->sprite.y * OFFICE_TILE_SIZE);
-    if (prop->kind == OFFICE_DESK) {
+/* After the light, so that the names are easy to read at night. */
+static void draw_nameplates(const Office_UI *ui, Office_View view) {
+    size_t count;
+    const Office_Prop *props = office_map_props(&count);
+    for (size_t i = 0; i < count; ++i) {
+        if (props[i].kind != OFFICE_DESK) continue;
+        nameplates[props[i].number - 1] = (Rectangle){0};
+        if (state->sim.workers[props[i].number - 1].info.id) draw_nameplate(ui, view, &props[i]);
+    }
+}
+
+/* Whole room pixels, like the art. */
+static void draw_hand(Office_View view, int x, int y, float angle, int length, Color color) {
+    for (int i = 0; i <= length; ++i)
+        DrawRectangleRec(office_view_rectangle(view, (Rectangle){
+            x + lroundf(i * sinf(angle * DEG2RAD)), y - lroundf(i * cosf(angle * DEG2RAD)), 1, 1}), color);
+}
+
+static void draw_prop(Office_View view, const Office_Prop *prop) {
+    Texture_Id id = TEXTURE_PROPS + prop->kind;
+    int x = prop->sprite.x * OFFICE_TILE_SIZE, y = prop->sprite.y * OFFICE_TILE_SIZE;
+    switch (prop->kind) {
+    case OFFICE_WINDOW:
+        draw_frame(view, id, light.from, x, y);
+        draw_tinted(view, id, light.to, x, y, Fade(WHITE, light.fade));
+        break;
+    case OFFICE_LAMP:
+        draw_frame(view, id, LAMP_OFF, x, y);
+        draw_tinted(view, id, LAMP_ON, x, y, (Color){255, 255, 255, light.lamps});
+        break;
+    case OFFICE_CLOCK:
+        draw_frame(view, id, 0, x, y);
+        draw_hand(view, x + CLOCK_CENTER_X, y + CLOCK_CENTER_Y, office_light_minute_angle(clock_time), MINUTE_HAND, MINUTE_COLOR);
+        draw_hand(view, x + CLOCK_CENTER_X, y + CLOCK_CENTER_Y, office_light_hour_angle(clock_time), HOUR_HAND, HOUR_COLOR);
+        break;
+    case OFFICE_DESK:
+        draw_frame(view, id, prop_frame(prop), x, y);
         draw_frame(view, TEXTURE_DESK_NUMBERS, prop->number - 1, prop->base.x * OFFICE_TILE_SIZE + 10,
                    prop->base.y * OFFICE_TILE_SIZE + 9);
-        nameplates[prop->number - 1] = (Rectangle){0};
-        if (state->sim.workers[prop->number - 1].info.id) draw_nameplate(ui, view, prop);
+        break;
+    default: draw_frame(view, id, prop_frame(prop), x, y);
     }
 }
 
@@ -399,26 +475,92 @@ static void draw_leaver(Office_View view, const Office_Leaver *leaver) {
 }
 
 static void draw_lights(Office_View view) {
+    if (light.lamps == 0) return;
     size_t count;
     const Office_Prop *props = office_map_props(&count);
     for (size_t i = 0; i < count; ++i) {
         if (props[i].kind != OFFICE_LAMP) continue;
         // Center the pool of light on the foot of the lamp.
-        const Sheet *light = &sheets[TEXTURE_LIGHT];
-        draw_frame(view, TEXTURE_LIGHT, 0,
-                   props[i].base.x * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - light->width) / 2,
-                   props[i].base.y * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - light->height) / 2);
+        const Sheet *pool = &sheets[TEXTURE_LIGHT];
+        draw_tinted(view, TEXTURE_LIGHT, 0,
+                    props[i].base.x * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - pool->width) / 2,
+                    props[i].base.y * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - pool->height) / 2,
+                    (Color){255, 255, 255, light.lamps});
     }
 }
 
+static void add_glow(Office_View view, Texture_Id id, int center_x, int center_y, Color strength) {
+    draw_tinted(view, id, 0, center_x - sheets[id].width / 2, center_y - sheets[id].height / 2, strength);
+}
+
+/* The light of one prop: its glow, and the parts that shine and so keep their full color. */
+static void add_prop_light(Office_View view, const Office_Prop *prop, Color strength) {
+    int x = prop->sprite.x * OFFICE_TILE_SIZE, y = prop->sprite.y * OFFICE_TILE_SIZE;
+    switch (prop->kind) {
+    case OFFICE_WINDOW:
+        DrawRectangle(x + 7, y + 14, 50, 32, WHITE);
+        break;
+    case OFFICE_CLOCK:
+        DrawCircle(x + CLOCK_CENTER_X, y + CLOCK_CENTER_Y, CLOCK_RADIUS, strength);
+        break;
+    case OFFICE_LAMP:
+        add_glow(view, TEXTURE_GLOW_LAMP, x + 16, y + 34, strength);
+        DrawRectangle(x + 7, y + 9, 18, 16, strength);
+        break;
+    case OFFICE_SERVER_RACK:
+        add_glow(view, TEXTURE_GLOW_RACK, x + 32, y + 40, strength);
+        break;
+    case OFFICE_DESK:
+        if (!(layer.screens >> (prop->number - 1) & 1)) break;
+        add_glow(view, TEXTURE_GLOW_SCREEN, x + 48, y + 28, strength);
+        DrawRectangle(x + 32, y + 8, 32, 19, WHITE);
+        break;
+    default: break;
+    }
+}
+
+static void update_layer(void) {
+    unsigned screens = 0;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        if (office_worker_seated(&state->sim.workers[i])) screens |= 1u << i;
+    if (layer.drawn && ColorIsEqual(layer.tint, light.tint) && layer.lamps == light.lamps && layer.screens == screens) return;
+    layer.drawn = true;
+    layer.tint = light.tint;
+    layer.lamps = light.lamps;
+    layer.screens = screens;
+    size_t count;
+    const Office_Prop *props = office_map_props(&count);
+    const Office_View room = {.scale = 1};
+    BeginTextureMode(layer.target);
+    ClearBackground(light.tint);
+    // Add each light without a hard limit, so that lights that overlap keep their color.
+    rlSetBlendFactors(RL_ONE_MINUS_DST_COLOR, RL_ONE, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM);
+    for (size_t i = 0; i < count; ++i)
+        add_prop_light(room, &props[i], (Color){light.lamps, light.lamps, light.lamps, 255});
+    EndBlendMode();
+    EndTextureMode();
+}
+
+/* Multiply the room by its light. By day there is nothing to do. */
+static void draw_layer(Office_View view) {
+    if (light.lamps == 0 && ColorIsEqual(light.tint, WHITE)) return;
+    update_layer();
+    BeginBlendMode(BLEND_MULTIPLIED);
+    // A render texture is upside down.
+    DrawTexturePro(layer.target.texture, (Rectangle){0, 0, OFFICE_WIDTH, -OFFICE_HEIGHT},
+                   office_view_rectangle(view, (Rectangle){0, 0, OFFICE_WIDTH, OFFICE_HEIGHT}), (Vector2){0}, 0, WHITE);
+    EndBlendMode();
+}
+
 /* Draw row by row from the back, so that employees walk behind and in front of the props. */
-static void draw_room(const Office_UI *ui, Office_View view) {
+static void draw_room(Office_View view) {
     size_t count, seats, next = 0;
     const Office_Prop *props = office_map_props(&count);
     const Office_Spot *desks = office_map_spots(OFFICE_ZONE_DESKS, &seats);
     for (int bottom = 1; bottom <= OFFICE_HEIGHT; ++bottom) {
         for (; next < count && (props[next].sprite.y + props[next].sprite.height) * OFFICE_TILE_SIZE <= bottom; ++next)
-            draw_prop(ui, view, &props[next]);
+            draw_prop(view, &props[next]);
         for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
             if ((desks[i].tile.y + 1) * OFFICE_TILE_SIZE == bottom && !office_worker_seated(&state->sim.workers[i]))
                 draw_chair(view, i);
@@ -556,7 +698,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     } else if (prop != NULL) {
         DrawRectangleLinesEx(office_view_area(view, prop->sprite), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
-        office_tooltip_prop(&tooltip, state->spaces, folder, &state->sim, prop);
+        office_tooltip_prop(&tooltip, state->spaces, folder, &state->sim, prop, clock_time);
     }
     if (!ui_mouse_pressed(MOUSE_BUTTON_LEFT)) return;
     uint32_t clicked = worker != NULL ? worker->info.id : 0;
@@ -717,9 +859,13 @@ static void update_office(float delta_seconds) {
         const char *problem = office_clock_restore(state->spaces);
         if (problem != NULL) office_clock_open(problem, OFFICE_RESOURCES);
     }
+    clock_time = office_light_now();
+    light = office_light_at(clock_time);
     draw_ground(view);
     draw_lights(view);
-    draw_room(ui, view);
+    draw_room(view);
+    draw_layer(view);
+    draw_nameplates(ui, view);
     handle_keys();
     handle_mouse(ui, view);
     drop_read_toasts();

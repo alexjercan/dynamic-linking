@@ -56,6 +56,27 @@ and props.
 A plate on the monitor of each taken desk shows the name of its agent. A name
 longer than 16 characters is cut.
 
+### Light and time
+
+The light of the room follows the local time of the computer. It also follows a
+change of the system time or the time zone. There is no setting for it.
+
+| Look | Starts at | Lamps |
+| --- | --- | --- |
+| Morning | 06:00 | Off |
+| Day | 09:00 | Off. The room has its plain colors. |
+| Evening | 17:00 | On |
+| Night | 21:00 | On |
+
+Each look fades in over 1.5 hours. The sky in the windows and the lamps fade too.
+The hands of the clock on the wall show the time.
+
+`office_light.c` has the times, the colors, and the angles of the hands.
+`office.c` draws the lights into one texture and multiplies the room by it. It
+draws the texture again only when the light changes or an employee sits down or
+stands up. Names, badges, popups, tooltips, and windows are drawn after the light,
+so they keep their colors.
+
 ## Building directory
 
 Click the door to go to another office. The building directory has the recent
@@ -229,7 +250,8 @@ window. `office_tooltip.c` writes the text.
 | Desk | The agent, its state, its current to-do, its jobs, and its context use |
 | Server rack | Background jobs of all agents, active ones first |
 | Employee | Name, state, boss, harness, model, and thinking level |
-| Printer, clock, door | What a click opens |
+| Printer, door | What a click opens |
+| Clock | The time, and what a click opens |
 | Coffee table | How many agents answered in the last meeting, and what a click opens |
 | Other prop | Name |
 
@@ -624,6 +646,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_toast.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_light.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sfx.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_results.py
@@ -642,6 +665,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 | `test_office_toast` | The popups |
 | `test_office_monitor` | The computer |
 | `test_office_theme` | The themes, the settings, and the names on the desks |
+| `test_office_light` | The light and the clock at fixed times, a time zone change, a reload, and another folder |
 | `test_office_settings` | The clock tabs, account probes, dictation and model settings, and process cleanup |
 | `test_office_sfx` | The sound player, without a window |
 | `test_office_tools` | The tool cards, the to-do tickets, and the memos in every theme |
@@ -653,6 +677,9 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 
 The tests of the employees, the bubble, the popups, the computer, the cards, and
 the coffee table use fake CLIs of all five harnesses.
+
+The tests of the window stop the time at 12:00. To set another time, write `HH:MM`
+to `build/office-time` in the folder of the test.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
 `OFFICE_SIM_SCREENSHOT_DIR` for the other window tests. This needs ImageMagick.

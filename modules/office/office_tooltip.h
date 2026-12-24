@@ -26,8 +26,9 @@ const char *office_job_state(Background_State state);
 
 void office_tooltip_agent(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
                           const Office_Sim *sim, const Office_Worker *worker);
+/* seconds is the time of day, for the clock. */
 void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
-                         const Office_Sim *sim, const Office_Prop *prop);
+                         const Office_Sim *sim, const Office_Prop *prop, int seconds);
 /* Draw next to a screen point and stay inside the window. */
 void office_tooltip_draw(const Office_UI *ui, Office_Tooltip *tooltip, Vector2 at);
 

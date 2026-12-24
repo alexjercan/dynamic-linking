@@ -506,19 +506,45 @@ def whiteboard():
     return c
 
 
-def window():
+MORNING, DAY, EVENING, NIGHT = range(4)
+# High sky, low sky, clouds, buildings, and which of their windows have light: 2 is each second one.
+SKIES = (
+    ((244, 178, 150), (252, 214, 168), (255, 236, 220), (150, 128, 158), 3),
+    ((132, 200, 236), (168, 220, 238), WHITE, (100, 142, 178), 1),
+    ((116, 84, 150), (240, 136, 104), (222, 150, 160), (78, 62, 106), 2),
+    ((24, 28, 62), (38, 44, 88), None, (20, 22, 44), 2),
+)
+
+
+def window(look):
+    high, low, cloud, building, lit = SKIES[look]
     c = Canvas(64, 64)
     c.rect(4, 11, 56, 38, WHITE)
-    c.rect(7, 14, 50, 32, (132, 200, 236))
-    c.rect(7, 34, 50, 12, (168, 220, 238))
-    for x, y, width in ((12, 18, 12), (38, 22, 14)):
-        c.rounded(x, y, width, 4, WHITE)
-        c.rounded(x + 3, y - 2, width - 6, 4, WHITE)
+    c.rect(7, 14, 50, 32, high)
+    c.rect(7, 34, 50, 12, low)
+    if look in (MORNING, EVENING):
+        c.rect(7, 27, 50, 7, tuple((a + b) // 2 for a, b in zip(high, low)))
+    if look == MORNING:
+        c.ellipse(40, 27, 10, 10, (255, 240, 176))
+    elif look == EVENING:
+        c.ellipse(13, 28, 10, 10, (255, 206, 112))
+    elif look == NIGHT:
+        for x, y in ((11, 17), (18, 24), (25, 18), (36, 25), (53, 27), (28, 27), (38, 16)):
+            c.dot(x, y, (226, 230, 255))
+        c.ellipse(43, 16, 9, 9, (244, 240, 208))
+        c.ellipse(41, 15, 8, 8, high)
+    if cloud:
+        for x, y, width in ((12, 18, 12), (38, 22, 14)):
+            c.rounded(x, y, width, 4, cloud)
+            c.rounded(x + 3, y - 2, width - 6, 4, cloud)
+    number = 0
     for x, top, width in ((8, 36, 8), (17, 31, 7), (25, 38, 9), (36, 33, 8), (45, 37, 11)):
-        c.rect(x, top, width, 46 - top, (100, 142, 178))
+        c.rect(x, top, width, 46 - top, building)
         for y in range(top + 2, 45, 3):
-            c.dot(x + 2, y, YELLOW)
-            c.dot(x + 5, y, YELLOW)
+            for column in (2, 5):
+                number += 1
+                if number % lit == 0:
+                    c.dot(x + column, y, YELLOW)
     c.rect(31, 14, 2, 32, WHITE)
     c.rect(7, 29, 50, 2, WHITE)
     c.rect(2, 48, 60, 4, STEEL_LIGHT)
@@ -527,13 +553,12 @@ def window():
 
 
 def clock():
+    """The face without hands. The code draws them for the time of day, around the pixel (15, 16)."""
     c = Canvas(TILE, TILE)
-    c.ellipse(6, 8, 20, 20, STEEL_DARK)
-    c.ellipse(8, 10, 16, 16, WHITE)
-    for x, y in ((15, 11), (15, 23), (9, 17), (21, 17)):
-        c.rect(x, y, 2, 1, DARK)
-    c.rect(15, 13, 1, 6, DARK)
-    c.rect(15, 18, 5, 1, RED)
+    c.ellipse(3, 4, 25, 25, STEEL_DARK)
+    c.ellipse(5, 6, 21, 21, WHITE)
+    for x, y, width, height in ((15, 7, 1, 2), (15, 24, 1, 2), (6, 16, 2, 1), (23, 16, 2, 1)):
+        c.rect(x, y, width, height, STEEL_DARK)
     c.outline()
     return c
 
@@ -636,14 +661,16 @@ def plant():
     return c
 
 
-def lamp():
+def lamp(on):
     c = Canvas(TILE, 64)
+    bright, stripe, edge = (YELLOW, (255, 232, 150), shade(YELLOW, -50)) if on else (
+        (206, 196, 164), (222, 214, 186), (150, 140, 112))
     c.rect(15, 24, 2, 33, STEEL_DARK)
     c.rounded(9, 56, 14, 4, DARK)
     for row in range(14):
         half = 5 + row // 3
-        c.rect(16 - half, 10 + row, half * 2, 1, YELLOW if row % 5 else (255, 232, 150))
-    c.rect(8, 24, 16, 1, shade(YELLOW, -50))
+        c.rect(16 - half, 10 + row, half * 2, 1, bright if row % 5 else stripe)
+    c.rect(8, 24, 16, 1, edge)
     c.outline()
     c.under(6, 55, 20, 7)
     return c
@@ -654,6 +681,16 @@ def light():
     c = Canvas(96, 96)
     for inset, alpha in ((0, 14), (10, 26), (22, 40)):
         c.ellipse(inset, inset, 96 - 2 * inset, 96 - 2 * inset, (255, 236, 150, alpha))
+    return c
+
+
+def glow(width, height, color, levels):
+    """Light for the light layer, in flat bands from the edge to the center. Black adds no light."""
+    c = Canvas(width, height)
+    c.rect(0, 0, width, height, (0, 0, 0))
+    for band, level in enumerate(levels):
+        x, y = width * band // (2 * len(levels)), height * band // (2 * len(levels))
+        c.ellipse(x, y, width - 2 * x, height - 2 * y, tuple(round(channel * level) for channel in color))
     return c
 
 
@@ -941,15 +978,18 @@ def assets():
         "desk_numbers.png": sheet([desk_number(number) for number in range(1, 9)]),
         "chair.png": chair(),
         "whiteboard.png": whiteboard(),
-        "window.png": window(),
+        "window.png": sheet([window(look) for look in (MORNING, DAY, EVENING, NIGHT)]),
         "clock.png": clock(),
         "door.png": door(),
         "server_rack.png": sheet([server_rack(frame) for frame in range(4)]),
         "printer.png": sheet([printer(frame) for frame in range(3)]),
         "water_dispenser.png": sheet([water_dispenser(frame) for frame in range(2)]),
         "plant.png": plant(),
-        "lamp.png": lamp(),
+        "lamp.png": sheet([lamp(on) for on in (False, True)]),
         "light.png": light(),
+        "glow_lamp.png": glow(300, 260, (255, 206, 132), (0.10, 0.20, 0.31, 0.43, 0.56, 0.70, 0.86)),
+        "glow_screen.png": glow(112, 84, (120, 170, 255), (0.14, 0.24, 0.36)),
+        "glow_rack.png": glow(90, 80, (90, 220, 170), (0.12, 0.20, 0.30)),
         "sofa.png": sofa(),
         "coffee_table.png": coffee_table(),
         "box.png": box(),

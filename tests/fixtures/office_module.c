@@ -1,5 +1,6 @@
 /* Test-only mailbox and state log. The loader still runs the real Office module and its reload hooks. */
 #define clanker_module office_module
+#define office_light_now test_light_now
 #include "../../modules/office/office.c"
 #include "../../modules/agent/agent_options.h"
 #undef clanker_module
@@ -13,8 +14,20 @@
 
 #define SIM_REPLY "build/office-sim.json"
 #define SIM_REPLY_TEMP SIM_REPLY ".tmp"
+#define TIME_FILE "build/office-time"  // HH:MM, then points "x,y" to read. Without it, the time is NOON.
+#define NOON (12 * 3600)
 #define TEST_SPEED 4 // The rules have their own test at normal speed.
 #define FILL_ROWS 5
+
+/* The tests set the time of day, so that their screenshots do not change with the hour. */
+int test_light_now(void) {
+    FILE *input = fopen(TIME_FILE, "r");
+    if (!input) return NOON;
+    int hour = 0, minute = 0;
+    if (fscanf(input, "%d:%d", &hour, &minute) != 2) test_error("Bad time in " TIME_FILE);
+    fclose(input);
+    return hour * 3600 + minute * 60;
+}
 
 static void write_area(FILE *output, const char *name, Rectangle area) {
     fprintf(output, "\"%s\":[%d,%d,%d,%d],", name, (int)area.x, (int)area.y, (int)area.width, (int)area.height);
@@ -213,6 +226,23 @@ static const char *fill_color(const unsigned char *pixels, Rectangle area) {
     return TextFormat("#%02x%02x%02x", color[0], color[1], color[2]);
 }
 
+/* The light of the room, and the colors on the screen at the points that the test names, when a test sets the time. */
+static void write_light(FILE *output) {
+    FILE *input = fopen(TIME_FILE, "r");
+    if (!input) return;
+    int skip, x, y;
+    struct json_object *json = json_object_new_object(), *colors = json_object_new_array();
+    if (fscanf(input, "%d:%d", &skip, &skip) != 2) test_error("Bad time in " TIME_FILE);
+    while (fscanf(input, "%d,%d", &x, &y) == 2) json_object_array_add(colors, json_object_new_string(screen_color(x, y)));
+    fclose(input);
+    json_object_object_add(json, "time", json_object_new_int(clock_time / 60));
+    json_object_object_add(json, "tint", json_object_new_string(TextFormat("#%02x%02x%02x", light.tint.r, light.tint.g, light.tint.b)));
+    json_object_object_add(json, "lamps", json_object_new_int(light.lamps));
+    json_object_object_add(json, "colors", colors);
+    fprintf(output, "\"light\":%s,", json_object_to_json_string(json));
+    json_object_put(json);
+}
+
 /* The windows behind the whiteboard, the printer, and the server rack. */
 static void write_props(FILE *output) {
     const Office_Window_Info *window = office_window_info();
@@ -287,6 +317,7 @@ static void write_sim(void) {
     write_windows(output);
     write_monitor(output);
     write_settings(output);
+    write_light(output);
     write_props(output);
     write_directory(output);
     write_cues(output);

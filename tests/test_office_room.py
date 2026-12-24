@@ -115,14 +115,14 @@ def test_window(work, display):
             assert changed_objects(work, before) == {work / "build/obj" / Path(OFFICE).with_suffix(".o")}
 
             # New art reloads the module too. A missing image is an error.
-            image = work / "assets/office/plant.png"
+            image = work / "assets/office/door.png"
             objects_before_art = objects(work)
             shutil.copyfile(work / "assets/office/lamp.png", image)
             active = wait_for(app, log, f"{OFFICE}: Activated generation 3", active)
             wait_for(app, log, "OFFICE: Loaded", active)
             shutil.copyfile(work / "assets/office/clock.png", image)
-            missing = wait_for(app, log, "OFFICE: Missing image or wrong size: assets/office/plant.png", active)
-            shutil.copyfile(ROOT / "assets/office/plant.png", image)
+            missing = wait_for(app, log, "OFFICE: Missing image or wrong size: assets/office/door.png", active)
+            shutil.copyfile(ROOT / "assets/office/door.png", image)
             active = wait_for(app, log, "OFFICE: Loaded", missing)
             assert not changed_objects(work, objects_before_art)
 
