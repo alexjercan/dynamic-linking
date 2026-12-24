@@ -99,10 +99,39 @@ def normal_accounts(office):
     return result
 
 
+def test_checks_on_tab_entry(office):
+    work = office.build.parent
+    microphone = work / "quiet.pcm.pid"
+    invocations = {name: work / f"{name}.invocations" for name in PROVIDERS}
+
+    def counts():
+        return {name: len(path.read_text().splitlines()) if path.exists() else 0
+                for name, path in invocations.items()}
+
+    go(office, "Models")
+    go(office, "Office")
+    assert not any(counts().values()) and not microphone.exists()
+
+    go(office, "Accounts")
+    normal_accounts(office)
+    expected = {name: 2 if name == "claude" else 1 for name in PROVIDERS}
+    assert counts() == expected and not microphone.exists()
+
+    go(office, "Dictation")
+    settings(office, "microphone checked on first visit", microphone="Input detected")
+    recorder = microphone.read_text()
+    go(office, "Accounts")
+    normal_accounts(office)
+    go(office, "Dictation")
+    assert counts() == expected and microphone.read_text() == recorder
+    go(office, "Office")
+
+
 def test_screens(office):
     room_y = open_clock(office)["area"][1]
     office.xdo("windowsize", "--sync", office.window, "960", "760")
     until(lambda: windows(office)["settings"]["area"][1] > room_y, "clock moved after resize")
+    test_checks_on_tab_entry(office)
     for theme in (GREEN, RETRO, DEFAULT):
         click_at(office, center(settings(office, "room", page="Office")["themes"][theme]))
         settings(office, "applied theme", theme=theme)
@@ -206,11 +235,13 @@ def test_lifecycle_and_reload(office):
     pids = work / "claude.pids"
     mode(work, "claude", "hang")
     open_clock(office)
+    go(office, "Accounts")
     first = until(lambda: pids.exists() and pids.read_text(), "live provider")
     close(office)
     assert_stopped([int(pid) for pid in first.split()])
 
     open_clock(office)
+    go(office, "Accounts")
     second = until(lambda: (value if (value := pids.read_text()) != first else None), "new live provider")
     start = len(office.log.read_text(errors="replace"))
     source = work / MODULE
@@ -219,6 +250,7 @@ def test_lifecycle_and_reload(office):
     assert_stopped([int(pid) for pid in second.split()])
     settings(office, "clock closed by reload", open=False)
     open_clock(office)
+    go(office, "Accounts")
     third = until(lambda: (value if (value := pids.read_text()) != second else None), "live provider before exit")
     return [int(pid) for pid in third.split()]
 

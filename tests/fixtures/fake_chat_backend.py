@@ -48,7 +48,6 @@ mcp_url = None
 codex_thread_id = None
 codex_turn_id = None
 codex_fork = None
-codex_logged = False
 
 
 def clanker_call(tool, arguments):
@@ -209,25 +208,14 @@ def wait_for_file(path, timeout=10):
     raise AssertionError(f"Chat turn was not released: {path}")
 
 
-def record_launch():
-    with CLI_LAUNCH_LOG.open("a") as log:
-        log.write(f"{name} {PID}\n")
-
-
-# The settings tests have their own account probes. Only log chat sessions here.
-account_command = {"claude": "auth", "pi": "auth", "agy": "usage", "copilot": "--headless"}
-if (sys.argv[1:2] == [account_command.get(name)] or
-        (name == "claude" and "--safe-mode" in sys.argv)):
-    sys.exit(1)
-
 FORK = {"claude": "--fork-session" in sys.argv, "pi": "--fork" in sys.argv, "codex": False,
         "agy": "--dangerously-skip-permissions" not in sys.argv, "copilot": "--allow-all-tools" not in sys.argv}
 if FORK[name]:
     run_fork()
     sys.exit()
 
-if name != "codex":
-    record_launch()
+with CLI_LAUNCH_LOG.open("a") as log:
+    log.write(f"{name} {PID}\n")
 
 if name == "claude":
     assert sys.argv.count("--strict-mcp-config") == 1
@@ -546,17 +534,12 @@ for line in sys.stdin:
         assert sys.argv[1:] == ["app-server", "--stdio", "--config", 'sandbox_mode="danger-full-access"']
         assert "jsonrpc" not in request
         method, params, id = request["method"], request.get("params", {}), request.get("id")
-        if not codex_logged and method in ("thread/start", "thread/resume", "thread/fork"):
-            record_launch()  # Account probes use the same handshake but never open a thread.
-            codex_logged = True
         if method == "initialize":
             assert params["clientInfo"]["name"] == "clanker"
             (BUILD / f"codex-rust-log-{PID}.txt").write_text(os.environ.get("RUST_LOG", ""))
             send(id=id, result={"userAgent": "offline-codex"})
         elif method == "initialized":
             assert id is None
-        elif method == "account/read":
-            send(id=id, result={"account": None})
         elif method == "thread/fork":
             assert params["ephemeral"] is True and params["excludeTurns"] is True and params["cwd"] == str(Path.cwd())
             assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"

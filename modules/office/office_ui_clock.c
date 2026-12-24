@@ -296,11 +296,11 @@ void office_clock_update(Office_UI *ui, Agent_Namespaces *spaces) {
     office_ui_scanlines(ui, box.screen);
     bool outside = ui_mouse_pressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(ui_mouse_position(), box.outer);
     if (settings.accept && (close || outside || ui_key_pressed(KEY_ESCAPE))) office_clock_close();
-    if (next != settings.page) {
+    if (settings.open && next != settings.page) {
         settings.page = next;
         settings.offset = 0;
         settings.drag.active = false;
-        office_settings_blur();
+        office_settings_select(next);
     }
     settings.accept = true;
 }

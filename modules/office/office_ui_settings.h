@@ -35,7 +35,7 @@ void office_settings_load(void);
 void office_settings_open(const char *resources);
 void office_settings_poll(void);
 void office_settings_close(void);
-void office_settings_blur(void);
+void office_settings_select(Office_Settings_Page page);
 int office_settings_button_height(const Office_UI *ui);
 /* Measure with info == NULL. Otherwise, draw and record controls inside clip. */
 int office_settings_body(Office_UI *ui, Office_Settings_Page page, Rectangle body, Rectangle clip,

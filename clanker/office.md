@@ -101,9 +101,11 @@ The office saves the theme ID in the file `theme` of its state folder, and `on` 
 `sounds` file opens the settings with a message, and the sounds are on.
 
 - **Accounts** shows each provider's sign-in state. The usage windows show the
-  percent used and the reset time when the CLI reports them. The checks run
-  while the room updates. Click **Refresh** to check again.
-- **Dictation** shows recorder and microphone health. Enter an HTTP or HTTPS
+  percent used and the reset time when the CLI reports them. The checks start
+  on the first visit to this tab each time you open the Clock. Click **Refresh**
+  to check again.
+- **Dictation** checks the recorder and microphone on the first visit to this
+  tab each time you open the Clock. Enter an HTTP or HTTPS
   endpoint, an optional model, and the name of the API key environment
   variable if the service requires one. The default endpoint is
   `http://127.0.0.1:10301/inference`. **Save** applies the settings and checks

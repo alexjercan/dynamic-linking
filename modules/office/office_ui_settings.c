@@ -39,6 +39,7 @@ static struct {
     Editor model_edit[2];
     Model_Harness harness;
     bool harness_open;
+    bool accounts_checked, microphone_checked;
     const char *speech_message, *model_message;
     bool speech_error, model_error;
 } view;
@@ -59,8 +60,7 @@ void office_settings_open(const char *resources) {
     view.harness = MODEL_HARNESS_CODEX;
     office_settings_load();
     view.speech = saved.speech;
-    refresh();
-    chat_settings_check_microphone(&saved);
+    chat_settings_check_harnesses(view.resources, view.missing);
 }
 
 void office_settings_poll(void) {
@@ -71,10 +71,18 @@ void office_settings_close(void) {
     chat_settings_shutdown(&saved);
 }
 
-void office_settings_blur(void) {
+void office_settings_select(Office_Settings_Page page) {
     memset(view.speech_edit, 0, sizeof view.speech_edit);
     memset(view.model_edit, 0, sizeof view.model_edit);
     view.harness_open = false;
+    if (page == OFFICE_SETTINGS_ACCOUNTS && !view.accounts_checked) {
+        view.accounts_checked = true;
+        refresh();
+    }
+    if (page == OFFICE_SETTINGS_DICTATION && !view.microphone_checked) {
+        view.microphone_checked = true;
+        chat_settings_check_microphone(&saved);
+    }
 }
 
 typedef struct {
@@ -331,7 +339,8 @@ static void choose_harness(Model_Harness h) {
 }
 
 static void change_model(const char *id, const char *name) {
-    const char *error = chat_settings_save_model(&saved, view.harness, id, name, !view.missing[MODEL_HARNESS_PI]);
+    bool check_pi = view.accounts_checked && !view.missing[MODEL_HARNESS_PI];
+    const char *error = chat_settings_save_model(&saved, view.harness, id, name, check_pi);
     view.model_message = error ? error : name ? "Model added." : "Model removed.";
     view.model_error = error != NULL;
     if (!error && name) {
