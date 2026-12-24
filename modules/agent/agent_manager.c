@@ -38,7 +38,6 @@
 #define INITIAL_PROMPT_INVALID "Initial instructions must be valid UTF-8 text of at most 4096 bytes."
 #define INITIAL_PROMPT_HEADER "Initial instructions for this agent:\n"
 #define INITIAL_PROMPT_REQUEST "\n\nRequest:\n"
-#define INITIAL_PROMPT_APPLIED "Initial instructions applied"
 #define ANSWER_INCOMPLETE "Answer each question before submitting."
 #define PEER_HEADER "Clanker message #%" PRIu32 " from agent #%" PRIu32
 #define PEER_REPLY " (reply to message #%" PRIu32 ")"
@@ -439,7 +438,7 @@ static void initial_prompt_delivered(Agent *a, uint64_t revision) {
     if (revision == a->prompt_revision) a->applied_revision = revision;
     Tool_Call call = {.serial = ++a->tool_serial, .state = AGENT_TOOL_COMPLETE,
                       .elapsed_ms = -1, .duration_ms = -1};
-    snprintf(call.name, sizeof call.name, "%s", INITIAL_PROMPT_APPLIED);
+    snprintf(call.name, sizeof call.name, "%s", AGENT_INITIAL_PROMPT_APPLIED);
     if (!append_tool(&a->transcript, &call, false, a->info.provider)) history_error(a);
 }
 

@@ -220,8 +220,19 @@ as in Clanker, with the context use above it.
   result, and click the terminal to copy the text. A changed file is a diff, and
   a to-do is a ticket. Four or more calls in a row are one card that you can open.
 - A message between agents is a memo. It is always open. `SENT` is from this
-  agent and `MEMO` is to it. Click it to copy the text.
-- Files and `/btw` answers are cards too.
+  agent and `MEMO` is to it.
+- **Copy** on a message or a memo copies its text, and shows `Copied!`.
+- `DIRECTORY` is the list of agents: the face, the state, the desk, the manager,
+  the harness, and the model of each one. `YOU` is the agent that asked.
+- `SERVER RACK` shows background jobs with `RUN` or the exit code. A list of jobs
+  has only the name of the program. The card that starts a job has the full
+  command.
+- `PRINTER` shows printed files. It is open from the start, and **Open** opens a
+  file in its default application. The call that printed the files has no card
+  of its own, unless it failed.
+- Reads of the skills and the note that the instructions were applied are
+  hidden. A failed read is visible.
+- `/btw` answers are cards too.
 - The text field, **Mic**, the commands, and questions work as in the
   [chat bubble](#chat-bubble). `/btw` works only here.
 - **Cancel turn** is at the top while a turn is active, away from **Send**.
@@ -394,6 +405,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_results.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
@@ -403,9 +415,10 @@ third one checks what the employees do, the fourth one checks the tooltips and
 the chat bubble with a fake recorder, and the fifth one checks the computer. These three use fake CLIs
 of all five harnesses. The sixth one checks the themes, the settings, and the
 names on the desks. The seventh one checks the tool cards, the to-do tickets, and
-the memos in every theme. The eighth one checks the whiteboard, the printer, and
-the server rack. The last one checks the standalone program, its folder
+the memos in every theme. The eighth one checks the cards of agents, files, and
+jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
+whiteboard, the printer, and the server rack. The last one checks the standalone program, its folder
 window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last seven tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last eight tests. This needs ImageMagick.

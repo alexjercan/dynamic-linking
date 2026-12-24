@@ -69,6 +69,24 @@ static struct json_object *json_chat(void) {
         json_object_array_add(rows, row);
     }
     json_object_object_add(json, "rows", rows);
+    struct json_object *items = json_object_new_array();
+    for (size_t i = 0; i < chat.item_count; ++i) {
+        struct json_object *item = json_object_new_object();
+        json_object_object_add(item, "title", json_object_new_string(chat.items[i].title));
+        json_object_object_add(item, "pill", json_object_new_string(chat.items[i].pill));
+        json_object_array_add(items, item);
+    }
+    json_object_object_add(json, "items", items);
+    struct json_object *actions = json_object_new_array();
+    for (size_t i = 0; i < chat.action_count; ++i) {
+        Rectangle area = chat.actions[i].area;
+        struct json_object *action = json_object_new_object();
+        json_object_object_add(action, "label", json_object_new_string(chat.actions[i].label));
+        json_object_object_add(action, "x", json_object_new_int((int)(area.x + area.width / 2)));
+        json_object_object_add(action, "y", json_object_new_int((int)(area.y + area.height / 2)));
+        json_object_array_add(actions, action);
+    }
+    json_object_object_add(json, "actions", actions);
     return json;
 }
 

@@ -57,6 +57,23 @@ def clanker_call(tool, arguments):
         return json.load(response)["result"]
 
 
+def share_results(prompt, start, end):
+    """Call the tools that the Office shows as cards. The prompt ends with a file.
+
+    A harness can report a call before or after its effect, so the file is attached both ways."""
+    prefix = "Share results of "
+    if not prompt.startswith(prefix):
+        return
+    path = prompt.removeprefix(prefix)
+    for id, tool, args in (("skills", "list_skills", {}), ("team", "list_agents", {}), ("file", "attach_files", {"paths": [path]}),
+                           ("job", "background_start", {"argv": ["sh", "-c", "exit 3"]}), ("jobs", "background_list", {})):
+        start(f"share-{id}", tool, args)
+        end(f"share-{id}", tool, args, clanker_call(tool, args))
+    result = clanker_call("preview_file", {"path": path})
+    start("share-late", "preview_file", {"path": path})
+    end("share-late", "preview_file", {"path": path}, result)
+
+
 def option(flag):
     assert sys.argv.count(flag) == 1
     return sys.argv[sys.argv.index(flag) + 1]
@@ -295,6 +312,10 @@ for line in sys.stdin:
             send(type="stream_event", event={"type": "content_block_delta",
                                               "delta": {"type": "text_delta", "text": "Before the tool."}})
             content.insert(0, {"type": "text", "text": "Before the tool."})
+        share_results(prompt, lambda id, tool, args: send(type="assistant", message={"content": [
+            {"type": "tool_use", "id": id, "name": f"mcp__clanker__{tool}", "input": args}]}),
+            lambda id, tool, args, result: send(type="user", message={"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": result["content"]}]}))
         send(type="assistant", message={"content": content})
         tool_result = {"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "claude-read", "content": "Claude tool output"},
@@ -490,6 +511,10 @@ for line in sys.stdin:
             clanker("list", "todo_list", {})
             clanker("job", "background_start", {"argv": ["sleep", "60"]})
             call("other", "mcp__github__search_issues", {"query": "crash"}, content=text("No issues"))
+        share_results(request["message"],
+                      lambda id, tool, args: send(type="tool_execution_start", toolCallId=id, toolName=f"mcp__clanker__{tool}", args=args),
+                      lambda id, tool, args, result: send(type="tool_execution_end", toolCallId=id, toolName=f"mcp__clanker__{tool}",
+                                                          result=result, isError=False))
         if request["message"] == "Make many calls":
             for i in range(5):
                 send(type="tool_execution_start", toolCallId=f"pi-many-{i}", toolName="bash", args={"command": f"echo {i}"})
@@ -567,6 +592,11 @@ for line in sys.stdin:
                 if message == HOLD_PROMPTS[0]:
                     send(method="item/agentMessage/delta", params=scope | {"itemId": "held", "delta": "Codex partial"})
                     continue
+                def shared(method, id, tool, args, **fields):
+                    send(method=method, params=scope | {"item": {"id": id, "type": "mcpToolCall", "server": "clanker", "tool": tool,
+                                                                 "arguments": args, **fields}})
+                share_results(message, lambda id, tool, args: shared("item/started", id, tool, args, status="inProgress"),
+                              lambda id, tool, args, result: shared("item/completed", id, tool, args, status="completed", result=result))
                 if message == "Track a to-do":
                     args = {"title": "Codex work"}
                     item = {"id": "mcp", "type": "mcpToolCall", "server": "clanker", "tool": "todo_create", "arguments": args}
@@ -703,6 +733,16 @@ for line in sys.stdin:
                         call("copilot-run", "Show the files", {"command": "ls -l"}, {"content": "notes.txt"})
                         result = clanker_call("todo_list", {})["structuredContent"]
                         call("copilot-list", "clanker-todo_list", {}, {"content": json.dumps(result), "structuredContent": result})
+                def shared(id, tool, args, **fields):
+                    title, raw = ("call_mcp_tool", {"ServerName": "clanker", "ToolName": tool, "Arguments": args}) if name == "agy" else (f"clanker-{tool}", args)
+                    send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {
+                        "toolCallId": id, "title": title, "rawInput": raw, **fields}})
+                share_results(params["prompt"][0]["text"],
+                              lambda id, tool, args: shared(id, tool, args, sessionUpdate="tool_call", status="in_progress"),
+                              lambda id, tool, args, result: shared(
+                                  id, tool, args, sessionUpdate="tool_call_update", status="completed",
+                                  rawOutput=json.dumps(result["structuredContent"]) if name == "agy" else
+                                  {"content": json.dumps(result["structuredContent"]), "structuredContent": result["structuredContent"]}))
                 text = reply(params["prompt"][0]["text"])
                 if params["prompt"][0]["text"] == "First message":
                     send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {

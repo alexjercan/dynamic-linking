@@ -327,7 +327,7 @@ bool background_notice(Background_Pool *pool, Background_Notice *notice) {
         snprintf(notice->title, sizeof notice->title, BACKGROUND_TOOL_NAME " #%" PRIu32 ": %s",
                  job->id, platform_path_name(job->command));
         if (exited && !notice->success)
-            snprintf(notice->detail, sizeof notice->detail, "Exit code %d", job->code);
+            snprintf(notice->detail, sizeof notice->detail, BACKGROUND_EXIT_DETAIL "%d", job->code);
         else if (job->error[0]) snprintf(notice->detail, sizeof notice->detail, "%s", job->error);
         else snprintf(notice->detail, sizeof notice->detail, "%s", notice->success ? "Completed" : labels[job->outcome]);
         char exit_code[48] = {0};

@@ -27,6 +27,8 @@ typedef struct {
     bool (*portrait)(const char *name, Rectangle area);
     /* Returns NULL if there is no such agent. */
     const char *(*agent_name)(uint32_t id);
+    /* Returns zero if there is no such agent. */
+    uint32_t (*agent_desk)(uint32_t id);
 } Office_Chat_Style;
 
 /* Load the unsent text of the agent. */
@@ -53,6 +55,8 @@ void office_chat_cancel_turn(Office_UI *ui, Agent_Namespaces *spaces);
 const char *office_chat_notice(void);
 
 #define OFFICE_CHAT_ROWS 32
+#define OFFICE_CHAT_ACTIONS 32
+#define OFFICE_CHAT_ITEMS 32
 
 /* What the last frame showed, for tests. */
 typedef struct {
@@ -71,6 +75,15 @@ typedef struct {
         Rectangle area;
         bool open;
     } rows[OFFICE_CHAT_ROWS];  // Visible rows that open and close with a click.
+    size_t item_count;
+    struct {
+        const char *title, *pill;  // An agent, a job, or a file.
+    } items[OFFICE_CHAT_ITEMS];    // Visible items of the open cards.
+    size_t action_count;
+    struct {
+        const char *label;     // Of the button.
+        Rectangle area;
+    } actions[OFFICE_CHAT_ACTIONS];  // Visible small buttons in the conversation.
 } Office_Chat_Info;
 Office_Chat_Info office_chat_info(void);
 

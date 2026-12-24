@@ -721,6 +721,11 @@ static const char *agent_name(uint32_t id) {
     return worker != NULL ? worker->info.name : NULL;
 }
 
+static uint32_t agent_desk(uint32_t id) {
+    const Office_Worker *worker = office_sim_worker(monitor.sim, id);
+    return worker != NULL ? worker->info.desk : 0;
+}
+
 /* The conversation looks like the rest of the computer. */
 static Office_Chat_Style chat_style(void) {
     const Office_Theme *theme = office_theme();
@@ -733,6 +738,7 @@ static Office_Chat_Style chat_style(void) {
         .card = theme->panel, .card_border = theme->accent_border, .card_text = theme->text,
         .card_hover = theme->button, .card_chosen = theme->accent,
         .work = true, .button = chat_button, .icon = monitor.host->icon, .portrait = draw_face, .agent_name = agent_name,
+        .agent_desk = agent_desk,
     };
 }
 

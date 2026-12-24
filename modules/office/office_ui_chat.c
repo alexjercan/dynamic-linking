@@ -1,5 +1,6 @@
 #include "office_ui_chat.h"
 
+#include "../agent/chat_file.h"
 #include "../agent/chat_markdown.h"
 #include "office_theme.h"
 #include "office_ui_voice.h"
@@ -25,6 +26,9 @@
 #define CARD_GAP 3    // Between two cards, and inside the edges of a card.
 #define STATE_COLUMNS 5
 #define PORTRAIT_SIZE 32
+#define PILL_COLUMNS 10
+#define ROSTER_COLUMNS 40 // Text columns of the smallest card of an agent. Two cards fit next to each other in a wide window.
+#define COPIED_SECONDS 1.2
 
 /* Styles of a glyph next to those of chat_markdown.h. */
 #define GLYPH_ADDED (1u << 24)
@@ -55,7 +59,12 @@
 #define DRAFT_LOAD_FAILED "Could not read the saved text."
 #define UNSENT_FAILED "Could not restore the unsent prompt."
 #define FIELD_CHANGED "Dictation stopped because the text field changed."
+#define COPY_LABEL "Copy"
+#define COPIED_LABEL "Copied!"
+#define OPEN_LABEL "Open"
+#define USER_NAME "You"
 #define COPIED "Copied."
+#define OPEN_FAILED "Could not open the file in its default application."
 #define COPY_FAILED "Could not copy the text."
 #define BTW_REFUSED AGENT_BTW_COMMAND " is available only on the computer of the agent."
 
@@ -80,6 +89,8 @@ typedef struct {
     bool outgoing;      // For a memo.
     bool laid_out;
     Aids_Array glyphs;  // Markdown_Glyph
+    Aids_Array items;   // Office_Tool_Item, above the glyphs.
+    int roster;         // Cards of agents next to each other.
     int rows, columns;
     size_t group;       // Calls in the group that starts here, or zero.
     bool in_group, hidden;
@@ -99,6 +110,8 @@ static struct {
     uint64_t history_end, history_revision;
     Aids_Array entries;
     Aids_Array opened;  // Serials of the open rows.
+    size_t copied;      // The entry of the last Copy button, as its start + 1.
+    double copied_until;
     bool toggled;       // Keep the row of the last click in place.
     int columns;        // The layout width of the messages.
     int scroll, scroll_limit, content;
@@ -128,9 +141,13 @@ static Entry *entries(void) {
     return (Entry *)chat.entries.items;
 }
 
+static void free_entry(Entry *entry) {
+    aids_array_free(&entry->glyphs);
+    aids_array_free(&entry->items);
+}
+
 static void drop_entries(size_t end) {
-    while (chat.entries.count && entries()[chat.entries.count - 1].end > end)
-        aids_array_free(&entries()[--chat.entries.count].glyphs);
+    while (chat.entries.count && entries()[chat.entries.count - 1].end > end) free_entry(&entries()[--chat.entries.count]);
 }
 
 void office_chat_close(void) {
@@ -220,6 +237,11 @@ static bool is_open(uint64_t serial) {
     return opened_index(serial) < chat.opened.count;
 }
 
+/* A printed file shows its Open button until the user closes the card. */
+static bool entry_open(const Entry *entry) {
+    return is_open(entry->serial) != (entry->kind == ENTRY_FILES);
+}
+
 static void toggle_open(uint64_t serial) {
     size_t i = opened_index(serial);
     uint64_t *serials = (uint64_t *)chat.opened.items;
@@ -259,12 +281,11 @@ static const char *file_path(struct json_object *files, size_t i) {
 
 static void describe_files(Entry *entry, struct json_object *files) {
     Office_Tool *tool = &entry->tool;
-    size_t count = json_object_is_type(files, json_type_array) ? json_object_array_length(files) : 0, used = 0;
+    size_t count = json_object_is_type(files, json_type_array) ? json_object_array_length(files) : 0;
     *tool = (Office_Tool){.icon = OFFICE_ICON_PRINTER, .label = "PRINTER"};
-    snprintf(tool->name, sizeof tool->name, "%s", count == 1 ? "File" : TextFormat("%zu files", count));
-    for (size_t i = 0; i < count && used < sizeof tool->target; ++i)
-        used += (size_t)snprintf(tool->target + used, sizeof tool->target - used, "%s%s", i ? ", " : "", GetFileName(file_path(files, i)));
-    snprintf(entry->body.title, sizeof entry->body.title, "PRINTED");
+    snprintf(tool->name, sizeof tool->name, "%s", TextFormat("%zu file%s", count, count == 1 ? "" : "s"));
+    office_tool_file_names(files, tool->target);
+    snprintf(entry->body.title, sizeof entry->body.title, count == 1 ? "PRINTED FILE" : "PRINTED FILES");
     snprintf(entry->body.fact, sizeof entry->body.fact, "%s", tool->name);
     entry->state = AGENT_TOOL_COMPLETE;
 }
@@ -280,6 +301,7 @@ static bool read_entry(Entry *entry, const char *text) {
     if (message.tool_name.len) {
         entry->kind = ENTRY_CALL;
         office_tool_describe(&message, &entry->tool);
+        if (office_tool_is_noise(&message, &entry->tool)) return false;
         return chat_tool_display(message.text, entry->tool.reader, message.tool_state == AGENT_TOOL_FAILED, &entry->body.display, NULL);
     }
     if (message.peer || message.btw || message.files) {
@@ -311,6 +333,32 @@ static bool read_entry(Entry *entry, const char *text) {
     return body.len > 0;
 }
 
+/* Find the call that printed these files. A harness can report the call before or after the files, but in the same turn. */
+static Entry *printer_call(size_t files) {
+    Entry *items = entries();
+    for (int step = -1; step <= 1; step += 2)
+        for (size_t i = files + (size_t)step; i < chat.entries.count && !(items[i].kind == ENTRY_MESSAGE && items[i].user); i += (size_t)step)
+            if (items[i].kind == ENTRY_CALL && !items[i].hidden && items[i].tool.icon == OFFICE_ICON_PRINTER &&
+                items[i].state != AGENT_TOOL_FAILED && !strcmp(items[i].tool.target, items[files].tool.target)) return &items[i];
+    return NULL;
+}
+
+/* The card of the files says more than the card of the call, so remove the call. */
+static void remove_printer_calls(void) {
+    Entry *items = entries();
+    size_t kept = 0;
+    for (size_t i = 0; i < chat.entries.count; ++i) items[i].hidden = false;
+    for (size_t i = 0; i < chat.entries.count; ++i) {
+        Entry *call = items[i].kind == ENTRY_FILES ? printer_call(i) : NULL;
+        if (call != NULL) call->hidden = true;
+    }
+    for (size_t i = 0; i < chat.entries.count; ++i) {
+        if (items[i].hidden) free_entry(&items[i]);
+        else items[kept++] = items[i];
+    }
+    chat.entries.count = kept;
+}
+
 static bool parse_entries(size_t changed_at) {
     drop_entries(changed_at);
     const char *text = builder_text(&chat.transcript);
@@ -318,11 +366,12 @@ static bool parse_entries(size_t changed_at) {
     while (text[at] != '\0') {
         const char *next = strchr(text + at + 1, AGENT_RECORD_SEPARATOR);
         size_t end = next != NULL ? (size_t)(next - text) : at + strlen(text + at);
-        Entry entry = {.start = at, .end = end, .glyphs.item_size = sizeof(Markdown_Glyph)};
+        Entry entry = {.start = at, .end = end, .glyphs.item_size = sizeof(Markdown_Glyph), .items.item_size = sizeof(Office_Tool_Item)};
         if (read_entry(&entry, text) && (chat.style.work || entry.kind == ENTRY_MESSAGE) &&
             aids_array_append(&chat.entries, &entry) != AIDS_OK) return false;
         at = end;
     }
+    remove_printer_calls();
     return true;
 }
 
@@ -496,8 +545,24 @@ static int text_pad(const Office_UI *ui) {
 
 /* Layout */
 
+/* The line above a message. On the computer it has the name and the Copy button. */
+static int message_head(const Office_UI *ui, const Entry *entry) {
+    return chat.style.work ? ui->editing.line_height + CARD_GAP : entry->queued ? ui->editing.line_height : 0;
+}
+
+static const char *message_name(const Entry *entry) {
+    if (entry->queued) return chat.style.work ? USER_NAME " \u00b7 " QUEUED_LABEL : QUEUED_LABEL;
+    const char *name = entry->user ? USER_NAME : chat.style.agent_name(chat.agent);
+    return name != NULL ? name : UNKNOWN_AGENT_NAME;
+}
+
+/* A small button keeps the width of its longest label. */
+static int action_columns(const char *label) {
+    return (int)strlen(strcmp(label, COPY_LABEL) == 0 ? COPIED_LABEL : label) + 2;
+}
+
 static int message_height(const Office_UI *ui, const Entry *entry) {
-    return (entry->rows + entry->queued) * ui->editing.line_height + 2 * text_pad(ui);
+    return entry->rows * ui->editing.line_height + message_head(ui, entry) + 2 * text_pad(ui);
 }
 
 static bool is_row(const Entry *entry) {
@@ -525,12 +590,30 @@ static int memo_head(const Office_UI *ui) {
     return max_int(portrait_size(ui), ui->editing.line_height) + 2 * ui->border;
 }
 
+static int item_height(const Office_UI *ui, const Office_Tool_Item *item) {
+    int line = ui->editing.line_height, edges = 2 * (ui->border + CARD_GAP);
+    return item->kind == OFFICE_ITEM_AGENT ? max_int(portrait_size(ui), 3 * line) + edges : (item->kind == OFFICE_ITEM_FILE ? 2 : 1) * line + edges;
+}
+
+static int items_height(const Office_UI *ui, const Entry *entry) {
+    const Office_Tool_Item *items = (const Office_Tool_Item *)entry->items.items;
+    if (!entry->items.count) return 0;
+    int lines = ((int)entry->items.count + entry->roster - 1) / entry->roster;
+    return lines * (item_height(ui, items) + CARD_GAP) - CARD_GAP;
+}
+
+/* The terminal below an open card: the bar, the items, and the text. */
+static int details_height(const Office_UI *ui, const Entry *entry) {
+    return bar_height(ui) + items_height(ui, entry) + (entry->items.count && entry->rows ? GAP : 0) +
+           entry->rows * ui->editing.line_height + 2 * TEXT_PAD + ui->border;
+}
+
 static int entry_height(const Office_UI *ui, const Entry *entry) {
     if (entry->kind == ENTRY_MESSAGE) return message_height(ui, entry);
     if (entry->kind == ENTRY_NOTE) return entry->rows * ui->editing.line_height;
     if (entry->kind == ENTRY_MEMO) return memo_head(ui) + entry->rows * ui->editing.line_height + 2 * text_pad(ui);
     int height = entry->hidden ? 0 : row_height(ui);
-    return entry->rows ? height + bar_height(ui) + entry->rows * ui->editing.line_height + 2 * TEXT_PAD + ui->border : height;
+    return entry->rows || entry->items.count ? height + details_height(ui, entry) : height;
 }
 
 /* Append literal text, broken at the last column. Returns the rows, or -1. */
@@ -575,12 +658,24 @@ static Chat_Message record(const Entry *entry) {
     return chat_next_message(&cursor);
 }
 
-/* What an open card or a memo shows. Only a card uses body. */
-static bool append_details(const Entry *entry, Office_Tool_Body *body, Aids_String_Builder *text) {
+static bool append_file_items(struct json_object *files, Aids_Array *items) {
+    size_t count = json_object_is_type(files, json_type_array) ? json_object_array_length(files) : 0;
+    for (size_t i = 0; i < count; ++i) {
+        const char *path = file_path(files, i), *name = GetFileName(path);
+        Office_Tool_Item item = {.kind = OFFICE_ITEM_FILE};
+        copy_text(item.title, sizeof item.title, name, strlen(name));
+        copy_text(item.detail, sizeof item.detail, path, strlen(path));
+        if (aids_array_append(items, &item) != AIDS_OK) return false;
+    }
+    return true;
+}
+
+/* What an open card or a memo shows. Only a card uses body and items. */
+static bool append_details(const Entry *entry, Office_Tool_Body *body, Aids_Array *items, Aids_String_Builder *text) {
     if (entry->kind == ENTRY_CALL) {
         Chat_Message message = record(entry);
         size_t start = text->items.count;
-        if (!office_tool_body(&message, &entry->tool, chat.style.agent_name, body, text)) return false;
+        if (!office_tool_body(&message, &entry->tool, chat.style.agent_name, body, items, text)) return false;
         if (text->items.count - start <= DETAIL_LIMIT) return true;
         const unsigned char *bytes = text->items.items;
         size_t cut = start + DETAIL_LIMIT;
@@ -591,8 +686,7 @@ static bool append_details(const Entry *entry, Office_Tool_Body *body, Aids_Stri
     struct json_object *json = payload(record(entry).text);
     bool ok = true;
     if (entry->kind == ENTRY_FILES) {
-        size_t count = json_object_is_type(json, json_type_array) ? json_object_array_length(json) : 0;
-        for (size_t i = 0; i < count; ++i) ok = ok && aids_string_builder_append(text, "%s\n", file_path(json, i)) == AIDS_OK;
+        ok = append_file_items(json, items);
     } else {
         bool btw = entry->kind == ENTRY_BTW;
         const char *first = payload_text(json, btw ? AGENT_BTW_QUESTION : AGENT_PEER_TEXT);
@@ -625,12 +719,15 @@ static void color_statuses(Aids_Array *glyphs) {
     }
 }
 
-static bool layout_details(Entry *entry, int columns) {
+static bool layout_details(const Office_UI *ui, Entry *entry, int columns) {
     Aids_String_Builder text;
     aids_string_builder_init(&text);
-    bool ok = append_details(entry, &entry->body, &text);
+    bool ok = append_details(entry, &entry->body, &entry->items, &text);
     Aids_String_Slice slice = aids_string_slice_from_parts(text.items.items, text.items.count);
-    bool plain = entry->kind == ENTRY_FILES || (entry->kind == ENTRY_CALL && !entry->body.markdown);
+    const Office_Tool_Item *items = (const Office_Tool_Item *)entry->items.items;
+    int portrait = portrait_size(ui) / ui->editing.cell_width;
+    entry->roster = entry->items.count && items->kind == OFFICE_ITEM_AGENT && columns >= 2 * (ROSTER_COLUMNS + portrait) ? 2 : 1;
+    bool plain = entry->kind == ENTRY_CALL && !entry->body.markdown;
     if (ok && slice.len) entry->rows = plain ? layout_plain(slice, columns, entry->body.display.diff, entry->body.command, &entry->glyphs)
                                              : chat_markdown_layout(slice, columns, &entry->glyphs);
     if (entry->kind == ENTRY_CALL && entry->body.markdown) color_statuses(&entry->glyphs);
@@ -672,13 +769,13 @@ int office_chat_history_height(const Office_UI *ui, int width) {
     arrange_groups();
     for (size_t i = 0; i < chat.entries.count; ++i) {
         Entry *entry = &entries()[i];
-        bool shown = !is_row(entry) || (!entry->hidden && is_open(entry->serial));
+        bool shown = !is_row(entry) || (!entry->hidden && entry_open(entry));
         if (entry->laid_out != shown || width != chat.columns) {
-            entry->glyphs.count = 0;
+            entry->glyphs.count = entry->items.count = 0;
             entry->rows = 0;
             entry->laid_out = shown;
             if (shown && (is_row(entry) || entry->kind == ENTRY_MEMO)) {
-                if (!layout_details(entry, details)) entry->rows = -1;
+                if (!layout_details(ui, entry, details)) entry->rows = -1;
             } else if (shown) {
                 Aids_String_Slice text = record(entry).text;
                 aids_string_slice_trim(&text);
@@ -686,10 +783,12 @@ int office_chat_history_height(const Office_UI *ui, int width) {
             }
             if (entry->rows < 0) {
                 entry->rows = 1;
-                entry->glyphs.count = 0;
+                entry->glyphs.count = entry->items.count = 0;
                 chat.notice = LAYOUT_FAILED;
             }
             entry->columns = entry->queued ? (int)sizeof QUEUED_LABEL - 1 : 1;
+            if (chat.style.work && entry->kind == ENTRY_MESSAGE)
+                entry->columns = min_int(office_ui_columns(message_name(entry)) + 1 + action_columns(COPY_LABEL), message);
             const Markdown_Glyph *glyphs = (const Markdown_Glyph *)entry->glyphs.items;
             for (size_t j = 0; j < entry->glyphs.count; ++j)
                 entry->columns = max_int(entry->columns, glyphs[j].style & (MARKDOWN_CODE_ROW | MARKDOWN_RULE)
@@ -761,19 +860,79 @@ static Ink message_ink(bool user) {
     return (Ink){style->text, style->muted, style->strong, style->link, style->code, style->rule};
 }
 
-static void draw_message(const Office_UI *ui, const Entry *entry, Rectangle area, int y) {
+/* A small button that ends at right. Returns true for a click. over is set when the pointer is on the button. */
+static bool draw_action(const Office_UI *ui, const char *label, const char *shown, int right, int y, Rectangle view, bool enabled, bool *over) {
+    const Office_Theme *theme = office_theme();
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, columns = action_columns(label), used = (int)strlen(shown);
+    Rectangle area = {right - columns * cell, y, columns * cell, line}, visible = GetCollisionRec(area, view);
+    bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), visible);
+    if (visible.height > line / 2.0f && chat.info.action_count < OFFICE_CHAT_ACTIONS) {
+        size_t i = chat.info.action_count++;
+        chat.info.actions[i].label = shown;
+        chat.info.actions[i].area = visible;
+    }
+    int edge = max_int(ui->border / 2, 1);
+    DrawRectangleRec(area, hover ? theme->tool_accent : theme->button_border);
+    DrawRectangleRec((Rectangle){area.x + edge, area.y + edge, area.width - 2 * edge, area.height - 2 * edge}, theme->button);
+    office_ui_text(ui, shown, (int)area.x + (columns - used) * cell / 2, y, used, theme->text);
+    if (hover) *over = true;
+    return hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Copy the text of a message, a memo, or an open card. */
+static bool copy_entry(const Entry *entry) {
+    Aids_String_Builder text;
+    Aids_Array items;
+    Office_Tool_Body body;
+    aids_string_builder_init(&text);
+    aids_array_init(&items, sizeof(Office_Tool_Item));
+    bool ok = true;
+    if (entry->kind == ENTRY_MESSAGE) {
+        Aids_String_Slice message = record(entry).text;
+        aids_string_slice_trim(&message);
+        ok = aids_string_builder_append_slice(&text, message) == AIDS_OK;
+    } else {
+        Aids_String_Builder details;
+        aids_string_builder_init(&details);
+        ok = append_details(entry, &body, &items, &details);
+        const Office_Tool_Item *item = (const Office_Tool_Item *)items.items;
+        for (size_t i = 0; i < items.count && ok; ++i) {
+            if (item[i].kind == OFFICE_ITEM_FILE) ok = aids_string_builder_append(&text, "%s\n", item[i].detail) == AIDS_OK;
+            else ok = aids_string_builder_append(&text, "#%u %s%s%s [%s]\n", item[i].id, item[i].title, item[i].detail[0] ? ", " : "",
+                                                 item[i].detail, item[i].pill) == AIDS_OK;
+        }
+        ok = ok && aids_string_builder_append_slice(&text, aids_string_slice_from_parts(details.items.items, details.items.count)) == AIDS_OK;
+        aids_string_builder_free(&details);
+    }
+    ok = ok && aids_string_builder_appendc(&text, '\0') == AIDS_OK;
+    if (ok) SetClipboardText((const char *)text.items.items);
+    else chat.notice = COPY_FAILED;
+    aids_array_free(&items);
+    aids_string_builder_free(&text);
+    return ok;
+}
+
+static void draw_copy(const Office_UI *ui, const Entry *entry, int right, int y, Rectangle view, bool enabled) {
+    bool copied = chat.copied == entry->start + 1 && GetTime() < chat.copied_until, over = false;
+    if (!draw_action(ui, COPY_LABEL, copied ? COPIED_LABEL : COPY_LABEL, right, y, view, enabled, &over) || !copy_entry(entry)) return;
+    chat.copied = entry->start + 1;
+    chat.copied_until = GetTime() + COPIED_SECONDS;
+}
+
+static void draw_message(const Office_UI *ui, const Entry *entry, Rectangle area, int y, bool enabled) {
     const Office_Chat_Style *style = &chat.style;
     int pad = text_pad(ui), width = entry->columns * ui->editing.cell_width + 2 * pad;
     int x = entry->user ? (int)(area.x + area.width) - width : (int)area.x;
     office_ui_box(ui, (Rectangle){x, y, width, message_height(ui, entry)}, entry->user ? style->user_border : style->agent_border,
                   entry->user ? style->user_fill : style->agent_fill);
     y += pad;
-    if (entry->queued) {
-        office_ui_text(ui, QUEUED_LABEL, x + pad, y, entry->columns, style->muted);
-        y += ui->editing.line_height;
-    }
+    int head = message_head(ui, entry), right = x + width - pad;
+    if (head) office_ui_text(ui, message_name(entry), x + pad, y, entry->columns - (style->work ? action_columns(COPY_LABEL) + 1 : 0),
+                             entry->user ? style->user_text : style->muted);
+    if (style->work) draw_copy(ui, entry, right, y, area, enabled);
+    y += head;
     const Ink ink = message_ink(entry->user);
-    draw_glyphs(ui, entry, &ink, area, x + pad, y, x + width - pad);
+    draw_glyphs(ui, entry, &ink, area, x + pad, y, right);
 }
 
 typedef struct {
@@ -891,15 +1050,98 @@ static bool draw_group(const Office_UI *ui, const Entry *first, Rectangle view, 
     return draw_row(ui, &row, view, y, enabled);
 }
 
-static void copy_details(const Entry *entry) {
-    Aids_String_Builder text;
-    Office_Tool_Body body;
-    aids_string_builder_init(&text);
-    if (append_details(entry, &body, &text) && aids_string_builder_appendc(&text, '\0') == AIDS_OK) {
-        SetClipboardText((const char *)text.items.items);
-        chat.notice = COPIED;
-    } else chat.notice = COPY_FAILED;
-    aids_string_builder_free(&text);
+/* The transcript has the full path. The path of an item can be cut. */
+static void open_file(const Entry *entry, size_t i) {
+    struct json_object *files = payload(record(entry).text);
+    if (!chat_file_open_external(file_path(files, i))) chat.notice = OPEN_FAILED;
+    json_object_put(files);
+}
+
+/* The face, the name, the state, the place in the team, and the model of an agent. */
+static void draw_agent(const Office_UI *ui, const Office_Tool_Item *item, Rectangle area) {
+    const Office_Theme *theme = office_theme();
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, pad = ui->border + CARD_GAP, size = portrait_size(ui), icon = icon_size(ui);
+    office_ui_box(ui, area, item->self ? theme->border_active : theme->tool_border, theme->tool);
+    int x = (int)area.x + pad, y = (int)area.y + pad, middle = (int)(area.y + area.height / 2);
+    if (!chat.style.portrait(item->title, (Rectangle){x, middle - size / 2, size, size}))
+        chat.style.icon(OFFICE_ICON_DIRECTORY, (Rectangle){x + (size - icon) / 2, middle - icon / 2, icon, icon});
+    x += size + cell;
+    int columns = ((int)(area.x + area.width) - pad - x) / cell, state = (int)strlen(item->pill) + 2;
+    const Badge self = {"YOU", theme->accent, theme->accent_border, theme->accent_text};
+    int self_columns = item->self ? (int)strlen(self.label) + 2 : 0, name = min_int(office_ui_columns(item->title), columns - state - self_columns - 2);
+    if (name > 0) office_ui_text(ui, item->title, x, y, name, theme->heading);
+    int at = x + (max_int(name, 0) + 1) * cell;
+    if (item->self) {
+        draw_badge(ui, &self, at, y + line / 2, self_columns);
+        at += (self_columns + 1) * cell;
+    }
+    Badge badge = state_badge(item->state);
+    badge.label = item->pill;
+    draw_badge(ui, &badge, at, y + line / 2, state);
+    uint32_t desk = chat.style.agent_desk(item->id);
+    const char *manager = item->parent ? chat.style.agent_name(item->parent) : NULL;
+    char place[OFFICE_TOOL_TEXT_CAP];
+    snprintf(place, sizeof place, "%s \u00b7 %s%s", desk ? TextFormat("Desk %u", desk) : "Left the office",
+             item->parent ? "Reports to " : "Boss", !item->parent ? "" : manager != NULL ? manager : UNKNOWN_AGENT_NAME);
+    office_ui_text(ui, place, x, y + line, columns, theme->text);
+    office_ui_text(ui, item->detail, x, y + 2 * line, columns, theme->muted);
+}
+
+/* The state, the number, the command, and the owner of a job. */
+static void draw_job(const Office_UI *ui, const Office_Tool_Item *item, Rectangle area) {
+    const Office_Theme *theme = office_theme();
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, pad = ui->border + CARD_GAP;
+    office_ui_box(ui, area, theme->tool_border, theme->tool);
+    int x = (int)area.x + pad, y = (int)area.y + pad, right = (int)(area.x + area.width) - pad;
+    Badge badge = state_badge(item->state);
+    badge.label = item->pill;
+    draw_badge(ui, &badge, x, y + line / 2, PILL_COLUMNS);
+    x += (PILL_COLUMNS + 1) * cell;
+    // An agent sees only its own jobs.
+    const char *owner = chat.style.agent_name(chat.agent);
+    int columns = owner != NULL ? office_ui_columns(owner) : 0;
+    if (columns && right - x > 3 * columns * cell) {
+        right -= columns * cell;
+        office_ui_text(ui, owner, right, y, columns, theme->muted);
+        right -= cell;
+    }
+    char number[16];
+    int used = snprintf(number, sizeof number, "#%u", item->id);
+    office_ui_text(ui, number, x, y, used, theme->tool_accent);
+    x += (used + 1) * cell;
+    if (right > x) office_ui_text(ui, item->title, x, y, (right - x) / cell, theme->text);
+}
+
+/* The name and the path of a file. Returns true for a click on Open. */
+static bool draw_file(const Office_UI *ui, const Office_Tool_Item *item, Rectangle area, Rectangle view, bool enabled, bool *over) {
+    const Office_Theme *theme = office_theme();
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, pad = ui->border + CARD_GAP;
+    office_ui_box(ui, area, theme->tool_border, theme->tool);
+    int x = (int)area.x + pad, y = (int)area.y + pad, right = (int)(area.x + area.width) - pad;
+    bool open = draw_action(ui, OPEN_LABEL, OPEN_LABEL, right, y + line / 2, view, enabled, over);
+    int columns = (right - x) / cell - action_columns(OPEN_LABEL) - 1;
+    if (columns > 0) {
+        office_ui_text(ui, item->title, x, y, columns, theme->heading);
+        office_ui_text(ui, item->detail, x, y + line, columns, theme->muted);
+    }
+    return open;
+}
+
+static void draw_items(const Office_UI *ui, const Entry *entry, Rectangle area, Rectangle view, bool enabled, bool *over) {
+    const Office_Tool_Item *items = (const Office_Tool_Item *)entry->items.items;
+    int width = ((int)area.width - (entry->roster - 1) * CARD_GAP) / entry->roster;
+    for (size_t i = 0; i < entry->items.count; ++i) {
+        int height = item_height(ui, &items[i]), column = (int)i % entry->roster, row = (int)i / entry->roster;
+        Rectangle card = {area.x + column * (width + CARD_GAP), area.y + row * (height + CARD_GAP), width, height};
+        if (!CheckCollisionRecs(card, view)) continue;
+        if (chat.info.item_count < OFFICE_CHAT_ITEMS) {
+            chat.info.items[chat.info.item_count].title = items[i].title;
+            chat.info.items[chat.info.item_count++].pill = items[i].pill;
+        }
+        if (items[i].kind == OFFICE_ITEM_AGENT) draw_agent(ui, &items[i], card);
+        else if (items[i].kind == OFFICE_ITEM_JOB) draw_job(ui, &items[i], card);
+        else if (draw_file(ui, &items[i], card, view, enabled, over)) open_file(entry, i);
+    }
 }
 
 /* The terminal below an open card, with a bar that names its content. A click copies the text. */
@@ -907,7 +1149,7 @@ static void draw_details(const Office_UI *ui, const Entry *entry, Rectangle view
     const Office_Theme *theme = office_theme();
     const Ink ink = {theme->term_text, Fade(theme->term_text, 0.6f), theme->term_strong, theme->diff_hunk, theme->term_bar, theme->tool_border};
     int cell = ui->editing.cell_width, indent = (entry->in_group ? CARET_COLUMNS : 0) * cell, bar = bar_height(ui), b = ui->border;
-    Rectangle area = {view.x + indent, y, view.width - indent, bar + entry->rows * ui->editing.line_height + 2 * TEXT_PAD + b};
+    Rectangle area = {view.x + indent, y, view.width - indent, details_height(ui, entry)};
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), GetCollisionRec(area, view));
     DrawRectangleRec(area, hover ? theme->tool_accent : theme->tool_border);
     DrawRectangleRec((Rectangle){area.x + b, area.y, area.width - 2 * b, area.height - b}, theme->term);
@@ -916,11 +1158,14 @@ static void draw_details(const Office_UI *ui, const Entry *entry, Rectangle view
     int fact = office_ui_columns(entry->body.fact), space = (right - x) / cell - fact - 1;
     office_ui_text(ui, entry->body.fact, right - fact * cell, top, fact, theme->term_strong);
     if (space > 0) office_ui_text(ui, entry->body.title, x, top, space, theme->term_text);
-    draw_glyphs(ui, entry, &ink, view, x, y + bar + TEXT_PAD, right);
-    if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) copy_details(entry);
+    int items = items_height(ui, entry);
+    bool over = false;
+    draw_items(ui, entry, (Rectangle){x, y + bar + TEXT_PAD, right - x, items}, view, enabled, &over);
+    draw_glyphs(ui, entry, &ink, view, x, y + bar + TEXT_PAD + (items ? items + GAP : 0), right);
+    if (hover && !over && ui_mouse_pressed(MOUSE_BUTTON_LEFT) && copy_entry(entry)) chat.notice = COPIED;
 }
 
-/* A message between two agents. It is always open. A click copies the text. */
+/* A message between two agents. It is always open. */
 static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, int y, bool enabled) {
     const Office_Theme *theme = office_theme();
     bool out = entry->outgoing;
@@ -939,6 +1184,8 @@ static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, i
     int columns = office_ui_columns(tag.label) + 2;
     draw_badge(ui, &tag, x, cy, columns);
     x += (columns + 1) * cell;
+    draw_copy(ui, entry, right, cy - line / 2, view, enabled);
+    right -= (action_columns(COPY_LABEL) + 1) * cell;
     // A delivered message needs no more words.
     if (entry->state != AGENT_TOOL_COMPLETE) {
         const Badge state = state_badge(entry->state);
@@ -949,14 +1196,13 @@ static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, i
     if (right > x) office_ui_text(ui, TextFormat("%s -> %s", entry->tool.target, entry->tool.note), x, cy - line / 2, (right - x) / cell, accent);
     const Ink ink = {theme->text, theme->muted, accent, accent, head, border};
     draw_glyphs(ui, entry, &ink, view, (int)area.x + pad, y + height + TEXT_PAD, (int)(area.x + area.width) - pad);
-    if (enabled && ui_mouse_pressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(ui_mouse_position(), GetCollisionRec(area, view))) copy_details(entry);
 }
 
 /* Returns the serial of the card that the user clicked, or zero. */
 static uint64_t draw_entry(const Office_UI *ui, const Entry *entry, Rectangle view, int y, bool enabled) {
     uint64_t clicked = 0;
     if (entry->kind == ENTRY_MESSAGE) {
-        draw_message(ui, entry, view, y);
+        draw_message(ui, entry, view, y, enabled);
         return 0;
     }
     if (entry->kind == ENTRY_NOTE) {
@@ -977,9 +1223,9 @@ static uint64_t draw_entry(const Office_UI *ui, const Entry *entry, Rectangle vi
     snprintf(fact, sizeof fact, "%s", call_fact(&entry->body.display));
     const Office_Tool *tool = &entry->tool;
     Row row = {.name = tool->name, .icon = tool->icon, .label = tool->label, .target = tool->target, .note = tool->note, .fact = fact,
-               .state = entry->state, .open = is_open(entry->serial), .indent = entry->in_group ? CARET_COLUMNS : 0};
+               .state = entry->state, .open = entry_open(entry), .indent = entry->in_group ? CARET_COLUMNS : 0};
     if (draw_row(ui, &row, view, y, enabled)) clicked = entry->serial;
-    if (entry->rows) draw_details(ui, entry, view, y + row_height(ui), enabled);
+    if (entry->rows || entry->items.count) draw_details(ui, entry, view, y + row_height(ui), enabled);
     return clicked;
 }
 

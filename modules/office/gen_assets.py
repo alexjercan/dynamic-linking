@@ -766,8 +766,8 @@ def speech(dots):
 def tool_icons():
     """The icons of the tool calls, in the order of Office_Icon in office_tool.h."""
     size = 16
-    icons = [Canvas(size, size) for _ in range(11)]
-    read, write, terminal, search, board, rack, print_, network, gear, memo, aside = icons
+    icons = [Canvas(size, size) for _ in range(12)]
+    read, write, terminal, search, board, rack, print_, network, gear, memo, aside, directory = icons
     read.rect(3, 1, 8, 14, WHITE)
     read.rect(11, 4, 2, 11, WHITE)
     read.rect(11, 3, 1, 1, STEEL_LIGHT)
@@ -834,6 +834,10 @@ def tool_icons():
     aside.rect(4, 12, 2, 1, WHITE)
     for x in (4, 7, 10):
         aside.rect(x, 6, 2, 2, BLUE)
+    for x, y, color in ((1, 3, GREEN), (9, 3, YELLOW), (5, 6, BLUE)):  # Three employees.
+        directory.rect(x + 1, y - 1, 4, 4, PAPER)
+        directory.rect(x + 1, y - 2, 4, 2, WOOD_DARK)
+        directory.rect(x, y + 3, 6, 5, color)
     for icon in icons:
         icon.outline()
     return sheet(icons)

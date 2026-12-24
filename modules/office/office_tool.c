@@ -2,12 +2,14 @@
 
 #include "../agent/agent_background.h"
 #include "../agent/agent_mcp.h"
+#include "office_map.h"
 
 #include <ctype.h>
 #include <inttypes.h>
 #include <json-c/json.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define KEY_COMMAND "command"
@@ -22,6 +24,16 @@
 #define KEY_COMPLETED "completed"
 #define KEY_TOTAL "total"
 #define KEY_STATE "state"
+#define KEY_EXIT_CODE "exit_code"
+#define KEY_ERROR "error"
+#define KEY_OUTPUT "output"
+#define KEY_AGENTS "agents"
+#define KEY_AGENT_ID "agent_id"
+#define KEY_SELF "self_id"
+#define KEY_PARENT "parent_id"
+#define KEY_NAME "name"
+#define KEY_HARNESS "harness"
+#define KEY_MODEL "model_id"
 #define AGY_KEY_COMMAND "CommandLine"
 #define MCP_SEPARATOR "__"
 #define MCP_PREFIX "mcp" MCP_SEPARATOR
@@ -147,6 +159,14 @@ static const char *shell_command(Json *record) {
     return command != NULL ? command : field(extra, KEY_COMMAND);
 }
 
+static Json *record_result(Json *record);
+
+/* Returns NULL if the value is not an array. */
+static Json *list(Json *object, const char *key) {
+    Json *value = get(object, key);
+    return json_object_is_type(value, json_type_array) ? value : NULL;
+}
+
 /* Join the strings of an array in one line. */
 static void join(char *out, size_t capacity, Json *array, bool files) {
     size_t used = 0, count = json_object_is_type(array, json_type_array) ? json_object_array_length(array) : 0;
@@ -157,6 +177,34 @@ static void join(char *out, size_t capacity, Json *array, bool files) {
         used += (size_t)snprintf(line + used, sizeof line - used, "%s%s", !i ? "" : files ? ", " : " ", files ? base_name(text) : text);
     }
     copy_line(out, capacity, line, strlen(line));
+}
+
+void office_tool_file_names(Json *paths, char out[OFFICE_TOOL_TEXT_CAP]) {
+    join(out, OFFICE_TOOL_TEXT_CAP, paths, true);
+}
+
+bool office_tool_is_noise(const Chat_Message *message, const Office_Tool *tool) {
+    if (message->tool_state == AGENT_TOOL_FAILED) return false;
+    return same(tool->name, AGENT_INITIAL_PROMPT_APPLIED) ||
+           (same(tool->name, AGENT_MCP_LIST_SKILLS_TOOL) && tool->reader == TOOL_MCP);
+}
+
+static void describe_directory(Office_Tool *tool, Json *record) {
+    tool->icon = OFFICE_ICON_DIRECTORY;
+    tool->label = "DIRECTORY";
+    COPY(tool->target, "Look up the employees");
+    Json *result = record_result(record), *agents = list(result, KEY_AGENTS);
+    if (agents != NULL) {
+        size_t count = json_object_array_length(agents), used = 0;
+        snprintf(tool->target, sizeof tool->target, "%zu employee%s", count, count == 1 ? "" : "s");
+        char names[OFFICE_TOOL_TEXT_CAP] = "";
+        for (size_t i = 0; i < count && used < sizeof names; ++i) {
+            const char *name = field(json_object_array_get_idx(agents, i), KEY_NAME);
+            used += (size_t)snprintf(names + used, sizeof names - used, "%s%s", i ? ", " : "", name != NULL ? name : "");
+        }
+        copy_line(tool->note, sizeof tool->note, names, strlen(names));
+    }
+    json_object_put(result);
 }
 
 static void describe_job(Office_Tool *tool, const Chat_Message *message, Json *input) {
@@ -240,7 +288,9 @@ void office_tool_describe(const Chat_Message *message, Office_Tool *tool) {
             tool->label = "PRINTER";
             const char *path = field(input, "path");
             if (path != NULL) COPY(tool->target, base_name(path));
-            else join(tool->target, sizeof tool->target, get(input, KEY_PATHS), true);
+            else office_tool_file_names(get(input, KEY_PATHS), tool->target);
+        } else if (same(tool->name, AGENT_MCP_LIST_TOOL)) {
+            describe_directory(tool, record);
         } else {
             COPY(tool->target, tool->name);
             describe_argument(tool, input);
@@ -404,12 +454,105 @@ static bool add_command(Aids_String_Builder *out, const char *command, Office_To
     return add(out, prompt) && add(out, command) && add(out, "\n");
 }
 
-static bool mcp_body(const Office_Tool *tool, Json *record, Json *result, Office_Tool_Body *body, Aids_String_Builder *text) {
+static void upper(char *text) {
+    for (; *text; ++text) *text = *text == '_' ? ' ' : (char)toupper((unsigned char)*text);
+}
+
+static bool add_agents(Json *result, Json *agents, Office_Tool_Body *body, Aids_Array *items) {
+    size_t count = json_object_array_length(agents);
+    int64_t self = json_object_get_int64(get(result, KEY_SELF));
+    COPY(body->title, "OFFICE DIRECTORY \u00b7 " AGENT_MCP_LIST_TOOL);
+    snprintf(body->fact, sizeof body->fact, "%zu / %d DESKS", count, OFFICE_DESK_COUNT);
+    for (size_t i = 0; i < count; ++i) {
+        Json *agent = json_object_array_get_idx(agents, i);
+        const char *name = field(agent, KEY_NAME), *state = field(agent, KEY_STATE);
+        const char *harness = field(agent, KEY_HARNESS), *model = field(agent, KEY_MODEL);
+        Office_Tool_Item item = {.kind = OFFICE_ITEM_AGENT, .id = (uint32_t)json_object_get_int64(get(agent, KEY_AGENT_ID)),
+                                 .parent = (uint32_t)json_object_get_int64(get(agent, KEY_PARENT)), .state = AGENT_TOOL_UNFINISHED};
+        item.self = item.id == self;
+        if (state != NULL) {
+            // "waiting_for_user" is too long for a pill.
+            copy_line(item.pill, sizeof item.pill, state, strcspn(state, "_"));
+            if (same(state, "active")) item.state = AGENT_TOOL_RUNNING;
+            upper(item.pill);
+        }
+        COPY(item.title, name != NULL ? name : "");
+        snprintf(item.detail, sizeof item.detail, "%s / %s", harness != NULL ? harness : "", model != NULL ? model : "");
+        if (aids_array_append(items, &item) != AIDS_OK) return false;
+    }
+    return true;
+}
+
+static void exit_pill(Office_Tool_Item *item, int code) {
+    snprintf(item->pill, sizeof item->pill, "EXIT %d", code);
+    item->state = code ? AGENT_TOOL_FAILED : AGENT_TOOL_COMPLETE;
+}
+
+/* The result has only the name of the program. command is the full command, or NULL. */
+static bool add_job(Json *job, const char *command, Aids_Array *items) {
+    static const struct { const char *state; Agent_Tool_State color; } ends[] = {
+        {"cancelled", AGENT_TOOL_UNFINISHED}, {"timed_out", AGENT_TOOL_FAILED}, {"terminated", AGENT_TOOL_FAILED}, {"failed", AGENT_TOOL_FAILED},
+    };
+    const char *state = field(job, BACKGROUND_STATE_KEY);
+    if (command == NULL) command = field(job, KEY_COMMAND);
+    Json *code = get(job, KEY_EXIT_CODE);
+    Office_Tool_Item item = {.kind = OFFICE_ITEM_JOB, .id = (uint32_t)json_object_get_int64(get(job, BACKGROUND_ID_KEY)), .state = AGENT_TOOL_RUNNING};
+    COPY(item.title, command != NULL ? command : "");
+    if (code != NULL) exit_pill(&item, json_object_get_int(code));
+    else if (state != NULL) {
+        COPY(item.pill, same(state, "running") ? "run" : state);
+        upper(item.pill);
+        for (size_t i = 0; i < sizeof ends / sizeof *ends; ++i) if (same(state, ends[i].state)) item.state = ends[i].color;
+    }
+    return aids_array_append(items, &item) == AIDS_OK;
+}
+
+/* Returns false if there is no result with jobs. */
+static bool rack_body(const Office_Tool *tool, Json *result, Office_Tool_Body *body, Aids_Array *items, Aids_String_Builder *text, bool *ok) {
+    Json *jobs = list(result, BACKGROUND_JOBS_KEY);
+    int64_t id = json_object_get_int64(get(result, BACKGROUND_ID_KEY));
+    if (jobs != NULL) {
+        size_t count = json_object_array_length(jobs);
+        COPY(body->title, "BACKGROUND JOBS");
+        snprintf(body->fact, sizeof body->fact, "%zu job%s", count, count == 1 ? "" : "s");
+        *ok = count || add(text, "The server rack has no jobs of this agent.\n");
+        for (size_t i = 0; i < count && *ok; ++i) *ok = add_job(json_object_array_get_idx(jobs, i), NULL, items);
+        return true;
+    }
+    if (!id || get(result, BACKGROUND_STATE_KEY) == NULL) return false;
+    snprintf(body->title, sizeof body->title, "SERVER RACK \u00b7 JOB #%" PRId64, id);
+    *ok = add_job(result, same(tool->name, AGENT_MCP_BACKGROUND_START_TOOL) ? tool->note : NULL, items);
+    const char *error = field(result, KEY_ERROR), *output = field(result, KEY_OUTPUT);
+    if (error != NULL) *ok = *ok && add(text, error) && add(text, "\n");
+    if (same(tool->name, BACKGROUND_OUTPUT_TOOL)) *ok = *ok && add(text, output != NULL && output[0] ? output : "No output.\n");
+    return true;
+}
+
+/* A finished job. The preview is "Background job #1: command" and the output has the exit code. */
+static bool notice_body(const Chat_Message *message, Json *record, Aids_Array *items, bool *ok) {
+    static const char number[] = BACKGROUND_TOOL_NAME " #", code[] = BACKGROUND_EXIT_DETAIL;
+    char preview[OFFICE_TOOL_TEXT_CAP];
+    copy_line(preview, sizeof preview, (const char *)message->preview.str, message->preview.len);
+    const char *detail = field(record, TOOL_REPORT_OUTPUT);
+    if (detail == NULL || strncmp(preview, number, sizeof number - 1) != 0) return false;
+    char *end;
+    Office_Tool_Item item = {.kind = OFFICE_ITEM_JOB, .id = (uint32_t)strtoul(preview + sizeof number - 1, &end, 10), .state = message->tool_state};
+    if (strncmp(end, ": ", 2) != 0) return false;
+    COPY(item.title, end + 2);
+    if (!strncmp(detail, code, sizeof code - 1)) exit_pill(&item, atoi(detail + sizeof code - 1));
+    else COPY(item.pill, message->tool_state == AGENT_TOOL_UNFINISHED ? "CANCELLED" : message->tool_state == AGENT_TOOL_FAILED ? "FAILED" : "DONE");
+    *ok = aids_array_append(items, &item) == AIDS_OK;
+    return true;
+}
+
+static bool mcp_body(const Office_Tool *tool, Json *record, Json *result, Office_Tool_Body *body, Aids_Array *items, Aids_String_Builder *text) {
+    Json *agents = tool->icon == OFFICE_ICON_DIRECTORY ? list(result, KEY_AGENTS) : NULL;
+    if (agents != NULL) return add_agents(result, agents, body, items);
+    bool ok = true;
+    if (tool->icon == OFFICE_ICON_SERVER_RACK && rack_body(tool, result, body, items, text, &ok)) return ok;
     Json *input = get(record, TOOL_REPORT_INPUT);
     const char *state = field(result, KEY_STATE);
-    int64_t job = json_object_get_int64(get(result, BACKGROUND_ID_KEY));
-    if (tool->icon == OFFICE_ICON_SERVER_RACK && job) snprintf(body->title, sizeof body->title, "SERVER RACK \u00b7 JOB #%" PRId64, job);
-    else snprintf(body->title, sizeof body->title, "%s \u00b7 %s", tool->label, tool->name);
+    snprintf(body->title, sizeof body->title, "%s \u00b7 %s", tool->label, tool->name);
     if (state != NULL) COPY(body->fact, state);
     if (same(tool->name, AGENT_MCP_BACKGROUND_START_TOOL)) {
         if (!add_command(text, tool->note, body)) return false;
@@ -419,20 +562,22 @@ static bool mcp_body(const Office_Tool *tool, Json *record, Json *result, Office
 }
 
 bool office_tool_body(const Chat_Message *message, const Office_Tool *tool, const char *(*agent_name)(uint32_t id),
-                      Office_Tool_Body *body, Aids_String_Builder *text) {
+                      Office_Tool_Body *body, Aids_Array *items, Aids_String_Builder *text) {
     *body = (Office_Tool_Body){0};
-    bool failed = message->tool_state == AGENT_TOOL_FAILED, ok = true;
+    bool failed = message->tool_state == AGENT_TOOL_FAILED, ok = true, structured = false;
     Json *record = read_record(message->text), *result = NULL;
     if (tool->reader == TOOL_TODO || (tool->reader == TOOL_MCP && !message->background)) {
         result = record_result(record);
         ok = tool->reader == TOOL_TODO ? todo_body(message, tool, agent_name, record, result, body, text)
-                                       : mcp_body(tool, record, result, body, text);
+                                       : mcp_body(tool, record, result, body, items, text);
+    } else if (message->background) {
+        structured = notice_body(message, record, items, &ok);
     } else if (tool->reader == TOOL_SHELL) {
         const char *command = shell_command(record);
         ok = add_command(text, command != NULL ? command : tool->target, body);
     }
     // The text of a result that is not an object is an error or plain output.
-    if (ok && result == NULL && (get(record, TOOL_REPORT_OUTPUT) != NULL || get(record, TOOL_REPORT_EXTRA) != NULL || record == NULL)) {
+    if (ok && result == NULL && !structured && (get(record, TOOL_REPORT_OUTPUT) != NULL || get(record, TOOL_REPORT_EXTRA) != NULL || record == NULL)) {
         if (body->markdown) ok = add(text, "\n---\n\n");
         ok = ok && chat_tool_display(message->text, tool->reader, failed, &body->display, text);
     } else if (ok) ok = chat_tool_display(message->text, tool->reader, failed, &body->display, NULL);

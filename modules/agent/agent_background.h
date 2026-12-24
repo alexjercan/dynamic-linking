@@ -24,6 +24,7 @@ typedef struct Background_Pool {
 #define BACKGROUND_OUTPUT_TOOL "background_output"
 #define BACKGROUND_NOTICE_CAP 256
 #define BACKGROUND_TOOL_NAME "Background job"
+#define BACKGROUND_EXIT_DETAIL "Exit code " // The detail of a notice, before the number.
 
 typedef struct {
     char prompt[BACKGROUND_NOTICE_CAP];
