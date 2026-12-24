@@ -5,6 +5,7 @@
 #include "office_tool.h"
 
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LIST_PERCENT 52
@@ -18,11 +19,12 @@
 typedef struct {
     uint32_t agent;
     int64_t presented;  // Unix time in seconds, or zero.
+    size_t order;       // By desk, and newest first for each agent.
     char path[PATH_MAX];
 } Row;
 
 static struct {
-    Aids_Array rows;       // Row. By desk, and newest first for each agent.
+    Aids_Array rows;       // Row. Newest first.
     double refreshed;
     uint32_t agent;        // The selected file. An empty path means the first one of the list.
     char path[PATH_MAX];
@@ -118,6 +120,13 @@ static bool add_newest(const Aids_Array *files) {
     return true;
 }
 
+/* Newest first. Files of the same second keep their order, and files without a time are last. */
+static int compare_rows(const void *a, const void *b) {
+    const Row *left = a, *right = b;
+    if (left->presented != right->presented) return left->presented < right->presented ? 1 : -1;
+    return (left->order > right->order) - (left->order < right->order);
+}
+
 static void refresh(const Office_Window *window) {
     double now = GetTime();
     if (now - printer.refreshed < REFRESH_SECONDS) return;
@@ -137,6 +146,9 @@ static void refresh(const Office_Window *window) {
         if (!add_newest(&files)) office_window_say(ALLOCATION_ERROR);
         aids_array_free(&files);
     }
+    Row *rows = (Row *)printer.rows.items;
+    for (size_t i = 0; i < printer.rows.count; ++i) rows[i].order = i;
+    if (printer.rows.count > 1) qsort(rows, printer.rows.count, sizeof *rows, compare_rows);
 }
 
 static const char *owner_name(const Office_Window *window, uint32_t agent) {

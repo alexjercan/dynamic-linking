@@ -6,6 +6,7 @@
 #include "office_tooltip.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LIST_PERCENT 52
@@ -21,6 +22,7 @@ typedef struct {
     const Agent_Summary *agent;
     Background_Job_View view;
     const Background_Job *job;
+    int desk;
 } Row;
 
 static struct {
@@ -53,26 +55,27 @@ const char *office_jobs_times(void) {
     return rack.output_job ? rack.times : NULL;
 }
 
-/* Active jobs first. The jobs of one agent are newest first. */
+/* Active jobs first, and the last start first in both groups. Jobs that did not start are last. */
+static int compare_rows(const void *a, const void *b) {
+    const Row *left = a, *right = b;
+    bool active = office_job_active(left->view.state);
+    if (active != office_job_active(right->view.state)) return active ? -1 : 1;
+    if (left->view.started_at != right->view.started_at) return left->view.started_at < right->view.started_at ? 1 : -1;
+    // In the same second: by desk, and the newest job of an agent first.
+    if (left->desk != right->desk) return left->desk < right->desk ? -1 : 1;
+    return (left->view.id < right->view.id) - (left->view.id > right->view.id);
+}
+
 static int collect(const Office_Window *window, Row rows[JOB_LIMIT]) {
     int count = 0;
     int64_t now = platform_monotonic_ms();
-    for (int finished = 0; finished < 2; ++finished) {
-        for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
-            const Agent_Summary *agent = &window->sim->workers[i].info;
-            const Background_Pool *pool = agent->id ? agent_namespaces_background(window->spaces, window->folder, agent->id) : NULL;
-            int first = count;
-            for (const Background_Job *job = pool != NULL ? background_first(pool) : NULL; job != NULL && count < JOB_LIMIT; job = background_next(job)) {
-                Row row = {agent, background_job_view(job, now), job};
-                if (office_job_active(row.view.state) != finished) rows[count++] = row;
-            }
-            for (int low = first, high = count - 1; low < high; ++low, --high) {
-                Row swap = rows[low];
-                rows[low] = rows[high];
-                rows[high] = swap;
-            }
-        }
+    for (int i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *agent = &window->sim->workers[i].info;
+        const Background_Pool *pool = agent->id ? agent_namespaces_background(window->spaces, window->folder, agent->id) : NULL;
+        for (const Background_Job *job = pool != NULL ? background_first(pool) : NULL; job != NULL && count < JOB_LIMIT; job = background_next(job))
+            rows[count++] = (Row){agent, background_job_view(job, now), job, i};
     }
+    if (count > 1) qsort(rows, (size_t)count, sizeof *rows, compare_rows);
     return count;
 }
 

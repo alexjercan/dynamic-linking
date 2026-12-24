@@ -413,7 +413,7 @@ tools at once.
 | `[-]` | Cancelled |
 
 **Printer.** The files that the agents presented with `attach_files` or
-`preview_file`, by desk and newest first. The list comes from the conversations,
+`preview_file`, newest first. The list comes from the conversations,
 so `/new`, `/clear`, and firing an agent remove its files from the list. The
 files stay on the disk. An icon before each name shows the type of the file: web
 page, image, video, sound, text, PDF, data, code, archive, or other. The row
@@ -432,13 +432,14 @@ the temporary folder (`/tmp` or `$TMPDIR`) leaves the list as soon as it is gone
 from the disk. A project file that is gone stays for the 24 hours, because a build
 can make it again.
 
-**Server rack.** The background jobs of all agents, active ones first, with
-their live output. The time of a job looks like `12.3s`, `5m 00s`, or `1h 05m`.
-A job that did not start shows no time. The row also shows when the job started:
-the time for today, or else the date. The panel on the right shows the full date
-and time of the start and the end. **Stop** ends a job. **Delete** removes
-a finished job from the list of its agent. A finished job leaves the list one
-hour after its agent received the result.
+**Server rack.** The background jobs of all agents with their live output.
+Active jobs are first. In both groups, the job that started last is at the top.
+The time of a job looks like `12.3s`, `5m 00s`, or `1h 05m`. A job that did not
+start shows no time. The row also shows when the job started: the time for
+today, or else the date. The panel on the right shows the full date and time of
+the start and the end. **Stop** ends a job. **Delete** removes a finished job
+from the list of its agent. A finished job leaves the list one hour after its
+agent received the result.
 
 The buttons that remove or stop something are red, at the right end of each row,
 and solid red under the mouse. A click in the gap next to them does nothing.

@@ -44,9 +44,9 @@ def controls(state, name, item=None):
     return [control for control in state["controls"] if control["name"] == name and item in (None, control["item"])]
 
 
-def press(office, name, item=None):
+def press(office, name, item=None, index=0):
     state = shown(office, f"control {name} {item or ''}", lambda state: controls(state, name, item))
-    control = controls(state, name, item)[0]
+    control = controls(state, name, item)[index]
     click_at(office, (control["x"], control["y"]))
 
 
@@ -214,10 +214,38 @@ def test_filter(office, client):
     close(office)
 
 
+def next_second():
+    """The lists sort by the time in seconds."""
+    second = int(time.time())
+    while int(time.time()) == second:
+        time.sleep(0.02)
+
+
+def job_order(office, clients):
+    """Active jobs first, and the last start first in both groups, across all agents."""
+    ada, bob = clients
+    jobs = []
+    for client, argv in ((ada, ["true", "1"]), (bob, ["sleep", "301"]), (ada, ["sleep", "302"]), (bob, ["true", "2"])):
+        next_second()
+        jobs.append((client, client.tool(BACKGROUND_START, {"argv": argv})["job_id"]))
+    names = ["sleep 302", "sleep 301", "true 2", "true 1"]
+    shown(office, "jobs by time", lambda state: [control["item"] for control in controls(state, "Job")] == names)
+    office.screenshot("props-rack-order.png")
+    for client, id in jobs[1:3]:
+        client.tool(BACKGROUND_STOP, {"job_id": id})
+    # Without active jobs, the starts decide.
+    names = ["true 2", "sleep 302", "sleep 301", "true 1"]
+    shown(office, "finished jobs by time", lambda state: [control["item"] for control in controls(state, "Job")] == names)
+    for client, id in jobs:
+        client.tool(BACKGROUND_DELETE, {"job_id": id})
+
+
 def test_rack(office, clients):
     ada, bob = clients
     open_prop(office, RACK, "Server rack")
     shown(office, "no jobs", lambda state: not controls(state, "Job"))
+    job_order(office, clients)
+    shown(office, "no jobs again", lambda state: not controls(state, "Job"))
     script = "import time\nfor i in range(400): print('line', i, flush=True)\ntime.sleep(1)\nprint('late', flush=True)\ntime.sleep(300)"
     ada.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", script]})
     bob.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", "print('bob was here'); raise SystemExit(3)"]})
@@ -313,10 +341,12 @@ def test_printer(office, clients, folder):
     png(picture, 120, 80)
     ada.tool(ATTACH_FILES, {"paths": [str(report), str(picture)]})
     ada.tool(ATTACH_FILES, {"paths": [str(report)]})
+    next_second()
     bob.tool(PREVIEW_FILE, {"path": str(picture)})
     state = shown(office, "files of both agents", lambda state: len(controls(state, "File")) == 3)
-    # By desk, newest first, and each file once for each agent.
-    assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png", "picture.png"]
+    # Newest first across all agents, and each file once for each agent.
+    assert [control["item"] for control in controls(state, "File")] == ["picture.png", "report.md", "picture.png"]
+    press(office, "File", "report.md")
     shown(office, "text", lambda state: state["detail"].startswith("# Report"))
     office.screenshot("props-printer-text.png")
     drag_preview(office)
@@ -328,13 +358,14 @@ def test_printer(office, clients, folder):
     state = shown(office, "detached report", lambda state: not controls(state, "File", "report.md"))
     assert len(controls(state, "File", "picture.png")) == 2 and state["notice"] == "", state
     assert report.is_file()
-    press(office, DETACH, "picture.png")
+    press(office, DETACH, "picture.png", 1)  # The entry of Ada. Bob presented it later.
     shown(office, "one entry", lambda state: len(controls(state, "File")) == 1 and state["image"] == 120)
     office.screenshot("props-printer-detach.png")
     close(office)
     open_prop(office, PRINTER, "Printer")
     assert len(controls(props(office), "File")) == 1, "still detached"
-    # A file that the agent presents again is back, and its other files are not.
+    # A file that the agent presents again is back at the top, and its other files are not.
+    next_second()
     ada.tool(ATTACH_FILES, {"paths": [str(report)]})
     shown(office, "attached again", lambda state: [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png"])
     press(office, "File", "picture.png")
