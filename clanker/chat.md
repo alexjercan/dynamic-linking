@@ -241,6 +241,8 @@ Copilot still applies its deny rules and managed policy.
 - Click to place the caret. Drag or use Shift+Arrow to select text. Ctrl+Left
   and Ctrl+Right move by word. Ctrl+Backspace deletes the previous word.
 - Ctrl+A selects all. Ctrl+C copies, Ctrl+X cuts, and Ctrl+V pastes.
+- Keys, text, and clicks that arrive during a slow frame keep their order. A key
+  or a click also keeps the Ctrl and Shift that you held at that time.
 - Messages display Markdown headings, lists, task lists, quotes, code, emphasis,
   links, and tables. Links are labels, and images show their alt text. Clanker
   does not open links, fetch images, or render HTML. Tool details stay plain text.

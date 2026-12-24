@@ -1,13 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #define GetClipboardText test_get_clipboard
 #define SetClipboardText test_set_clipboard
-#define GetCharPressed test_get_char
+#define chat_input_character test_get_char
+#define chat_input_mods test_mods
 #define IsKeyDown test_key_down
-#define IsKeyPressed test_key_pressed
+#define chat_input_key_latched test_key_pressed
 #define IsKeyPressedRepeat test_key_repeat
 #define GetMousePosition test_get_mouse
 #define IsMouseButtonDown test_mouse_down
-#define IsMouseButtonPressed test_mouse_pressed
+#define chat_input_mouse_latched test_mouse_pressed
 #define GetMouseWheelMove test_get_wheel
 #define GetTime test_get_time
 #include "../../modules/agent/chat.c"
@@ -28,6 +29,10 @@ const char *test_get_clipboard(void) { return clipboard; }
 void test_set_clipboard(const char *text) { strcpy(clipboard, text); }
 int test_get_char(void) { int cp = typed; typed = 0; return cp; }
 bool test_key_down(int code) { return (code == KEY_LEFT_CONTROL && ctrl) || (code == KEY_LEFT_SHIFT && shift); }
+bool test_mods(int *mods) {
+    *mods = (ctrl ? INPUT_CTRL : 0) | (shift ? INPUT_SHIFT : 0);
+    return key || mouse_pressed;
+}
 bool test_key_pressed(int code) { return code == key; }
 bool test_key_repeat(int code) { (void)code; return false; }
 Vector2 test_get_mouse(void) { return mouse; }

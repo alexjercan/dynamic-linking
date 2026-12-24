@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from test_chat import GET, LIST, PROMPT, RESET, request, until
+from test_input_latch import slow_frame
 from test_mcp import ASK_USER, BACKGROUND_START, Mcp
 from test_office_sim import HARNESSES, HOLD, hire, office_window
 from test_office_ui import POINTS, click, move, open_bubble, tap, tooltip, windows
@@ -24,6 +25,7 @@ def desk_point(desk):
 
 
 DESK_1, DESK_2 = desk_point(1), desk_point(2)
+STOP_AFTER_SEND = "0.5"  # STOP_AFTER_SEND_SECONDS. Stop ignores an earlier click after Send.
 OUTSIDE = (40, 256)  # Left of the computer at 1x.
 LABELS = {"pi": "Pi", "claude": "Claude Code", "agy": "AGY", "codex": "Codex", "copilot": "GitHub Copilot"}
 
@@ -76,9 +78,7 @@ def choose(office, name, item):
 
 def write(office, name, text):
     press(office, name)
-    # Hold Ctrl for some frames. A shorter press can end before the window reads it.
-    office.xdo("keydown", "ctrl", "sleep", "0.05", "key", "a", "sleep", "0.05", "keyup", "ctrl", "sleep", "0.05",
-               "type", "--delay", "15", text)
+    office.xdo("key", "ctrl+a", "type", "--delay", "15", text)
 
 
 def open_desk(office, point, desk):
@@ -278,8 +278,11 @@ def test_keys(office, boss):
     office.xdo("type", "--delay", "30", "234")
     chat(office, "digits in the draft", lambda chat: chat["draft"] == "234")
     assert monitor(office)["desk"] == 1
-    tap(office, "BackSpace", "BackSpace", "BackSpace")
-    chat(office, "empty draft", lambda chat: chat["draft"] == "")
+    # The keys of one slow frame keep their order, and their Ctrl and Shift.
+    with slow_frame(office.app):
+        office.xdo("key", "ctrl+a", "key", "5", "key", "shift+Return", "key", "6")
+    chat(office, "keys of a slow frame", lambda chat: chat["draft"] == "5\n6")
+    write_field(office, "")
     press(office, "Settings")
     write(office, "Auto-compact at", "80000")
     press(office, "Save")
@@ -343,6 +346,7 @@ def test_activity(office, boss):
     shown(office, "Send", lambda state: "Send" in names(state) and "Stop" not in names(state))
     office.screenshot("4-activity-steer.png")
     write_field(office, "")
+    office.xdo("sleep", STOP_AFTER_SEND)
     press(office, "Stop")
     idle(office, boss)
 
@@ -428,8 +432,7 @@ def names(state):
 
 def write_field(office, text):
     """Replace the prompt."""
-    office.xdo("keydown", "ctrl", "sleep", "0.05", "key", "a", "sleep", "0.05", "keyup", "ctrl", "sleep", "0.05",
-               "keydown", "BackSpace", "sleep", "0.05", "keyup", "BackSpace")
+    office.xdo("key", "ctrl+a", "key", "BackSpace")
     if text:
         office.xdo("type", "--delay", "15", text)
     chat(office, "replaced text", lambda chat: chat["draft"] == text)

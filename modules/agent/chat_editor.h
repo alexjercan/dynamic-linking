@@ -78,7 +78,6 @@ bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, in
                    const Aids_String_Builder *source);
 void editor_free_layout(Text_Layout *layout);
 int editor_column_at(const char *text, size_t start, size_t end);
-bool editor_shift_down(void);
 bool editor_key_step(int key);
 void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_Layout *l,
                    int y, int width, bool enabled, bool multiline, const FilePathList *dropped);

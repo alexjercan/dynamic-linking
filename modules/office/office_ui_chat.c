@@ -547,7 +547,7 @@ static void poll_dictation(Office_UI *ui, Agent_Namespaces *spaces) {
 /* Ctrl+R does the same as a click. */
 static void draw_microphone(const Office_UI *ui, Rectangle area, bool enabled) {
     bool recording = office_voice_recording(), waiting = office_voice_active() && !recording;
-    bool shortcut = enabled && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
+    bool shortcut = enabled && ui_ctrl_down() && ui_key_pressed(KEY_R);
     chat.info.microphone = area;
     if (chat.style.button(ui, recording ? RECORDING_LABEL : waiting ? FINISHING_LABEL : MIC_LABEL, area, enabled && !waiting,
                           recording ? OFFICE_CHAT_BUTTON_DANGER : OFFICE_CHAT_BUTTON) || shortcut) toggle_dictation();
@@ -1388,7 +1388,7 @@ static void question_keys(const Agent_Question_Item *item) {
     if (!item->count) return;
     if (editor_key_step(KEY_UP)) {
         if (editor->focused) {
-            if (editor_shift_down() || editor->caret != 0) return;
+            if (ui_shift_down() || editor->caret != 0) return;
             editor->focused = false;
             chat.cursor = item->count - 1;
         } else if (chat.cursor) --chat.cursor;
@@ -1451,7 +1451,7 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     // The manager takes an answer only after the turn of the question ended.
     bool ready = enabled && !agent->busy, last = chat.page + 1 == chat.question.count;
     bool complete = question_complete() && !office_voice_active();
-    bool enter = enabled && !editor_shift_down() && ui_enter_pressed(), tab = enabled && ui_key_pressed(KEY_TAB);
+    bool enter = enabled && !ui_shift_down() && ui_enter_pressed(), tab = enabled && ui_key_pressed(KEY_TAB);
     int size = office_ui_button_width(ui, DISMISS_LABEL);
     x = (int)area.x;
     y = (int)(area.y + area.height) - button_height;
@@ -1477,9 +1477,9 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
             chat.scroll = 0;
             if (!dismiss) office_cues_send();
         }
-    } else if (chat.page > 0 && (back || (tab && editor_shift_down()))) {
+    } else if (chat.page > 0 && (back || (tab && ui_shift_down()))) {
         question_page(chat.page - 1);
-    } else if (!last && (forward || enter || (tab && !editor_shift_down()))) {
+    } else if (!last && (forward || enter || (tab && !ui_shift_down()))) {
         question_page(chat.page + 1);
     }
 }
@@ -1502,7 +1502,7 @@ static void draw_composer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     draw_microphone(ui, (Rectangle){right - send - GAP - microphone, bottom - row, microphone, row}, enabled);
     Aids_String_Slice prompt = builder_slice(&chat.draft);
     aids_string_slice_trim(&prompt);
-    bool enter = enabled && !editor_shift_down() && ui_enter_pressed();
+    bool enter = enabled && !ui_shift_down() && ui_enter_pressed();
     if (enter && office_voice_recording()) {
         toggle_dictation();
         chat.voice_sends = true;

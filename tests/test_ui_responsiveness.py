@@ -46,12 +46,14 @@ def test_ui_responsiveness(work, display, state_home):
     hold, release = build / "copilot-open-hold", build / "copilot-open-release"
     with start(work, display, "ui-responsiveness", state_home):
         ui = Session(build, display)
-        streaming = request(build, CREATE, name=b"Streaming", **CONFIGS["pi"]).id
-        noisy = request(build, CREATE, name=b"Noisy", **CONFIGS["pi"]).id
-        typing = request(build, CREATE, name=b"Typing", **CONFIGS["pi"]).id
-        for agent in (streaming, noisy, typing):
+
+        def create(name):
+            agent = request(build, CREATE, name=name, **CONFIGS["pi"]).id
             until(lambda: request(build, GET, agent).status == b"Ready", "agent ready")
-        # Launch log lines follow agent creation: 0 streaming, 1 noisy, 2 typing.
+            return agent
+
+        # Wait for each agent, so that the launch log has their order: 0 streaming, 1 noisy, 2 typing.
+        streaming, noisy, typing = create(b"Streaming"), create(b"Noisy"), create(b"Typing")
         typing_index = 2
         assert request(build, PROMPT, streaming, prompt=STREAM_PROMPT.encode()).ok
         Mcp(build, 1, "pi").tool(

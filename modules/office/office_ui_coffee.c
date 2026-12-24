@@ -585,7 +585,7 @@ static void draw_feed(const Office_Window *window, Rectangle area, const char *h
 /* Ctrl+R does the same as a click. */
 static void draw_microphone(const Office_Window *window, Rectangle area) {
     bool recording = office_voice_recording(), waiting = office_voice_active() && !recording;
-    bool shortcut = window->accept && !waiting && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
+    bool shortcut = window->accept && !waiting && ui_ctrl_down() && ui_key_pressed(KEY_R);
     const char *label = recording ? RECORDING_LABEL : waiting ? FINISHING_LABEL : MIC_LABEL;
     if (office_window_button(window, label, area, !waiting, recording ? OFFICE_BUTTON_DANGER : OFFICE_BUTTON_PLAIN) || shortcut)
         office_window_say(office_voice_toggle());

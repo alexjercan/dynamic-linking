@@ -6,47 +6,89 @@
 
 #define INPUT_KEY_LIMIT (GLFW_KEY_LAST + 1)
 #define INPUT_BUTTON_LIMIT (GLFW_MOUSE_BUTTON_LAST + 1)
-#define INPUT_CLICK_QUEUE 64
-#define INPUT_KEY_QUEUE_MAX 255
+#define INPUT_QUEUE 512
+
+_Static_assert(INPUT_SHIFT == GLFW_MOD_SHIFT && INPUT_CTRL == GLFW_MOD_CONTROL && INPUT_ALT == GLFW_MOD_ALT &&
+               INPUT_SUPER == GLFW_MOD_SUPER, "the modifiers are the GLFW bits");
+
+typedef enum { INPUT_KEY, INPUT_CHARACTER, INPUT_CLICK } Input_Kind;
 
 typedef struct {
-    int button;
+    Input_Kind kind;
+    int code;  // Key, codepoint, or mouse button.
+    int mods;  // Modifiers at the time of a key press or a click.
     Vector2 position;
-} Input_Click;
+} Input_Event;
 
 static GLFWwindow *window;
 static GLFWkeyfun previous_key;
 static GLFWmousebuttonfun previous_button;
 static GLFWcharfun previous_char;
-/* Callbacks add presses during the poll. Each frame delivers at most one press
- * per key and one mouse press, so a burst during a slow frame is spread over
- * the next frames instead of collapsing into one. */
-static unsigned char key_queue[INPUT_KEY_LIMIT];
-static Input_Click clicks[INPUT_CLICK_QUEUE];
-static size_t click_head, click_count;
+/* Callbacks add events during the poll, in the order of the user. A slow frame can get many of them. */
+static Input_Event events[INPUT_QUEUE];
+static size_t event_head, event_count;
+static bool overflow;
+/* The part of the queue that this frame delivers. */
 static bool frame_keys[INPUT_KEY_LIMIT];
+static int frame_text[INPUT_QUEUE];
+static size_t text_count, text_next;
 static bool frame_click;
-/* Raylib queues the same characters in the same poll, so they are its queue for this frame. */
-static bool typed, frame_typed;
+static Input_Event frame_mouse;
+static int frame_mods;  // 0 for text without a press.
 static bool frame_input, suppressed;
-static Input_Click frame_press;
+
+/* A full queue drops all new events until it is empty again. So the user gets the start of the input,
+ * and never text without the shortcut before it. */
+static void add_event(Input_Event event) {
+    overflow = event_count == INPUT_QUEUE || (overflow && event_count);
+    if (!overflow) events[(event_head + event_count++) % INPUT_QUEUE] = event;
+}
+
+static bool modifier_key(int key) {
+    return key >= GLFW_KEY_LEFT_SHIFT && key <= GLFW_KEY_RIGHT_SUPER;
+}
+
+/* Keys that type text can share a frame. Any other key, such as BackSpace or Ctrl+A, is a command. */
+static bool types_text(const Input_Event *event) {
+    bool keypad = event->code >= GLFW_KEY_KP_0 && event->code <= GLFW_KEY_KP_EQUAL && event->code != GLFW_KEY_KP_ENTER;
+    // AltGr can arrive as Ctrl+Alt, and it types text.
+    bool shortcut = !(event->mods & INPUT_CTRL) != !(event->mods & INPUT_ALT) || (event->mods & INPUT_SUPER);
+    return !shortcut && (event->code < GLFW_KEY_ESCAPE || keypad);
+}
 
 /* Raylib key and mouse button codes are GLFW codes. */
 static void key_callback(GLFWwindow *source, int key, int scancode, int action, int mods) {
     if (previous_key) previous_key(source, key, scancode, action, mods);
-    if (action == GLFW_PRESS && key >= 0 && key < INPUT_KEY_LIMIT && key_queue[key] < INPUT_KEY_QUEUE_MAX) ++key_queue[key];
+    if (action != GLFW_PRESS || key < 0 || key >= INPUT_KEY_LIMIT || modifier_key(key)) return;
+    add_event((Input_Event){.kind = INPUT_KEY, .code = key, .mods = mods});
 }
 
 static void button_callback(GLFWwindow *source, int button, int action, int mods) {
     // Raylib updates the cursor position before this event, so it is the press position.
     if (previous_button) previous_button(source, button, action, mods);
-    if (action != GLFW_PRESS || button < 0 || button >= INPUT_BUTTON_LIMIT || click_count == INPUT_CLICK_QUEUE) return;
-    clicks[(click_head + click_count++) % INPUT_CLICK_QUEUE] = (Input_Click){button, GetMousePosition()};
+    if (action != GLFW_PRESS || button < 0 || button >= INPUT_BUTTON_LIMIT) return;
+    add_event((Input_Event){.kind = INPUT_CLICK, .code = button, .mods = mods, .position = GetMousePosition()});
 }
 
 static void char_callback(GLFWwindow *source, unsigned int codepoint) {
     if (previous_char) previous_char(source, codepoint);
-    typed = true;
+    add_event((Input_Event){.kind = INPUT_CHARACTER, .code = (int)codepoint});
+}
+
+/* Add the event to this frame. False if it must wait for the next frame, so that the order stays correct. */
+static bool deliver(const Input_Event *event) {
+    if (event->kind == INPUT_CHARACTER) {
+        frame_text[text_count++] = event->code;
+        return true;
+    }
+    if (event->kind == INPUT_KEY && types_text(event) ? frame_keys[event->code] : frame_input) return false;
+    frame_mods = event->mods;
+    if (event->kind == INPUT_KEY) frame_keys[event->code] = true;
+    else {
+        frame_click = true;
+        frame_mouse = *event;
+    }
+    return true;
 }
 
 void chat_input_begin_frame(void) {
@@ -56,20 +98,17 @@ void chat_input_begin_frame(void) {
         previous_button = glfwSetMouseButtonCallback(window, button_callback);
         previous_char = glfwSetCharCallback(window, char_callback);
     }
-    frame_typed = typed;
-    typed = false;
-    for (size_t key = 0; key < INPUT_KEY_LIMIT; ++key) {
-        frame_keys[key] = key_queue[key] != 0;
-        if (key_queue[key]) --key_queue[key];
+    memset(frame_keys, 0, sizeof frame_keys);
+    text_count = text_next = 0;
+    frame_mods = 0;
+    frame_click = frame_input = false;
+    for (bool alone = false; event_count && !alone; --event_count) {
+        const Input_Event *event = &events[event_head];
+        if (!deliver(event)) break;
+        frame_input = true;
+        alone = event->kind == INPUT_CLICK || (event->kind == INPUT_KEY && !types_text(event));
+        event_head = (event_head + 1) % INPUT_QUEUE;
     }
-    frame_click = click_count != 0;
-    if (frame_click) {
-        frame_press = clicks[click_head];
-        click_head = (click_head + 1) % INPUT_CLICK_QUEUE;
-        --click_count;
-    }
-    frame_input = frame_click || frame_typed;
-    for (size_t key = 0; key < INPUT_KEY_LIMIT && !frame_input; ++key) frame_input = frame_keys[key];
 }
 
 void chat_input_release(void) {
@@ -86,12 +125,13 @@ void chat_input_release(void) {
     previous_key = NULL;
     previous_button = NULL;
     previous_char = NULL;
-    typed = frame_typed = false;
-    frame_input = suppressed = false;
-    memset(key_queue, 0, sizeof key_queue);
+    event_head = event_count = text_count = text_next = 0;
     memset(frame_keys, 0, sizeof frame_keys);
-    click_head = click_count = 0;
-    frame_click = false;
+    overflow = frame_click = frame_input = suppressed = false;
+}
+
+bool chat_input_waiting(void) {
+    return event_count != 0;
 }
 
 bool chat_input_key_latched(int key) {
@@ -99,16 +139,25 @@ bool chat_input_key_latched(int key) {
 }
 
 bool chat_input_mouse_latched(int button) {
-    return frame_click && frame_press.button == button;
+    return frame_click && frame_mouse.code == button;
 }
 
 bool chat_input_press_position(Vector2 *position) {
-    if (frame_click) *position = frame_press.position;
+    if (frame_click) *position = frame_mouse.position;
     return frame_click;
 }
 
+bool chat_input_mods(int *mods) {
+    if (frame_input) *mods = frame_mods;
+    return frame_input;
+}
+
+int chat_input_character(void) {
+    return text_next < text_count ? frame_text[text_next++] : 0;
+}
+
 bool chat_input_typed(void) {
-    return frame_typed && !suppressed;
+    return text_next < text_count && !suppressed;
 }
 
 bool chat_input_had_input(void) {

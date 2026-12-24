@@ -811,7 +811,7 @@ static bool append_dictation(const char *text) {
 }
 
 static bool dictation_shortcut_pressed(void) {
-    return (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
+    return ui_ctrl_down() && ui_key_pressed(KEY_R);
 }
 
 static void toggle_dictation(void) {
@@ -2371,7 +2371,7 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
         editing.over_field |= message_selection.dragging;
     }
     bool editor_focused = asked.id ? question_edit.focused : draft_edit.focused;
-    if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_C))
+    if (!editor_focused && ui_ctrl_down() && ui_key_pressed(KEY_C))
         copy_message_selection(row);
 }
 
@@ -2386,7 +2386,7 @@ static void draw_transcript(int top, int bottom) {
         return;
     }
     bool modal = chat_modal_open();
-    if (!modal && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_O)) {
+    if (!modal && ui_ctrl_down() && ui_key_pressed(KEY_O)) {
         all_tools_open = !all_tools_open;
         tool_override = 0;
         group_overrides.count = 0;
@@ -5001,7 +5001,7 @@ static bool reset_requested(void) {
 static void composer_action(bool can_send, bool can_cancel, bool focused, bool send_clicked, bool cancel_clicked) {
     if (can_cancel && (cancel_clicked || escape_for_chat())) {
         queue_action(AGENT_CANCEL, view.id);
-    } else if (can_send && (send_clicked || (focused && !editor_shift_down() && ui_enter_pressed()))) {
+    } else if (can_send && (send_clicked || (focused && !ui_shift_down() && ui_enter_pressed()))) {
         if (reset_requested()) {
             queue_action(AGENT_RESET, view.id);
             return;
@@ -5027,7 +5027,7 @@ static void question_choice_keys(const Agent_Question_Item *item, Question_Draft
     if (!item->count) return;
     if (editor_key_step(KEY_UP)) {
         if (question_edit.focused) {
-            if (editor_shift_down() || question_edit.caret != 0) return;
+            if (ui_shift_down() || question_edit.caret != 0) return;
             question_edit.focused = false;
             question_cursor = item->count - 1;
         } else if (question_cursor) --question_cursor;
@@ -5059,7 +5059,7 @@ static const char *answer_btw(void) {
 static void question_action(bool enabled, bool dismiss, bool back, bool next, bool send) {
     if (!enabled) return;
     const char *btw = answer_btw();
-    if (btw && (send || (!editor_shift_down() && ui_enter_pressed()))) {
+    if (btw && (send || (!ui_shift_down() && ui_enter_pressed()))) {
         if (queue_action(AGENT_BTW, view.id)) {
             queued.prompt = btw;
             queued.question_id = asked.id;
@@ -5069,7 +5069,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     bool has_next = question_page + 1 < asked.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
-    bool enter = !editor_shift_down() && ui_enter_pressed();
+    bool enter = !ui_shift_down() && ui_enter_pressed();
     bool tab = ui_key_pressed(KEY_TAB);
     dismiss = ready && (dismiss || escape_for_chat());
     send = !has_next && can_send && (send || enter);
@@ -5082,9 +5082,9 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
                                                            builder_text(&question_answers[i].text)};
             }
         }
-    } else if (question_page && (back || (tab && editor_shift_down()))) {
+    } else if (question_page && (back || (tab && ui_shift_down()))) {
         focus_question_page(question_page - 1);
-    } else if (has_next && (next || enter || (tab && !editor_shift_down()))) {
+    } else if (has_next && (next || enter || (tab && !ui_shift_down()))) {
         focus_question_page(question_page + 1);
     }
 }
@@ -5249,7 +5249,7 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
         // This Escape keeps the text in the field, and does not stop the turn.
         voice_sends = can_cancel = false;
     }
-    if (voice.recording && controls && focused && !editor_shift_down() && ui_enter_pressed()) {
+    if (voice.recording && controls && focused && !ui_shift_down() && ui_enter_pressed()) {
         voice_stop(&voice);
         voice_sends = true;
     } else if (voice_sends && !voice_active(&voice) && !action_pending()) {
@@ -5924,7 +5924,7 @@ static void paint(float delta_seconds, bool take_drop) {
     } else if (agent_editor.open) {
         draw_editor(bottom, editor_was_open);
     }
-    while (GetCharPressed()) {}
+    while (ui_character()) {}
     SetMouseCursor(editing.over_field ? MOUSE_CURSOR_IBEAM :
                    over_message || over_control ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
 }

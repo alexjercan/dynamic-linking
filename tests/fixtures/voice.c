@@ -1,4 +1,4 @@
-#define IsKeyPressed test_voice_key_pressed
+#define chat_input_key_latched test_voice_key_pressed
 #define IsKeyDown test_voice_key_down
 #include "../../modules/agent/chat.c"
 

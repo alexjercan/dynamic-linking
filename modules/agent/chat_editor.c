@@ -290,13 +290,12 @@ static void point_caret(Editor *e, const char *text, Text_Row row, int col) {
     e->row_end = e->caret == row.end;
 }
 
-bool editor_shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
 bool editor_key_step(int key) { return ui_key_pressed(key) || ui_key_repeated(key); }
 
 static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, const Text_Layout *l, bool multiline) {
     const char *text = editor_buffer_text(field);
-    bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
-    bool shift = editor_shift_down(), changed = true;
+    bool ctrl = ui_ctrl_down();
+    bool shift = ui_shift_down(), changed = true;
     size_t start = editor_selection_start(e), end = editor_selection_end(e);
     int row = editor_caret_row(l, e);
     if (ctrl && ui_key_pressed(KEY_A)) {
@@ -350,7 +349,7 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
     } else {
         changed = false;
     }
-    for (int cp = GetCharPressed(); cp; cp = GetCharPressed()) {
+    for (int cp = ui_character(); cp; cp = ui_character()) {
         if (field.read_only || ctrl || cp < 32 || cp == 127) continue;
         int bytes;
         const char *utf8 = CodepointToUTF8(cp, &bytes);
@@ -406,7 +405,8 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     bool over_bar = scrolls && hover && mouse.x >= l->rect.x + l->rect.width - context->cell_width;
     if (pressed) e->focused = hover;
     if (pressed) e->dragging = hover && !over_bar;
-    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
+    // The button of a fast click can be up already. The press still sets the caret.
+    if (!enabled || (!pressed && !IsMouseButtonDown(MOUSE_BUTTON_LEFT))) e->dragging = false;
     int old_caret_row = editor_caret_row(l, e);
     int max_top = l->count - l->visible;
     float wheel = hover && multiline && !context->suppress_wheel ? ui_mouse_wheel() : 0;
@@ -433,7 +433,7 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
         int col = e->left + editor_clamp((int)(x / context->cell_width + 0.5f), 0, l->columns);
         size_t before = e->caret;
         point_caret(e, text, l->rows[row], col);
-        if (pressed && !editor_shift_down()) e->anchor = e->caret;
+        if (pressed && !ui_shift_down()) e->anchor = e->caret;
         reveal |= pressed || before != e->caret;
     }
     bool changed = enabled && e->focused && edit_keys(context, e, field, l, multiline);

@@ -202,7 +202,7 @@ void office_window_grow_field(const Office_Window *window, const char *name, Edi
 bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, Aids_String_Builder *text,
                             Rectangle area, const char *placeholder) {
     draw_field(window, name, editor, (Text_Buffer){.grow = text}, area, true, false, placeholder);
-    return window->accept && editor->focused && !editor_shift_down() && ui_enter_pressed();
+    return window->accept && editor->focused && !ui_shift_down() && ui_enter_pressed();
 }
 
 int office_window_scroll_width(const Office_Window *window, Rectangle area) {
