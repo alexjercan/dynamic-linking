@@ -10,13 +10,14 @@ them can have the folder open at a time.
 ## Standalone program
 
 ```fish
-nix develop --command make office
-./build/office /path/to/project
+nix run .#office -- /path/to/project
 ```
 
-`projects/office/main.c` is the program. It finds the art, the font, and the
-agent files in the folder above `build/`, so it runs only from the repository.
-There is no install target and no package.
+The standalone program links against `office.so` and loads resources from
+`../share/office` relative to the executable. Use `make install-office` to
+install it under `PREFIX`. Use `nix build .#office` to build the Nix package
+or `make office-appimage` to build `build/Office.AppImage`.
+See [packaging](packaging.md) for the install layout.
 
 Without a folder, the program first shows a window to choose one. It starts in
 the current folder and hides folders whose names start with a dot.
@@ -417,8 +418,8 @@ of all five harnesses. The sixth one checks the themes, the settings, and the
 names on the desks. The seventh one checks the tool cards, the to-do tickets, and
 the memos in every theme. The eighth one checks the cards of agents, files, and
 jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
-whiteboard, the printer, and the server rack. The last one checks the standalone program, its folder
-window, and the status bar of `make run-office`.
+whiteboard, the printer, and the server rack. The last one checks the installed
+standalone program, its folder window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
 `OFFICE_SIM_SCREENSHOT_DIR` for the last eight tests. This needs ImageMagick.

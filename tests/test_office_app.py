@@ -1,5 +1,6 @@
-"""The standalone Office program, its folder window, and `make run-office` with the status bar."""
+"""Test installed Office or, with no executable argument, also test the loader."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
@@ -81,12 +82,15 @@ def test_arguments(app, work, env):
     for arguments, message in ((["missing"], "Could not open the folder missing"), (["one", "two"], "Usage: ")):
         result = subprocess.run([app, *arguments], cwd=work, env=env, capture_output=True, text=True, timeout=10)
         assert result.returncode == 1 and message in result.stderr, result
-    # Without the art and the agent files there is no window.
-    alone = work.parent / "alone/build"
-    alone.mkdir(parents=True)
-    shutil.copy(app, alone / "office")
-    result = subprocess.run([alone / "office", work], env=env, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 1 and "Could not find its resources" in result.stderr, result
+    # Keep the library in place so the executable can reach its resource check.
+    alone = work.parent / "alone"
+    (alone / "bin").mkdir(parents=True)
+    (alone / "lib").mkdir()
+    shutil.copy(app, alone / "bin/office")
+    shutil.copy(app.parent.parent / "lib/office.so", alone / "lib/office.so")
+    result = subprocess.run([alone / "bin/office", work], cwd=alone, env=env,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1 and "Could not locate the installed resources" in result.stderr, result
 
 
 def test_folder(app, work, env, sleeper):
@@ -160,22 +164,25 @@ def test_run_office(work, env):
 
 def standalone(work, env):
     shutil.copytree(ROOT / "projects/office", work / "projects/office")
-    subprocess.run(["make", "office"], cwd=work, env=env, check=True)
-    return work / "build/office"
+    shutil.copyfile(ROOT / "assets/Iosevka-LICENSE.md", work / "assets/Iosevka-LICENSE.md")
+    prefix = work.parent / "installed"
+    subprocess.run(["make", "install-office", f"PREFIX={prefix}"], cwd=work, env=env, check=True)
+    return prefix / "bin/office"
 
 
-def test_app():
+def test_app(app=None):
     with office_window() as open_office:
         with open_office() as office:
             env = office.env | {"CLANKER_OFFICE_FOLDER": ""}
-            id = hire(office.build, b"Sleeper", CONFIGS["pi"])
+            id = hire(office.build, b"Sleeper", CONFIGS["claude"])
             assert id == 1 and request(office.build, GET, id).ok
             work = office.build.parent
         with open_office() as office:
             # A stopped agent has the same place in each new window.
             until(lambda: office.workers(), "agent")
             sleeper = office.at(id, "lounge")
-        app = standalone(work, env)
+        if app is None:
+            app = standalone(work, env)
         test_arguments(app, work, env)
         test_folder(app, work, env, sleeper)
         test_choose(app, work, env)
@@ -191,6 +198,13 @@ def test_loader():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", nargs="?", type=Path, help="path to an installed bin/office")
+    args = parser.parse_args()
+    if args.executable is not None:
+        test_app(args.executable.absolute())
+        print("PASS: standalone Office and its folder window")
+        return
     with ThreadPoolExecutor() as pool:
         for part in [pool.submit(test_app), pool.submit(test_loader)]:
             part.result()

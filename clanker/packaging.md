@@ -1,4 +1,4 @@
-# Build the standalone Clanker app
+# Build standalone Clanker and Office
 
 The standalone window and package definition are in `projects/clanker/`.
 The executable links against `agents.so` at build time. It does not watch C
@@ -6,6 +6,10 @@ files, run the compiler, or draw the development loader's status bar. `make clan
 builds it as `build/clanker`. `make run-clanker` starts the development loader,
 `build/linker`, with hot reload. See the [platform layer](platform.md)
 for the Windows port boundary.
+
+Office links against `office.so`. The `make install-office` target installs
+the executable, library, and resources under `PREFIX`. See [Office](office.md)
+for the folder picker and hot reload.
 
 ## Nix package
 
@@ -16,11 +20,21 @@ nix build .#clanker
 nix run .#clanker
 ```
 
-The package includes `bin/clanker`, `lib/agents.so`, the Iosevka Term font and
-license, the Pi MCP extension, and the [Clanker Review extension](browser-extension.md)
-with its native host. Nix supplies Raylib and the other shared
+The Clanker package includes `bin/clanker`, `lib/agents.so`, the Iosevka Term
+font and license, the Pi MCP extension, and the
+[Clanker Review extension](browser-extension.md) with its native host.
+Nix supplies Raylib and the other shared
 libraries. The executable finds resources relative to its install location.
 The working directory is still the initial workspace, not a resource path.
+
+```fish
+nix build .#office
+nix run .#office
+```
+
+The Office package includes `bin/office` and `lib/office.so`. Under
+`share/office` it includes the Iosevka Term font and license, Office art,
+themes, prompts, and skills, the Pi MCP extension, and the Linux AGY policy.
 
 ## Portable Linux AppImage
 
@@ -30,14 +44,17 @@ architecture without Nix:
 ```fish
 make clanker-appimage
 ./build/Clanker.AppImage
+make office-appimage
+./build/Office.AppImage
 ```
 
-The AppImage contains the app, its resources, shared libraries, and Mesa for
+Each AppImage contains its app, resources, shared libraries, and Mesa for
 software rendering. The launcher needs user namespaces. If FUSE is not
 available, run it with extraction instead:
 
 ```fish
 env APPIMAGE_EXTRACT_AND_RUN=1 ./build/Clanker.AppImage
+env APPIMAGE_EXTRACT_AND_RUN=1 ./build/Office.AppImage
 ```
 
 Install and sign in to the harness CLIs you use (Codex, Pi, Claude Code, or AGY)
@@ -96,4 +113,11 @@ These tests open the app in Xvfb from a working directory with no app resources:
 ```fish
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_clanker_app.py result/bin/clanker
 nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
+```
+
+Build the Office package and test the installed executable:
+
+```fish
+nix build .#office
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py result/bin/office
 ```
