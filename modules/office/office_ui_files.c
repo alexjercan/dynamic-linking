@@ -9,7 +9,6 @@
 #define LIST_PERCENT 52
 #define OWNER_COLUMNS 10
 #define DETACH "\u00d7 Detach"
-#define DETACHED "Detached. The file is still on the disk."
 #define REFRESH_SECONDS 0.5
 #define OPEN_ERROR "Could not open the file in its default application."
 #define ALLOCATION_ERROR "Could not allocate the file list."
@@ -183,7 +182,7 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
     }
     if (detach >= 0) {
         const char *problem = agent_namespaces_detach_file(window->spaces, window->folder, rows[detach].agent, rows[detach].path);
-        office_window_say(problem != NULL ? problem : DETACHED);
+        office_window_say(problem);
         printer.refreshed = -REFRESH_SECONDS;  // The next frame has the new list.
         if (detach == selected && count > 1) selected += selected + 1 < count ? 1 : -1;
     }

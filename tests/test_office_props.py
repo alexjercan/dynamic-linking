@@ -217,7 +217,7 @@ def test_printer(office, clients, folder):
     # Detach removes one entry of one agent. The file stays on the disk.
     press(office, DETACH, "report.md")
     state = shown(office, "detached report", lambda state: not controls(state, "File", "report.md"))
-    assert len(controls(state, "File", "picture.png")) == 2 and "still on the disk" in state["notice"]
+    assert len(controls(state, "File", "picture.png")) == 2 and state["notice"] == "", state
     assert report.is_file()
     press(office, DETACH, "picture.png")
     shown(office, "one entry", lambda state: len(controls(state, "File")) == 1 and state["image"] == 120)
