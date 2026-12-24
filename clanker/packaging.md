@@ -121,3 +121,9 @@ Build the Office package and test the installed executable:
 nix build .#office
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py result/bin/office
 ```
+
+When writing or updating installed-app smoke tests:
+
+- Stage every input the `install-*` target copies into the test fixture, including license files.
+- Ensure fake harness backends accept installed `share/<app>/...` resource paths, not just source-tree paths. Currently `tests/fixtures/fake_chat_backend.py` only accepts workspace paths for fake Pi and AGY, so installed-app tests use the Claude config until that fixture is updated.
+- Keep `lib/*.so` next to `bin/<app>` in missing-resource tests so the dynamic loader starts the binary and reaches the app's resource check.
