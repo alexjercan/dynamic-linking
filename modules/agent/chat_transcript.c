@@ -6,6 +6,15 @@
 
 #define COUNT_OF(array) (sizeof (array) / sizeof (array)[0])
 
+/* Cut the time off the end of a record. */
+static int64_t cut_time(const char *start, const char **end) {
+    const char *digits = *end;
+    while (digits > start && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+    if (digits == *end || digits == start || digits[-1] != AGENT_RECORD_TIME) return 0;
+    *end = digits - 1;
+    return strtoll(digits, NULL, 10);
+}
+
 Chat_Message chat_next_message(const char **cursor) {
     const char *start = *cursor;
     Chat_Message result = {0};
@@ -33,6 +42,7 @@ Chat_Message chat_next_message(const char **cursor) {
     const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
     if (!end) end = start + strlen(start);
     *cursor = end;
+    if (!is_tool) result.at = cut_time(start, &end);
     if (result.peer || result.btw) {
         char *state;
         uint64_t serial = strtoull(start, &state, 10);

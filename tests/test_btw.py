@@ -70,7 +70,7 @@ def check_harness(build, id, name):
     seen = forks(build)[path]
     assert (state, row) == (DONE, {"question": "What is left?", "answer": answer(build, seen)}), (name, state, row)
     assert seen["prompt"].startswith("Side question from the user.") and seen["prompt"].endswith("What is left?")
-    assert "still working" not in seen["prompt"]
+    assert "still working" not in seen["prompt"] and "\x1f" not in seen["prompt"]
     assert rest(chat(build, id)) == before and sessions(build) == known
 
     # During a turn: the turn continues, and its end does not lose the running row.
@@ -83,7 +83,7 @@ def check_harness(build, id, name):
     now = sessions(build)
     assert now == known, [(file, known.get(file), now.get(file)) for file in now if now[file] != known.get(file)]
     seen = forks(build)[path]
-    assert "still working" in seen["prompt"] and "Btw:" not in seen["prompt"]
+    assert "still working" in seen["prompt"] and "Btw:" not in seen["prompt"] and "\x1f" not in seen["prompt"]
     assert request(build, CANCEL, id).ok
     until(lambda: not request(build, LIST, id).agent(id).busy, f"{name} turn ends")
     assert rows(chat(build, id))[-1][0] == RUNNING

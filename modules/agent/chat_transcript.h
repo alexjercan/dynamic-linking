@@ -9,6 +9,7 @@ typedef struct {
     Aids_String_Slice text, tool_name, preview;
     uint64_t tool_serial;
     Agent_Tool_State tool_state;
+    int64_t at;  // Unix time in seconds, or zero if the record has no time.
     bool user, queued, files, inline_preview, peer, peer_out, btw, background;
 } Chat_Message;
 

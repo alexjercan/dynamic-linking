@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import time
 
 from test_chat import CANCEL, CREATE, GET, PROMPT, chat_window, prompt, request, until
 from test_drafts import Ui
@@ -23,6 +24,8 @@ def peers(history, direction):
         if record.startswith(prefix):
             header, data = record[len(prefix):].split(b"\n", 1)
             serial, state = map(int, header.split())
+            data, at = data.split(b"\x1f")  # The time of the message.
+            assert 0 <= time.time() - int(at) < 600
             result.append((serial, state, json.loads(data)))
     return result
 

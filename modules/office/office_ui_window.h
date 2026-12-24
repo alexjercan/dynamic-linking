@@ -60,11 +60,15 @@ bool office_window_row_button(const Office_Window *window, const char *label, co
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label);
 /* One line in the middle of the height, cut to the width. */
 void office_window_text(const Office_Window *window, const char *text, Rectangle area, Color color);
-/* Local time of Unix seconds. The short text is the time of today or the date of another day. The full text has both.
- * Empty if seconds is zero. */
+typedef enum {
+    OFFICE_TIME_SHORT,    // The time of today, or the date of another day.
+    OFFICE_TIME_MESSAGE,  // The time of today, or the date and time of another day.
+    OFFICE_TIME_FULL,     // The date and time.
+} Office_Time_Format;
+/* Local time of Unix seconds. Empty if seconds is zero. */
 #define OFFICE_WINDOW_TIME_CAP 32
 #define OFFICE_WINDOW_TIME_COLUMNS 6  // Of the short text.
-void office_window_time(char out[OFFICE_WINDOW_TIME_CAP], int64_t seconds, bool full);
+void office_window_time(char out[OFFICE_WINDOW_TIME_CAP], int64_t seconds, Office_Time_Format format);
 /* One of several choices. Returns true for a click. */
 bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen);
 

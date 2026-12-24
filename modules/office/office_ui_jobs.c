@@ -98,9 +98,9 @@ static const char *describe(const Row *row) {
 /* The start, and the end of a finished job. */
 static const char *times(const Background_Job_View *view) {
     char start[OFFICE_WINDOW_TIME_CAP], end[OFFICE_WINDOW_TIME_CAP];
-    office_window_time(start, view->started_at, true);
+    office_window_time(start, view->started_at, OFFICE_TIME_FULL);
     if (!*start || office_job_active(view->state)) return *start ? TextFormat("Started %s", start) : "Not started";
-    office_window_time(end, view->ended_at, true);
+    office_window_time(end, view->ended_at, OFFICE_TIME_FULL);
     return TextFormat("Started %s, ended %s", start, end);
 }
 
@@ -176,7 +176,7 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
         office_window_text(window, job->agent->name, owner, i == selected ? color : office_theme()->muted);
         office_window_text(window, TextFormat("%s  %s", progress(&job->view), job->view.command), text, color);
         char start[OFFICE_WINDOW_TIME_CAP];
-        office_window_time(start, job->view.started_at, false);
+        office_window_time(start, job->view.started_at, OFFICE_TIME_SHORT);
         office_window_text(window, start, at, i == selected ? color : office_theme()->muted);
         // A job that already stops has no button.
         if ((!running || job->view.state == BACKGROUND_RUNNING) &&

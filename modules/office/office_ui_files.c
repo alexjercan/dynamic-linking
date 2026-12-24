@@ -185,7 +185,7 @@ static void draw_file(const Office_Window *window, const char *path, int64_t pre
     }
     float y = area.y + button + OFFICE_WINDOW_GAP;
     char at[OFFICE_WINDOW_TIME_CAP];
-    office_window_time(at, presented, true);
+    office_window_time(at, presented, OFFICE_TIME_FULL);
     snprintf(printer.facts, sizeof printer.facts, "%s%s%s", kind_names[file_kind(path)], *at ? ", presented " : "", at);
     office_window_text(window, printer.facts, (Rectangle){area.x, y, area.width, line}, office_theme()->muted);
     y += line + OFFICE_WINDOW_GAP;
@@ -232,7 +232,7 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
         office_window_text(window, name, (Rectangle){left_edge, row.y, owner.x - left_edge - cell, row.height}, color);
         office_window_text(window, owner_name(window, rows[i].agent), owner, i == selected ? color : office_theme()->muted);
         char presented[OFFICE_WINDOW_TIME_CAP];
-        office_window_time(presented, rows[i].presented, false);
+        office_window_time(presented, rows[i].presented, OFFICE_TIME_SHORT);
         office_window_text(window, presented, at, i == selected ? color : office_theme()->muted);
         if (office_window_row_button(window, DETACH, name, button)) detach = i;
         if (office_window_clicked(window, "File", name, row)) selected = i;

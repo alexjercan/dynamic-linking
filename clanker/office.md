@@ -346,7 +346,11 @@ as in Clanker, with the context use above it.
   a to-do is a ticket. Four or more calls in a row are one card that you can open.
 - A message between agents is a memo. It is always open. `SENT` is from this
   agent and `MEMO` is to it.
-- **Copy** on a message or a memo copies its text, and shows `Copied!`.
+- Each message and memo shows its time, and also the date if it is from another
+  day. The time is when the message started or arrived. Messages of an older
+  version have no time. The agents do not get the times.
+- **Copy** on a message or a memo copies its text without the time, and shows
+  `Copied!`.
 - `DIRECTORY` is the list of agents: the face, the state, the desk, the manager,
   the harness, and the model of each one. `YOU` is the agent that asked.
 - `SERVER RACK` shows background jobs with `RUN` or the exit code. A list of jobs

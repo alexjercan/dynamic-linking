@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 52u
+#define AGENT_MANAGER_STATE_VERSION 53u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -41,6 +41,9 @@
 #define AGENT_STATUS_STARTING "Starting CLI"
 #define AGENT_RECORD_SEPARATOR '\x1e'
 #define AGENT_RECORD_PREFIX "\x1e"
+/* The last part of a record of the user, the agent, or another agent: this byte and the Unix time in seconds.
+ * Records of an older version have no time. Never give it to a provider. */
+#define AGENT_RECORD_TIME '\x1f'
 #define AGENT_TRANSCRIPT_USER AGENT_RECORD_PREFIX "You: "
 #define AGENT_TRANSCRIPT_ASSISTANT AGENT_RECORD_PREFIX "Agent: "
 #define AGENT_TRANSCRIPT_PEER AGENT_RECORD_PREFIX "Peer: "

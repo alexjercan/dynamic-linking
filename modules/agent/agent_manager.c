@@ -136,6 +136,7 @@ typedef struct {
     Agent_Tool_State peer_state;
     bool invoked, dispatched;
     int64_t request_id; // Pi steer request while queued.
+    int64_t at;         // Unix time in seconds, or zero for a kind without a time.
     Aids_String_Builder text;
 } History_Row;
 
@@ -343,7 +344,7 @@ static History_Row *last_row(Agent *a) {
 }
 
 static bool add_text_row(Aids_Array *rows, History_Kind kind, const char *text) {
-    History_Row row = {.kind = kind, .text.items.item_size = 1};
+    History_Row row = {.kind = kind, .at = kind == ROW_ASSISTANT || kind == ROW_USER ? time(NULL) : 0, .text.items.item_size = 1};
     if (append_text(&row.text, text) && aids_array_append(rows, &row) == AIDS_OK) return true;
     aids_string_builder_free(&row.text);
     return false;
@@ -360,18 +361,23 @@ static void answer(void *context, const char *text, bool append) {
 
 static void sanitize_body(Aids_String_Builder *dst, size_t start) {
     for (size_t i = start; i < dst->items.count; ++i) {
-        if (dst->items.items[i] == AGENT_RECORD_SEPARATOR) dst->items.items[i] = '?';
+        if (dst->items.items[i] == AGENT_RECORD_SEPARATOR || dst->items.items[i] == AGENT_RECORD_TIME) dst->items.items[i] = '?';
     }
 }
 
-static bool append_record(Aids_String_Builder *dst, const char *prefix, Aids_String_Slice body) {
+static bool append_time(Aids_String_Builder *dst, int64_t at) {
+    return !at || aids_string_builder_append(dst, "%c%" PRId64, AGENT_RECORD_TIME, at) == AIDS_OK;
+}
+
+/* Without a time if at is zero. */
+static bool append_record(Aids_String_Builder *dst, const char *prefix, Aids_String_Slice body, int64_t at) {
     size_t start = dst->items.count;
-    if (!append_text(dst, prefix) || !append_slice(dst, body)) {
-        dst->items.count = start;
-        return false;
+    if (append_text(dst, prefix) && append_slice(dst, body)) {
+        sanitize_body(dst, start + strlen(prefix));
+        if (append_time(dst, at)) return true;
     }
-    sanitize_body(dst, start + strlen(prefix));
-    return true;
+    dst->items.count = start;
+    return false;
 }
 
 static void replace_detail(Json **dst, Json *value) {
@@ -433,7 +439,8 @@ static bool append_peer_record(Aids_String_Builder *dst, const History_Row *row)
     const char *prefix = row->kind == ROW_BTW ? AGENT_TRANSCRIPT_BTW :
                          row->kind == ROW_PEER_OUT ? AGENT_TRANSCRIPT_PEER_OUT : AGENT_TRANSCRIPT_PEER_IN;
     if (aids_string_builder_append(dst, "%s%" PRIu64 " %u\n", prefix, row->serial, (unsigned)row->peer_state) == AIDS_OK &&
-        append_slice(dst, aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return true;
+        append_slice(dst, aids_string_slice_from_parts(row->text.items.items, row->text.items.count)) &&
+        append_time(dst, row->at)) return true;
     dst->items.count = start;
     return false;
 }
@@ -460,7 +467,7 @@ static bool append_live(Aids_String_Builder *dst, const Agent *a, bool busy) {
                 event.peer_state = AGENT_TOOL_UNFINISHED;
             if (!append_peer_record(dst, &event)) return false;
         } else if (!append_record(dst, history_prefix[row->kind],
-                                 aids_string_slice_from_parts(row->text.items.items, row->text.items.count))) return false;
+                                 aids_string_slice_from_parts(row->text.items.items, row->text.items.count), row->at)) return false;
     }
     return true;
 }
@@ -767,9 +774,26 @@ static void remove_btw(Aids_String_Builder *history) {
     }
 }
 
+static void remove_times(Aids_String_Builder *history) {
+    unsigned char *bytes = history->items.items;
+    size_t kept = 0;
+    for (size_t i = 0; i < history->items.count; ++i) {
+        if (bytes[i] == AGENT_RECORD_TIME) {
+            size_t end = i + 1;
+            while (end < history->items.count && bytes[end] >= '0' && bytes[end] <= '9') ++end;
+            if (end > i + 1 && (end == history->items.count || bytes[end] == AGENT_RECORD_SEPARATOR)) {
+                i = end - 1;
+                continue;
+            }
+        }
+        bytes[kept++] = bytes[i];
+    }
+    history->items.count = kept;
+}
+
 static bool make_peer_row(Agent *owner, History_Row *row, History_Kind kind, Agent_Tool_State state,
                           const char *from, const char *to, const char *body) {
-    *row = (History_Row){.kind = kind, .peer_state = state, .serial = ++owner->tool_serial, .text.items.item_size = 1};
+    *row = (History_Row){.kind = kind, .peer_state = state, .serial = ++owner->tool_serial, .at = time(NULL), .text.items.item_size = 1};
     Json *payload = json_object_new_object();
     bool ok = payload && put(payload, AGENT_PEER_SENDER, json_object_new_string(from)) &&
               put(payload, AGENT_PEER_RECIPIENT, json_object_new_string(to)) &&
@@ -918,6 +942,7 @@ static void steer_delivered(void *context) {
     if (!a->steering.count) return;
     History_Row *head = (History_Row *)a->steering.items;
     if (head->kind == ROW_PEER_IN) head->peer_state = AGENT_TOOL_COMPLETE;
+    head->at = time(NULL);
     if (aids_array_append(&a->live, head) != AIDS_OK) {
         history_error(a);
         return;
@@ -958,7 +983,7 @@ static void finish_turn(Agent *a) {
     if (!a->info.busy) return;
     size_t start = a->transcript.items.count;
     if (!append_live(&a->transcript, a, false) || (a->info.busy != AGENT_COMPACTING && !a->turn_has_reply &&
-        !append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT, aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT)))) {
+        !append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT, aids_string_slice_from_cstr(TRANSCRIPT_NO_TEXT), time(NULL)))) {
         history_error(a);
     }
     History_Row *rows = (History_Row *)a->live.items;
@@ -1011,7 +1036,7 @@ static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer
         if (recorded) peer->text = (Aids_String_Builder){0};
     } else if (peer) recorded = append_peer_record(&a->transcript, peer);
     else recorded = origin == ROW_NOTIFICATION || origin == ROW_EVENT || (steer ? add_text_row(&a->steering, origin, prompt) :
-                    append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt)));
+                    append_record(&a->transcript, history_prefix[origin], aids_string_slice_from_cstr(prompt), time(NULL)));
     if (!recorded) {
         aids_string_builder_free(&combined);
         history_error(a);
@@ -1964,7 +1989,7 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
         History_Kind kind = inline_preview ? ROW_PREVIEW : ROW_ATTACH;
         bool live = a->info.busy && a->info.busy != AGENT_COMPACTING;
         bool ok = body && (live ? add_text_row(&a->live, kind, body) :
-                  append_record(&a->transcript, history_prefix[kind], aids_string_slice_from_cstr(body)));
+                  append_record(&a->transcript, history_prefix[kind], aids_string_slice_from_cstr(body), 0));
         if (!ok) error = AGENT_ALLOCATION_FAILED;
         else if (live) a->turn_has_reply = true;
     }
@@ -2898,12 +2923,12 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
     for (size_t i = 0; i < a->steering.count; ++i) {
         if (steering[i].kind == ROW_PEER_IN) continue;
         const Aids_Array *text = &steering[i].text.items;
-        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_parts(text->items, text->count))) goto failed;
+        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_parts(text->items, text->count), 0)) goto failed;
     }
     const char *unsent = a->redirect ? a->redirect : a->opening_prompt;
     if (unsent) {
         size_t start = history->items.count;
-        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_cstr(unsent))) goto failed;
+        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_cstr(unsent), 0)) goto failed;
         redact_history(a, history, start);
     }
     reply->live_size = history->items.count - committed_size;
@@ -3759,6 +3784,7 @@ static bool append_check_transcript(Aids_String_Builder *prompt, const Agent *a)
               append_live(&history, a, true);
     if (ok) {
         remove_btw(&history);
+        remove_times(&history);
         redact_history(a, &history, 0);
         const char *text = (const char *)history.items.items, *end = text + history.items.count;
         bool cut = history.items.count > CHECK_TRANSCRIPT_LIMIT;

@@ -16,6 +16,7 @@ from test_office_ui import click, move
 
 NAMES = {"pi": b"Mark", "claude": b"Emma", "agy": b"Zoe", "codex": b"Leo", "copilot": b"Mia"}
 RECORD = b"\x1e"  # Starts each record of a transcript.
+TIME = b"\x1f"    # Starts the time at the end of a record.
 NOTICE = b"Background job #1"
 
 
@@ -117,7 +118,7 @@ def test_copy(office, boss, picture):
     chat(office, "Copied!", lambda state: any(action["label"] == "Copied!" for action in state["actions"]))
     office.screenshot("results-copied.png")
     chat(office, "Copy again", lambda state: all(action["label"] != "Copied!" for action in state["actions"]))
-    pasted(office, messages.rsplit(b"Agent: ", 1)[1].split(RECORD)[0].strip().decode())
+    pasted(office, messages.rsplit(b"Agent: ", 1)[1].split(RECORD)[0].split(TIME)[0].strip().decode())
     # The first message of the user.
     while scroll(office, True):
         pass

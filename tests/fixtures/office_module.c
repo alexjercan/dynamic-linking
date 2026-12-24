@@ -87,6 +87,10 @@ static struct json_object *json_chat(void) {
         json_object_array_add(rows, row);
     }
     json_object_object_add(json, "rows", rows);
+    struct json_object *times = json_object_new_array();
+    for (size_t i = 0; i < chat.time_count; ++i) json_object_array_add(times, json_object_new_int64(chat.times[i]));
+    json_object_object_add(json, "times", times);
+    json_object_object_add(json, "newest_time", json_object_new_string(chat.newest_time));
     struct json_object *items = json_object_new_array();
     for (size_t i = 0; i < chat.item_count; ++i) {
         struct json_object *item = json_object_new_object();

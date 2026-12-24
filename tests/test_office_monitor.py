@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import re
 from threading import Thread
+import time
 
 from test_chat import GET, LIST, PROMPT, RESET, request, until
 from test_input_latch import slow_frame
-from test_mcp import ASK_USER, BACKGROUND_START, Mcp
+from test_mcp import ASK_USER, BACKGROUND_START, SEND, Mcp
 from test_office_sim import HARNESSES, HOLD, hire, office_window
 from test_office_ui import POINTS, click, move, open_bubble, tap, tooltip, windows
 from test_office_ui import shown as shown_window
@@ -606,6 +608,51 @@ def test_speech():
         test_microphone(office, clip)
 
 
+def test_times():
+    """Messages and memos show their time, also after a restart. Old records have none."""
+    with office_window() as open_office:
+        with open_office() as office:
+            boss = hire(office.build, b"Ada", CONFIGS["pi"])
+            hire(office.build, b"Bob", CONFIGS["pi"], boss)
+            ready(office, "Ada")
+            ready(office, "Bob")
+            start = int(time.time())
+            Mcp(office.build, 1, "pi").tool(SEND, {"agent_id": boss, "message": "Memo for Ada"})
+            until(lambda: b"Memo for Ada" in request(office.build, GET, boss).transcript, "memo")
+            idle(office, boss)
+            open_desk(office, DESK_1, 1)
+            say(office, "What time is it?")
+            chat(office, "sent text", lambda chat: chat["draft"] == "" and chat["messages"] >= 2)
+            idle(office, boss)
+            state = chat(office, "times", lambda chat: len(chat["times"]) >= 3)
+            assert all(start <= at <= time.time() for at in state["times"]) and state["times"] == sorted(state["times"]), state
+            assert re.fullmatch(r"(\w{3} \d\d, )?\d\d:\d\d", state["newest_time"]), state  # The date only after midnight.
+            office.screenshot("10-times.png")
+            move(office, (480, 250))
+            office.xdo("click", "4", "click", "4", "click", "4")
+            top = chat(office, "memo", lambda chat: chat["scroll"] == chat["scroll_limit"] and chat["times"])
+            assert start <= top["times"][0] < state["times"][-1], top
+            office.screenshot("10-times-memo.png")
+            close(office)
+        path, = (Path(office.env["XDG_STATE_HOME"]) / "clanker-office").glob("*/agents.json")
+        saved = json.loads(path.read_text())
+        old = int(time.time()) - 3 * 24 * 60 * 60
+        for agent in saved["agents"]:
+            # Only the last message keeps a time.
+            text = re.sub("\x1f\\d+(?=\x1e|$)", "", agent["transcript"])
+            assert "\x1f" not in text
+            agent["transcript"] = f"{text}\x1f{old}"
+        path.write_text(json.dumps(saved))
+        with open_office() as office:
+            ready(office, "Ada")
+            open_desk(office, DESK_1, 1)
+            state = chat(office, "saved times", lambda chat: len(chat["times"]) >= 3)
+            assert state["times"] == [0] * (len(state["times"]) - 1) + [old], state
+            assert state["newest_time"] == time.strftime("%b %d, %H:%M", time.localtime(old)), state
+            office.screenshot("11-old-times.png")
+            close(office)
+
+
 def test_sleep():
     with office_window() as open_office:
         test_start(open_office)
@@ -614,7 +661,7 @@ def test_sleep():
 def main():
     with TemporaryDirectory(prefix="clanker-speech-") as folder, ThreadPoolExecutor() as pool:
         os.environ[PCM_PATH] = str(Path(folder) / "clip.pcm")
-        for part in [pool.submit(test_life), pool.submit(test_talk), pool.submit(test_speech), pool.submit(test_sleep)]:
+        for part in [pool.submit(test_life), pool.submit(test_talk), pool.submit(test_speech), pool.submit(test_sleep), pool.submit(test_times)]:
             part.result()
     print("PASS: Office computer hires, chats, dictates, edits, and fires with all harnesses")
 

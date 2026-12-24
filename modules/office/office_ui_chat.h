@@ -61,6 +61,7 @@ const char *office_chat_notice(void);
 #define OFFICE_CHAT_ROWS 32
 #define OFFICE_CHAT_ACTIONS 32
 #define OFFICE_CHAT_ITEMS 32
+#define OFFICE_CHAT_TIMES 32
 
 /* What the last frame showed, for tests. */
 typedef struct {
@@ -89,6 +90,9 @@ typedef struct {
         const char *label;     // Of the button.
         Rectangle area;
     } actions[OFFICE_CHAT_ACTIONS];  // Visible small buttons in the conversation.
+    size_t time_count;
+    int64_t times[OFFICE_CHAT_TIMES];  // Of the visible messages and memos on the computer. Zero if unknown.
+    char newest_time[32];              // The text of the last one.
 } Office_Chat_Info;
 Office_Chat_Info office_chat_info(void);
 

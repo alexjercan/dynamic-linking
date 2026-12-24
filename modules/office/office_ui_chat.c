@@ -5,12 +5,14 @@
 #include "../agent/chat_markdown.h"
 #include "office_theme.h"
 #include "office_ui_voice.h"
+#include "office_ui_window.h"
 
 #include <json-c/json.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define REFRESH_SECONDS 0.1
 #define GAP 6
@@ -88,6 +90,7 @@ typedef struct {
     size_t start, end;
     Entry_Kind kind;
     bool user, queued;
+    int64_t at;         // Unix time of a message or a memo, or zero.
     uint64_t serial;
     Agent_Tool_State state;
     Office_Tool tool;   // What a card shows. For a memo, target is the sender and note is the recipient.
@@ -120,6 +123,7 @@ static struct {
     double copied_until;
     bool toggled;       // Keep the row of the last click in place.
     int columns;        // The layout width of the messages.
+    int day;            // The day of the layout. The times of an earlier day have a date.
     int scroll, scroll_limit, content;
 
     Aids_String_Builder draft;
@@ -308,6 +312,7 @@ static bool read_entry(Entry *entry, const char *text) {
     Aids_String_Slice body = message.text;
     aids_string_slice_trim(&body);
     entry->serial = message.tool_serial;
+    entry->at = message.at;
     entry->state = message.tool_state;
     if (message.tool_name.len) {
         entry->kind = ENTRY_CALL;
@@ -582,6 +587,13 @@ static const char *message_name(const Entry *entry) {
     return name != NULL ? name : UNKNOWN_AGENT_NAME;
 }
 
+/* The time of a message on the computer. */
+static const char *message_time(const Entry *entry) {
+    static char text[OFFICE_WINDOW_TIME_CAP];
+    office_window_time(text, chat.style.work ? entry->at : 0, OFFICE_TIME_MESSAGE);
+    return text;
+}
+
 /* A small button keeps the width of its longest label. */
 static int action_columns(const char *label) {
     return (int)strlen(strcmp(label, COPY_LABEL) == 0 ? COPIED_LABEL : label) + 2;
@@ -790,6 +802,12 @@ int office_chat_history_height(const Office_UI *ui, int width) {
     int message = max_int((int)(width * MESSAGE_WIDTH_PART - 2 * text_pad(ui)) / cell, 1);
     int details = max_int((width - 2 * text_pad(ui)) / cell - CARET_COLUMNS - 1, 1);
     arrange_groups();
+    time_t now = time(NULL);
+    struct tm today;
+    if (localtime_r(&now, &today) && today.tm_yday != chat.day) {
+        chat.day = today.tm_yday;
+        chat.columns = 0;
+    }
     for (size_t i = 0; i < chat.entries.count; ++i) {
         Entry *entry = &entries()[i];
         bool shown = !is_row(entry) || (!entry->hidden && entry_open(entry));
@@ -810,8 +828,10 @@ int office_chat_history_height(const Office_UI *ui, int width) {
                 chat.notice = LAYOUT_FAILED;
             }
             entry->columns = entry->queued ? (int)sizeof QUEUED_LABEL - 1 : 1;
-            if (chat.style.work && entry->kind == ENTRY_MESSAGE)
-                entry->columns = min_int(office_ui_columns(message_name(entry)) + 1 + action_columns(COPY_LABEL), message);
+            if (chat.style.work && entry->kind == ENTRY_MESSAGE) {
+                int at = office_ui_columns(message_time(entry));
+                entry->columns = min_int(office_ui_columns(message_name(entry)) + 1 + (at ? at + 1 : 0) + action_columns(COPY_LABEL), message);
+            }
             const Markdown_Glyph *glyphs = (const Markdown_Glyph *)entry->glyphs.items;
             for (size_t j = 0; j < entry->glyphs.count; ++j)
                 entry->columns = max_int(entry->columns, glyphs[j].style & (MARKDOWN_CODE_ROW | MARKDOWN_RULE)
@@ -943,6 +963,12 @@ static void draw_copy(const Office_UI *ui, const Entry *entry, int right, int y,
     chat.copied_until = GetTime() + COPIED_SECONDS;
 }
 
+static void note_time(const Entry *entry, int y, Rectangle view) {
+    if (!chat.style.work || y < view.y || y >= view.y + view.height || chat.info.time_count == OFFICE_CHAT_TIMES) return;
+    chat.info.times[chat.info.time_count++] = entry->at;
+    snprintf(chat.info.newest_time, sizeof chat.info.newest_time, "%s", message_time(entry));
+}
+
 static void draw_message(const Office_UI *ui, const Entry *entry, Rectangle area, int y, bool enabled) {
     const Office_Chat_Style *style = &chat.style;
     int pad = text_pad(ui), width = entry->columns * ui->editing.cell_width + 2 * pad;
@@ -951,8 +977,14 @@ static void draw_message(const Office_UI *ui, const Entry *entry, Rectangle area
                   entry->user ? style->user_fill : style->agent_fill);
     y += pad;
     int head = message_head(ui, entry), right = x + width - pad;
-    if (head) office_ui_text(ui, message_name(entry), x + pad, y, entry->columns - (style->work ? action_columns(COPY_LABEL) + 1 : 0),
-                             entry->user ? style->user_text : style->muted);
+    if (head) {
+        const char *at = message_time(entry);
+        int cell = ui->editing.cell_width, used = office_ui_columns(at), space = entry->columns - (style->work ? action_columns(COPY_LABEL) + 1 : 0);
+        int name = min_int(office_ui_columns(message_name(entry)), space - (used ? used + 1 : 0));
+        if (name > 0) office_ui_text(ui, message_name(entry), x + pad, y, name, entry->user ? style->user_text : style->muted);
+        if (used && name > 0) office_ui_text(ui, at, x + pad + (name + 1) * cell, y, used, entry->user ? style->user_text : style->muted);
+        note_time(entry, y, area);
+    }
     if (style->work) draw_copy(ui, entry, right, y, area, enabled);
     y += head;
     const Ink ink = message_ink(entry->user);
@@ -1222,6 +1254,14 @@ static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, i
         draw_badge(ui, &state, right, cy, STATE_COLUMNS);
         right -= cell;
     }
+    const char *at = message_time(entry);
+    int used = office_ui_columns(at);
+    if (used && right - x > 3 * used * cell) {
+        right -= used * cell;
+        office_ui_text(ui, at, right, cy - line / 2, used, colors->text);
+        right -= cell;
+    }
+    note_time(entry, cy, view);
     if (right > x) office_ui_text(ui, TextFormat("%s -> %s", entry->tool.target, entry->tool.note), x, cy - line / 2, (right - x) / cell, colors->text);
     const Ink ink = {style->text, style->muted, colors->text, colors->text, colors->head, colors->border};
     draw_glyphs(ui, entry, &ink, view, (int)area.x + pad, y + height + TEXT_PAD, (int)(area.x + area.width) - pad);

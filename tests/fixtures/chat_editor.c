@@ -1541,6 +1541,19 @@ int main(int argc, char **argv) {
     assert(!message.user && message.text.len == strlen("earlier reply"));
     message = chat_next_message(&cursor);
     assert(message.user && message.text.len == strlen("one\ncaf\xc3\xa9"));
+    {
+        // The time is not a part of the text. Digits without the time byte and the output of a tool are.
+        const char *timed = AGENT_TRANSCRIPT_USER "Call 42\x1f" "1766583120" AGENT_TRANSCRIPT_ASSISTANT "Room 7"
+                            AGENT_TRANSCRIPT_TOOL "1 Read [Done]\nnotes.txt\n5\x1f" "6" AGENT_TRANSCRIPT_PEER_IN "5 1\n{}\x1f" "7";
+        Chat_Message part = chat_next_message(&timed);
+        assert(part.user && part.at == 1766583120 && part.text.len == strlen("Call 42"));
+        part = chat_next_message(&timed);
+        assert(!part.at && part.text.len == strlen("Room 7"));
+        part = chat_next_message(&timed);
+        assert(part.tool_serial == 1 && !part.at && part.text.len == 3);
+        part = chat_next_message(&timed);
+        assert(part.peer && part.at == 7 && part.text.len == 2 && !*timed);
+    }
     chat_width = 200;
     Rectangle button = message_copy_button(20);
     mouse = (Vector2){chat_margin + 20, 35};
