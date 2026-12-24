@@ -19,6 +19,7 @@ typedef struct {
 } Office_Tooltip;
 
 /* What an agent does now, in a few words. */
+const char *office_agent_return(const Agent_Summary *agent);
 const char *office_agent_state(const Agent_Summary *agent);
 /* True until the job has ended. */
 bool office_job_active(Background_State state);

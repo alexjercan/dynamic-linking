@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_chat import ANSWER, DELETE, GET, LIST, PROMPT, QuestionAnswer, request, until
+from test_chat import ANSWER, DELETE, GET, LIST, PROMPT, RETURN, QuestionAnswer, request, until
 from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_START, TODO_CREATE, Mcp
 from test_office_coffee import TABLE
 from test_office_monitor import close as close_desk
@@ -145,6 +145,9 @@ def test_agents(office):
     sounds = Sounds(office)
     assert request(build, PROMPT, ada, prompt=b"Exit for MCP revocation").ok
     sounds.expect("alert_error")
+    # An away employee is off the floor. Return before testing the ordinary walk out.
+    assert request(build, RETURN, ada).ok
+    until(lambda: request(build, GET, ada).status == b"Ready", "employee returned")
     assert request(build, DELETE, ada).ok
     sounds.expect("agent_fire")
     sounds.expect("door_open", timeout=WALK)

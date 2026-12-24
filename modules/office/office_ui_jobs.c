@@ -183,7 +183,7 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
         office_window_text(window, start, at, i == selected ? color : office_theme()->muted);
         // A job that already stops has no button.
         if ((!running || job->view.state == BACKGROUND_RUNNING) &&
-            office_window_row_button(window, running ? STOP : DELETE, job->view.command, button)) act_on = job;
+            office_window_row_button(window, running ? STOP : DELETE, job->view.command, button, OFFICE_BUTTON_DANGER)) act_on = job;
         if (office_window_clicked(window, "Job", job->view.command, row)) selected = i;
     }
     rack.agent = rows[selected].agent->id;

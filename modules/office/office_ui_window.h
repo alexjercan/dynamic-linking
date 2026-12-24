@@ -54,8 +54,8 @@ bool office_window_hover(const Office_Window *window, Rectangle area);
 /* An invisible button. item can be NULL. */
 bool office_window_clicked(const Office_Window *window, const char *name, const char *item, Rectangle area);
 bool office_window_button(const Office_Window *window, const char *label, Rectangle area, bool enabled, Office_Button_Kind kind);
-/* A red button for one row of a list. item is the name of the row. */
-bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area);
+/* A button for one row of a list. item is the name of the row. */
+bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area, Office_Button_Kind kind);
 /* The area of a button at the right end of a row. Moves the end to the left. */
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label);
 /* One line in the middle of the height, cut to the width. */

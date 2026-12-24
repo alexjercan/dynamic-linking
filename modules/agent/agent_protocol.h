@@ -112,7 +112,7 @@ typedef struct {
 } Agent_Codex_State;
 
 typedef struct {
-    bool denied_permission;
+    bool denied_permission, unusual_stop, empty_turn, signed_out;
     bool compact_available;
 } Agent_Acp_State;
 

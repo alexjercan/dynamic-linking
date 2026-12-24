@@ -11,6 +11,13 @@
 #include <string.h>
 
 #define REFRESH_SECONDS 0.25
+#define CHECK_IN_DELAY 1.0
+#define CHECK_IN_MAX_SECONDS (15 * 60)
+#define CHECK_IN_QUESTION \
+    "A temporary lead is covering for an away employee. Give a brief status update for the Office check-in. " \
+    "Include current work, blockers, and the next step. Reply here."
+#define HANDOVER_QUESTION \
+    "You were the temporary lead for %s. They have returned. Give them one short handover with current work, blockers, and next steps. Reply here."
 #define FACE_LINES 2
 #define COMPOSER_LINES 3
 #define ROLE_CAP (AGENT_NAME_CAP + 48)
@@ -43,8 +50,13 @@
     "conventions or another doc of this project. Do not edit files yet. The user reads your list and replies to you. " \
     "Then make the changes that the user wants.\n\nNotes of the team:"
 
+typedef enum {
+    MANUAL_MESSAGE, CHECK_IN_QUESTION_MESSAGE, CHECK_IN_SUMMARY_MESSAGE, HANDOVER_MESSAGE,
+} Meeting_Delivery;
+
 typedef struct {
     uint32_t agent, avatar;   // A zero agent means the user.
+    uint32_t handover_for;    // The returned employee that needs this reply.
     char name[AGENT_NAME_CAP], role[ROLE_CAP], state[AGENT_STATUS_CAP];
     char docs[DOCS_CAP];      // The files that the takeaways name.
     Aids_String_Builder prompt, text;
@@ -52,6 +64,8 @@ typedef struct {
     bool sent;                // An agent with an open question gets the takeaways prompt later.
     bool combines;            // The takeaways of a retro.
     bool done, failed;        // The message does not change after done. state has the reason of a failure.
+    Meeting_Delivery delivery;
+    double check_in_until;
     int height, width;        // Of the wrapped text. A zero width means unknown.
 } Message;
 
@@ -65,6 +79,11 @@ typedef struct {
 typedef enum { TAB_TEAM, TAB_RETRO, TAB_ALL_HANDS, TAB_COUNT } Tab;
 static const char *const tab_names[TAB_COUNT] = {"Team", "Team Retro", "All-Hands"};
 
+typedef struct {
+    uint32_t returning;
+    size_t reply;  // One past the index of the former temporary lead's reply.
+} Handover;
+
 static struct {
     void (*portrait)(uint32_t avatar, Rectangle area);
     Office_Coffee_Call call;
@@ -73,7 +92,10 @@ static struct {
     bool voice_sends;          // Send the draft after the last text of the dictation.
     bool collects;             // The takeaways come after the answers of the retro.
     Office_Window_Scroll team_scroll;
-    double next_refresh;
+    double next_refresh, check_in_at;
+    size_t check_in_first, check_in_end;
+    uint32_t pending_away[OFFICE_DESK_COUNT], check_in_leads[OFFICE_DESK_COUNT];
+    Handover handovers[OFFICE_DESK_COUNT];
     Aids_String_Builder history, plain;
 } table;
 
@@ -193,6 +215,7 @@ static bool request(Agent_Namespaces *spaces, uint32_t folder, Message *message,
 }
 
 static const Agent_Summary *find_agent(const Agent_Namespaces *spaces, uint32_t folder, uint32_t id) {
+    if (!id) return NULL;
     const Agent_Summary *agent;
     for (size_t i = 0; (agent = agent_namespaces_agent(spaces, folder, i)) != NULL; ++i)
         if (agent->id == id) return agent;
@@ -277,9 +300,29 @@ static void refresh(Agent_Namespaces *spaces, uint32_t folder, Message *message)
         fail(message, "Does not work here anymore");
         return;
     }
+    if (agent->away) {
+        fail(message, TextFormat("Away: %s", agent_away_reason(agent)));
+        return;
+    }
+    if (message->handover_for) {
+        const Agent_Summary *returning = find_agent(spaces, folder, message->handover_for);
+        if (!returning || returning->away) {
+            fail(message, "Returning employee unavailable");
+            return;
+        }
+    }
+    if (message->check_in_until && GetTime() >= message->check_in_until) {
+        fail(message, "Check-in expired");
+        return;
+    }
     if (!message->sent) {
+        if (message->delivery == CHECK_IN_SUMMARY_MESSAGE && !agent->acting_lead) {
+            fail(message, "No longer a temporary lead");
+            return;
+        }
         set_state(message, office_agent_state(agent));
-        if (!agent->waiting) send(spaces, folder, message);
+        if (!agent->waiting && (message->delivery == MANUAL_MESSAGE || (!agent->busy && !agent->starting)))
+            send(spaces, folder, message);
         return;
     }
     Agent_Reply reply;
@@ -313,8 +356,9 @@ static void close_messages(Agent_Namespaces *spaces, uint32_t folder, uint32_t a
         const Meeting *meeting = &table.meetings[i];
         for (size_t j = 0; j < message_count(meeting); ++j) {
             Message *message = message_at(meeting, j);
-            if (message->agent != agent || message->done) continue;
-            refresh(spaces, folder, message);
+            if (message->agent != agent || message->done || (!message->sent && (message->delivery == CHECK_IN_SUMMARY_MESSAGE || message->delivery == HANDOVER_MESSAGE)))
+                continue;
+            if (message->sent) refresh(spaces, folder, message);
             if (message->done) continue;
             message->done = true;
             set_state(message, "Got a newer message");
@@ -333,21 +377,30 @@ static Message *add_message(Meeting *meeting) {
 }
 
 static void describe(const Agent_Summary *agent, bool combines, char *role) {
-    if (combines) snprintf(role, ROLE_CAP, "%sCombined takeaways", agent->parent_id ? "" : "Boss" DOT);
-    else snprintf(role, ROLE_CAP, "%sDesk %u", agent->parent_id ? "" : "Boss" DOT, agent->desk);
+    const char *leader = agent->acting_lead ? "Temporary lead" DOT : agent->reporting_to ? "" : "Boss" DOT;
+    if (combines) snprintf(role, ROLE_CAP, "%sCombined takeaways", leader);
+    else snprintf(role, ROLE_CAP, "%sDesk %u", leader, agent->desk);
 }
 
 /* Give a prompt to one agent. */
-static void ask(Agent_Namespaces *spaces, uint32_t folder, Meeting *meeting, const Agent_Summary *agent, const char *prompt, bool combines) {
-    close_messages(spaces, folder, agent->id);
+static Message *prepare_message(Meeting *meeting, const Agent_Summary *agent, const char *prompt, bool combines) {
+    if (agent->away) return NULL;
     Message *message = add_message(meeting);
-    if (message == NULL) return;
+    if (message == NULL) return NULL;
     message->agent = agent->id;
     message->avatar = agent->avatar;
     message->combines = combines;
     memcpy(message->name, agent->name, sizeof message->name);
     describe(agent, combines, message->role);
     set_text(&message->prompt, prompt);
+    return message;
+}
+
+static void ask(Agent_Namespaces *spaces, uint32_t folder, Meeting *meeting, const Agent_Summary *agent, const char *prompt, bool combines) {
+    if (agent->away) return;
+    close_messages(spaces, folder, agent->id);
+    Message *message = prepare_message(meeting, agent, prompt, combines);
+    if (!message) return;
     if (combines) refresh(spaces, folder, message);
     else send(spaces, folder, message);
 }
@@ -366,10 +419,10 @@ static const Agent_Summary *choose_lead(const Agent_Namespaces *spaces, uint32_t
     int best_score = -1;
     for (size_t i = 0; i < message_count(retro); ++i) {
         const Agent_Summary *agent = find_agent(spaces, folder, message_at(retro, i)->agent), *other;
-        if (agent == NULL || agent->failed) continue;
+        if (agent == NULL || agent->away || agent->failed) continue;
         bool leads = false;
-        for (size_t j = 0; (other = agent_namespaces_agent(spaces, folder, j)) != NULL; ++j) leads = leads || other->parent_id == agent->id;
-        int score = 2 * !agent->parent_id + leads;
+        for (size_t j = 0; (other = agent_namespaces_agent(spaces, folder, j)) != NULL; ++j) leads = leads || (!other->away && other->reporting_to == agent->id);
+        int score = 2 * !agent->reporting_to + leads;
         if (score > best_score) best = agent, best_score = score;
     }
     return best;
@@ -385,7 +438,8 @@ static void combine(Agent_Namespaces *spaces, uint32_t folder) {
     size_t notes = 0;
     for (size_t i = 0; i < message_count(retro); ++i) {
         const Message *message = message_at(retro, i);
-        if (!message->text.items.count) continue;
+        const Agent_Summary *agent = find_agent(spaces, folder, message->agent);
+        if (!agent || agent->away || !message->text.items.count) continue;
         ++notes;
         append_text(&prompt, "\n\n");
         append_text(&prompt, message->name);
@@ -398,6 +452,133 @@ static void combine(Agent_Namespaces *spaces, uint32_t folder) {
     aids_string_builder_free(&prompt);
 }
 
+static Message *automatic_message(const Agent_Summary *agent, const char *prompt, Meeting_Delivery delivery) {
+    Meeting *meeting = &table.meetings[TAB_ALL_HANDS];
+    Message *message = prepare_message(meeting, agent, prompt, false);
+    if (!message) return NULL;
+    message->delivery = delivery;
+    if (delivery == CHECK_IN_QUESTION_MESSAGE) message->check_in_until = GetTime() + CHECK_IN_MAX_SECONDS;
+    return message;
+}
+
+static void notice(Meeting *meeting, const char *title, const char *text) {
+    Message *entry = add_message(meeting);
+    if (!entry) return;
+    entry->done = true;
+    snprintf(entry->name, sizeof entry->name, "%s", title);
+    set_text(&entry->text, text);
+}
+
+void office_coffee_availability(Agent_Namespaces *spaces, uint32_t folder, const Agent_Event *event) {
+    if (event->kind == AGENT_EVENT_AWAY || event->kind == AGENT_EVENT_LEAD) {
+        const Agent_Summary *agent = find_agent(spaces, folder, event->agent);
+        if (!agent) return;
+        for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+            uint32_t id = table.pending_away[i];
+            if (id && id != agent->id && find_agent(spaces, folder, id)) continue;
+            table.pending_away[i] = agent->id;
+            table.check_in_at = GetTime() + CHECK_IN_DELAY;
+            break;
+        }
+        return;
+    }
+    const Agent_Summary *former = find_agent(spaces, folder, event->target);
+    const Agent_Summary *returning = find_agent(spaces, folder, event->agent);
+    if (!former || former->away || !returning || returning->away) return;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        Handover *handover = &table.handovers[i];
+        if (handover->reply && handover->returning != returning->id) continue;
+        Meeting *meeting = &table.meetings[TAB_ALL_HANDS];
+        size_t first = message_count(meeting);
+        notice(meeting, "Return handover", TextFormat("%s has returned.", returning->name));
+        size_t prompt = message_count(meeting);
+        Message *message = automatic_message(former, TextFormat(HANDOVER_QUESTION, returning->name), HANDOVER_MESSAGE);
+        if (message) {
+            message->handover_for = returning->id;
+            *handover = (Handover){returning->id, prompt + 1};
+        }
+        else if (prompt > first) set_state(message_at(meeting, first), "Could not request the handover");
+        return;
+    }
+}
+
+/* One round gives all newly chosen temporary leads the same short update. */
+static void begin_check_in(Agent_Namespaces *spaces, uint32_t folder) {
+    Meeting *meeting = &table.meetings[TAB_ALL_HANDS];
+    bool needed = false;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *away = find_agent(spaces, folder, table.pending_away[i]);
+        const Agent_Summary *lead = away && away->away ? find_agent(spaces, folder, away->substitute) : NULL;
+        table.check_in_leads[i] = lead && lead->acting_lead ? lead->id : 0;
+        needed = needed || table.check_in_leads[i] != 0;
+        table.pending_away[i] = 0;
+    }
+    table.check_in_at = 0;
+    if (!needed) return;
+    notice(meeting, "Temporary lead check-in", "A short status update for the temporary leads.");
+    table.check_in_first = message_count(meeting);
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *agent = agent_namespaces_agent(spaces, folder, i);
+        if (!agent) break;
+        if (!agent->away) automatic_message(agent, CHECK_IN_QUESTION, CHECK_IN_QUESTION_MESSAGE);
+    }
+    table.check_in_end = message_count(meeting);
+    if (table.check_in_first == table.check_in_end) table.check_in_end = 0;
+    table.last = TAB_ALL_HANDS;
+    table.call = OFFICE_COFFEE_MEETING;
+}
+
+static void finish_check_in(Agent_Namespaces *spaces, uint32_t folder) {
+    Meeting *meeting = &table.meetings[TAB_ALL_HANDS];
+    for (size_t i = table.check_in_first; i < table.check_in_end; ++i)
+        if (!message_at(meeting, i)->done) return;
+    Aids_String_Builder prompt = {.items.item_size = 1};
+    append_text(&prompt, "Office check-in replies for the temporary lead. Use these updates to continue the team's work.");
+    for (size_t i = table.check_in_first; i < table.check_in_end; ++i) {
+        const Message *message = message_at(meeting, i);
+        const Agent_Summary *agent = find_agent(spaces, folder, message->agent);
+        if (!agent || agent->away || message->failed || !message->text.items.count) continue;
+        append_text(&prompt, "\n\n");
+        append_text(&prompt, message->name);
+        append_text(&prompt, ": ");
+        append_text(&prompt, builder_text(&message->text));
+    }
+    aids_string_builder_appendc(&prompt, '\0');
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *lead = find_agent(spaces, folder, table.check_in_leads[i]);
+        if (!lead || !lead->acting_lead || lead->away) continue;
+        size_t prior = 0;
+        while (prior < i && table.check_in_leads[prior] != lead->id) ++prior;
+        if (prior == i) automatic_message(lead, builder_text(&prompt), CHECK_IN_SUMMARY_MESSAGE);
+    }
+    aids_string_builder_free(&prompt);
+    table.check_in_first = table.check_in_end = 0;
+}
+
+static void finish_handovers(Agent_Namespaces *spaces, uint32_t folder) {
+    Meeting *meeting = &table.meetings[TAB_ALL_HANDS];
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        Handover *handover = &table.handovers[i];
+        if (!handover->reply) continue;
+        const Message *reply = message_at(meeting, handover->reply - 1);
+        const Agent_Summary *returning = find_agent(spaces, folder, handover->returning);
+        if (!returning || returning->away) {
+            handover->reply = 0;
+        } else if (reply->done) {
+            handover->reply = 0;
+            if (reply->failed || !reply->text.items.count) continue;
+            Aids_String_Builder prompt = {.items.item_size = 1};
+            append_text(&prompt, "Office handover from ");
+            append_text(&prompt, reply->name);
+            append_text(&prompt, ":\n\n");
+            append_text(&prompt, builder_text(&reply->text));
+            aids_string_builder_appendc(&prompt, '\0');
+            automatic_message(returning, builder_text(&prompt), HANDOVER_MESSAGE);
+            aids_string_builder_free(&prompt);
+        }
+    }
+}
+
 void office_coffee_tick(Agent_Namespaces *spaces, uint32_t folder) {
     if (GetTime() < table.next_refresh) return;
     table.next_refresh = GetTime() + REFRESH_SECONDS;
@@ -405,6 +586,10 @@ void office_coffee_tick(Agent_Namespaces *spaces, uint32_t folder) {
         for (size_t j = 0; j < message_count(&table.meetings[i]); ++j)
             if (!message_at(&table.meetings[i], j)->done) refresh(spaces, folder, message_at(&table.meetings[i], j));
     if (table.collects && !open_message(&table.meetings[TAB_RETRO])) combine(spaces, folder);
+    if (table.check_in_end > table.check_in_first) finish_check_in(spaces, folder);
+    if (!table.check_in_end && table.check_in_at && GetTime() >= table.check_in_at &&
+        !agent_namespaces_checking_availability(spaces, folder)) begin_check_in(spaces, folder);
+    finish_handovers(spaces, folder);
 }
 
 /* Send a prompt to everybody. Returns false if nobody got it. */
@@ -415,7 +600,7 @@ static bool ask_everybody(const Office_Window *window, Tab tab, const char *prom
     table.call = OFFICE_COFFEE_MEETING;
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Agent_Summary *agent = &window->sim->workers[i].info;
-        if (agent->id) ask(window->spaces, window->folder, meeting, agent, prompt, false);
+        if (agent->id && !agent->away) ask(window->spaces, window->folder, meeting, agent, prompt, false);
     }
     size_t asked = message_count(meeting) - first;
     for (size_t i = first; i < message_count(meeting); ++i) failed += message_at(meeting, i)->failed;
@@ -449,8 +634,8 @@ static void send_draft(const Office_Window *window) {
         sent = ask_everybody(window, TAB_ALL_HANDS, builder_text(&meeting->draft));
     } else {
         const Agent_Summary *lead = find_agent(window->spaces, window->folder, takeaways()->agent);
-        if (lead != NULL) ask(window->spaces, window->folder, meeting, lead, builder_text(&meeting->draft), false);
-        sent = lead != NULL && !message_at(meeting, message_count(meeting) - 1)->failed;
+        if (lead != NULL && !lead->away) ask(window->spaces, window->folder, meeting, lead, builder_text(&meeting->draft), false);
+        sent = lead != NULL && !lead->away && !message_at(meeting, message_count(meeting) - 1)->failed;
         office_window_say(lead == NULL ? TextFormat("%s does not work here anymore.", takeaways()->name) :
                           sent ? NULL : TextFormat("%s did not get the message.", lead->name));
     }
@@ -479,8 +664,19 @@ static bool draw_toolbar(const Office_Window *window, Rectangle *area, const cha
 
 static bool staffed(const Office_Sim *sim) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
-        if (sim->workers[i].info.id) return true;
+        if (sim->workers[i].info.id && !sim->workers[i].info.away) return true;
     return false;
+}
+
+static void return_employee(const Office_Window *window, uint32_t id) {
+    Agent_Request request = {.command = AGENT_RETURN, .namespace_id = window->folder, .id = id};
+    Agent_Reply reply;
+    Aids_String_Builder history = {.items.item_size = 1};
+    if (!agent_namespaces_request(window->spaces, &request, &reply, &history))
+        office_window_say("Could not read the return result.");
+    else if (!reply.ok) office_window_say(reply.status);
+    else office_window_confirm("Employee returned.");
+    aids_string_builder_free(&history);
 }
 
 static void draw_team(const Office_Window *window, Rectangle area) {
@@ -489,30 +685,44 @@ static void draw_team(const Office_Window *window, Rectangle area) {
     const int gap = OFFICE_WINDOW_GAP, line = ui->editing.line_height, cell = ui->editing.cell_width;
     const int inset = ui->border + gap, face = FACE_LINES * line, card = face + 2 * inset;
     if (draw_toolbar(window, &area, BREAK_ABOUT, BREAK_LABEL, staffed(window->sim), OFFICE_BUTTON_PLAIN)) table.call = OFFICE_COFFEE_BREAK;
-    int count = 0;
-    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) count += window->sim->workers[i].info.id != 0;
-    Rectangle view = office_window_scroll(window, TEAM_NAME, area, count * (card + gap) - gap, false, &table.team_scroll);
-    if (!count) office_window_text(window, "Nobody works here yet. Click a free desk to hire somebody.", (Rectangle){view.x, view.y, view.width, line}, theme->muted);
+    int height = 0;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Agent_Summary *agent = &window->sim->workers[i].info;
+        if (agent->id) height += card + gap + (agent->away ? 2 * line : 0);
+    }
+    Rectangle view = office_window_scroll(window, TEAM_NAME, area, height ? height - gap : 0, false, &table.team_scroll);
+    if (!height) office_window_text(window, "Nobody works here yet. Click a free desk to hire somebody.", (Rectangle){view.x, view.y, view.width, line}, theme->muted);
     float y = view.y - table.team_scroll.offset;
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &window->sim->workers[i];
         const Agent_Summary *agent = &worker->info;
         if (!agent->id) continue;
-        const Office_Worker *boss = agent->parent_id ? office_sim_worker(window->sim, agent->parent_id) : NULL;
-        bool rests = !agent->failed && !agent->waiting && !agent->starting && !agent->busy && !agent->background_active;
+        const Office_Worker *boss = agent->reporting_to ? office_sim_worker(window->sim, agent->reporting_to) : NULL;
+        int row_height = card + (agent->away ? 2 * line : 0);
+        bool rests = !agent->away && !agent->failed && !agent->waiting && !agent->starting && !agent->busy && !agent->background_active;
         const char *state = office_agent_state(agent);
         if (rests && worker->arrived && worker->place == OFFICE_AT_LOUNGE) state = "Lounge";
         if (rests && worker->place == OFFICE_AT_COFFEE_TABLE) state = "Coffee table";
-        office_ui_box(ui, (Rectangle){view.x, y, view.width, card}, theme->border, theme->panel);
+        office_ui_box(ui, (Rectangle){view.x, y, view.width, row_height}, theme->border, theme->panel);
         table.portrait(agent->avatar, (Rectangle){view.x + inset, y + inset, face, face});
         float x = view.x + inset + face + cell;
-        float right = office_window_badge(window, state, view.x + view.width - inset, y + (int)(card - line - 2 * ui->border) / 2,
-                                          agent->failed ? OFFICE_BADGE_ERROR : rests ? OFFICE_BADGE_OK : OFFICE_BADGE_RUN) - cell;
+        float edge = view.x + view.width - inset;
+        float right = office_window_badge(window, state, edge, y + (card - line - 2 * ui->border) / 2,
+                                          agent->away || agent->failed ? OFFICE_BADGE_ERROR : rests ? OFFICE_BADGE_OK : OFFICE_BADGE_RUN) - cell;
         office_window_text(window, agent->name, (Rectangle){x, y + inset, right - x, line}, theme->heading);
-        const char *role = boss != NULL ? TextFormat("Reports to %s" DOT "Desk %zu", boss->info.name, i + 1) :
-                                          TextFormat("Boss" DOT "Reports to you" DOT "Desk %zu", i + 1);
+        const char *role = boss ? TextFormat("%sReports to %s" DOT "Desk %zu",
+            agent->acting_lead ? "Temporary lead" DOT : "", boss->info.name, i + 1) :
+                           agent->acting_lead ? TextFormat("Temporary lead" DOT "Desk %zu", i + 1) :
+                           TextFormat("Boss" DOT "Reports to you" DOT "Desk %zu", i + 1);
         office_window_text(window, role, (Rectangle){x, y + inset + line, right - x, line}, theme->muted);
-        y += card + gap;
+        if (agent->away) {
+            Rectangle button = office_window_from_right(window, &edge, y + row_height - inset - office_ui_button_height(ui), "Return");
+            if (office_window_row_button(window, "Return", agent->name, button, OFFICE_BUTTON_PRIMARY)) return_employee(window, agent->id);
+            float width = button.x - cell - x;
+            office_window_text(window, agent_away_reason(agent), (Rectangle){x, y + inset + 2 * line, width, line}, theme->text);
+            office_window_text(window, office_agent_return(agent), (Rectangle){x, y + inset + 3 * line, width, line}, theme->muted);
+        }
+        y += row_height + gap;
     }
     office_window_end_scroll();
 }

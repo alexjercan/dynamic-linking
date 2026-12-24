@@ -51,4 +51,10 @@ void connections_destroy(Connections *state);
 // Usage windows may still arrive after the account status becomes CONNECTED.
 bool connection_probe_running(const ConnectionProbe *probe);
 
+// Inspect only the failing agent's provider and, for Pi, its selected model.
+ConnectionProbe *connection_account_start(ConnectionAccount *account, const char *provider, const char *model,
+                                          const char *directory);
+void connection_account_pump(ConnectionProbe **probe, ConnectionAccount *account);
+void connection_account_stop(ConnectionProbe **probe);
+
 #endif

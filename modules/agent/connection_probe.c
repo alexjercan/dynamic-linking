@@ -123,6 +123,7 @@ typedef enum {
 
 struct ConnectionProbe {
     Platform_Process *process;
+    const char *directory;
     bool output_open;
     int64_t deadline_ms;
     ProbePhase phase;
@@ -136,7 +137,7 @@ static bool probe_spawn(Probe *probe, char *const argv[], bool wants_input)
 {
     if (!platform_executable_available(argv[0])) return false;
     probe->process = platform_process_start((Platform_Launch){
-        .argv = argv, .input = wants_input ? PLATFORM_STDIN_PIPE : PLATFORM_STDIN_NULL,
+        .argv = argv, .directory = probe->directory, .input = wants_input ? PLATFORM_STDIN_PIPE : PLATFORM_STDIN_NULL,
         .error = probe->phase == AGY_USAGE_PROBE ? PLATFORM_STDERR_MERGE : PLATFORM_STDERR_NULL,
     });
     probe->output_open = probe->process != NULL;
@@ -608,7 +609,8 @@ static bool probe_frame(Probe *probe, ConnectionAccount *account, int64_t now)
     return true;
 }
 
-static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase phase, int64_t now, const char *model)
+static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase phase, int64_t now, const char *model,
+                        const char *directory)
 {
     if (*slot) return;
     *account = (ConnectionAccount){0};
@@ -617,6 +619,7 @@ static void probe_start(Probe **slot, ConnectionAccount *account, ProbePhase pha
     if (!probe) return;
     probe->deadline_ms = now + CONNECTION_TIMEOUT_MS;
     probe->phase = phase;
+    probe->directory = directory;
     bool started = false;
     switch (phase) {
     case CODEX_INIT: started = codex_start(probe); break;
@@ -654,7 +657,7 @@ static void pi_advance(Connections *state, int64_t now)
     if (state->pi_probe || !state->pi_count || state->pi.status == CONNECTION_CONNECTED) return;
     if (state->pi.status == CONNECTION_SIGNED_OUT) state->pi_signed_out = true;
     if (state->pi_next < state->pi_count) {
-        probe_start(&state->pi_probe, &state->pi, PI_AUTH_PROBE, now, state->pi_models[state->pi_next++]);
+        probe_start(&state->pi_probe, &state->pi, PI_AUTH_PROBE, now, state->pi_models[state->pi_next++], NULL);
         if (state->pi_probe) return;
         state->pi_next = state->pi_count;
     }
@@ -684,10 +687,10 @@ void connections_check_pi(Connections *state, const Model_List *models)
 void connections_start(Connections *state, const Model_List *pi_models)
 {
     int64_t now = platform_monotonic_ms();
-    probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now, NULL);
-    probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now, NULL);
-    probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now, NULL);
-    probe_start(&state->copilot_probe, &state->copilot, COPILOT_AUTH_PROBE, now, NULL);
+    probe_start(&state->codex_probe, &state->codex, CODEX_INIT, now, NULL, NULL);
+    probe_start(&state->claude_probe, &state->claude, CLAUDE_AUTH_PROBE, now, NULL, NULL);
+    probe_start(&state->agy_probe, &state->agy, AGY_USAGE_PROBE, now, NULL, NULL);
+    probe_start(&state->copilot_probe, &state->copilot, COPILOT_AUTH_PROBE, now, NULL, NULL);
     connections_check_pi(state, pi_models);
 }
 
@@ -706,6 +709,33 @@ void connections_pump(Connections *state)
 bool connection_probe_running(const ConnectionProbe *probe)
 {
     return probe && probe->phase != STOPPED;
+}
+
+ConnectionProbe *connection_account_start(ConnectionAccount *account, const char *provider, const char *model,
+                                          const char *directory)
+{
+    Probe *probe = NULL;
+    int64_t now = platform_monotonic_ms();
+    if (strcmp(provider, AGENT_PROVIDER_CODEX) == 0) probe_start(&probe, account, CODEX_INIT, now, NULL, directory);
+    else if (strcmp(provider, AGENT_PROVIDER_CLAUDE) == 0) probe_start(&probe, account, CLAUDE_AUTH_PROBE, now, NULL, directory);
+    else if (strcmp(provider, AGENT_PROVIDER_AGY) == 0) probe_start(&probe, account, AGY_USAGE_PROBE, now, NULL, directory);
+    else if (strcmp(provider, AGENT_PROVIDER_PI) == 0) probe_start(&probe, account, PI_AUTH_PROBE, now, model, directory);
+    else if (strcmp(provider, AGENT_PROVIDER_COPILOT) == 0) probe_start(&probe, account, COPILOT_AUTH_PROBE, now, NULL, directory);
+    return probe;
+}
+
+void connection_account_pump(ConnectionProbe **probe, ConnectionAccount *account)
+{
+    probe_pump(probe, account, platform_monotonic_ms());
+}
+
+void connection_account_stop(ConnectionProbe **probe)
+{
+    if (!*probe) return;
+    if ((*probe)->phase != STOPPED) probe_kill(*probe);
+    platform_process_reap(&(*probe)->process, true);
+    free(*probe);
+    *probe = NULL;
 }
 
 void connections_destroy(Connections *state)

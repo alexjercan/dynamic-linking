@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from test_chat import (
-    ANSWER, CANCEL, CREATE, DELETE, EDIT, GET, LIST, PROMPT, QuestionAnswer, chat_window, request, until,
+    ANSWER, CANCEL, CREATE, DELETE, EDIT, GET, LIST, PROMPT, RETURN, QuestionAnswer, chat_window, request, until,
 )
 from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, SEND, TODO_CREATE, Mcp
 from test_reload import FIXTURES, ROOT, publish, send, wait_for
@@ -80,7 +80,7 @@ class Office:
             return x - reach <= point[0] < x + width + reach and y - reach <= point[1] < y + height + reach
 
         def free():
-            return not any(covers((worker["x"], worker["y"], 32, 32), REACH if worker["walking"] else 0) or
+            return not any((not worker["away"] and covers((worker["x"], worker["y"], 32, 32), REACH if worker["walking"] else 0)) or
                            (worker["toast"] and covers(worker["toast_area"], REACH))
                            for worker in self.workers().values())
         self.xdo("sleep", "0.2")  # A turn that ended now makes a popup in the next frames.
@@ -298,14 +298,17 @@ def test_desks(office, boss, team):
     until(lambda: leaving(office, team[0]) == "to door", "employee carries its box")
     office.screenshot("6-fired-box.png")
     until(lambda: leaving(office, team[0]) is None, "employee is gone", timeout=WALK)
-    # A CLI that dies shows an error until it starts again.
+    # An unexpected CLI exit keeps the desk but requires an explicit Return.
     assert request(build, PROMPT, first, prompt=b"Exit for MCP revocation").ok
-    until(lambda: office.workers()[first]["failed"], "failed CLI")
-    assert not office.workers()[first]["running"]
-    office.at(first, "lounge")
+    until(lambda: office.workers()[first]["away"], "away after a CLI exit")
+    worker = office.workers()[first]
+    assert worker["failed"] and not worker["running"] and not worker["walking"] and worker["desk"] == 6
     office.screenshot("7-failed.png")
+    refused = request(build, PROMPT, first, prompt=b"Hello")
+    assert not refused.ok and b"is away: CLI exited" in refused.status and b"Click Return" in refused.status
+    assert request(build, RETURN, first).ok
+    until(lambda: request(build, GET, first).status == b"Ready", "CLI started again")
     assert request(build, PROMPT, first, prompt=b"Hello").ok
-    until(lambda: not office.workers()[first]["failed"] and office.workers()[first]["running"], "CLI started again")
     return {agent.id: (agent.desk, agent.avatar) for agent in request(build, LIST).agents[:len(office.workers())]}
 
 

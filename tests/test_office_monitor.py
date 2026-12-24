@@ -524,12 +524,15 @@ def test_start(open_office):
         assert reason in office.log.read_text(errors="replace")
         assert [agent.failed for agent in agents(office).values()] == [0, 1]
         tooltip(office, DESK_1, "Idle")
-        assert tooltip(office, DESK_2, "Broken")[1:3] == ["CLI failed", reason]
+        tooltip(office, DESK_2, "Broken", "Away", "Manual Return", "harness could not start", reason)
         office.screenshot("8-failed-tooltip.png")
         open_desk(office, DESK_2, 2)
         office.screenshot("9-failed.png")
-        # A new conversation starts the CLI again.
-        assert request(office.build, RESET, agents(office)["Broken"].id).ok
+        # Clearing the bad session keeps the employee Away until Return.
+        broken = agents(office)["Broken"].id
+        assert request(office.build, RESET, broken).ok
+        assert request(office.build, GET, broken).agent(broken).away
+        press(office, "Return")
         ready(office, "Broken")
         close(office)
         tooltip(office, DESK_2, "Idle")

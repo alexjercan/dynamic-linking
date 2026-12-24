@@ -102,6 +102,9 @@
 #define OUT_SELF "self_id"
 #define OUT_PARENT "parent_id"
 #define OUT_QUESTION ARG_QUESTION_ID
+#define OUT_AWAY "away"
+#define OUT_AWAY_REASON "away_reason"
+#define OUT_AWAY_UNTIL "away_until"
 #define OUT_WAITING "waiting_for_user"
 #define OUT_INSTRUCTIONS "instructions"
 #define ARGUMENT_ERROR_CAP 192
@@ -770,13 +773,13 @@ static Json *tool_result(Json *data, const char *error) {
 }
 
 /* The fields common to both agent lists. NULL means that a Pi agent has an invalid model ID. */
-static Json *agent_json(const Agent_Summary *agent) {
+static Json *agent_json(const Agent_Summary *agent, uint32_t parent) {
     bool pi = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0;
     const char *separator = pi ? strchr(agent->model, AGENT_PI_MODEL_SEPARATOR) : NULL;
     if (pi && (!separator || separator == agent->model || !separator[1])) return NULL;
     Json *item = json_object_new_object();
     put_id(item, ARG_AGENT_ID, agent->id);
-    if (agent->parent_id) put_id(item, OUT_PARENT, agent->parent_id);
+    if (parent) put_id(item, OUT_PARENT, parent);
     put_string(item, MCP_NAME, agent->name);
     put_string(item, ARG_HARNESS, agent->provider);
     if (separator) {
@@ -796,13 +799,17 @@ static const char *list_agents(Agent_Manager *manager, uint32_t caller, Json *da
     Json *list = json_object_new_array();
     for (size_t i = 0; i < reply.count; ++i) {
         const Agent_Summary *agent = &reply.agents[i];
-        Json *item = agent_json(agent);
+        Json *item = agent_json(agent, agent->reporting_to);
         if (!item) {
             json_object_put(list);
             return INVALID_PI_MODEL;
         }
-        put_string(item, OUT_STATE, agent->waiting ? OUT_WAITING :
+        put_string(item, OUT_STATE, agent->away ? OUT_AWAY : agent->waiting ? OUT_WAITING :
                    !agent->running ? OUT_STOPPED : agent->busy ? OUT_ACTIVE : OUT_IDLE);
+        if (agent->away) {
+            put_string(item, OUT_AWAY_REASON, agent_away_reason(agent));
+            if (agent->away_until) json_object_object_add(item, OUT_AWAY_UNTIL, json_object_new_int64(agent->away_until));
+        }
         json_object_array_add(list, item);
     }
     put_id(data, OUT_SELF, caller);
@@ -891,7 +898,7 @@ static const char *list_projects(const Agent_Manager *overseer, Json *data) {
         const Agent_Manager *manager = agent_mcp_project(overseer, id, &unavailable);
         Agent_Detail detail;
         for (size_t j = 0; manager && agent_mcp_detail(manager, j, &detail); ++j) {
-            Json *item = agent_json(&detail.info);
+            Json *item = agent_json(&detail.info, detail.info.parent_id);
             if (!item) return INVALID_PI_MODEL;
             put_state(item, OUT_STATE, &detail, true);
             json_object_object_add(item, ARG_AUTO_CLAIM, json_object_new_boolean(detail.info.auto_claim_todos != 0));

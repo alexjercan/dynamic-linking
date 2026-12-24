@@ -2,7 +2,7 @@
 
 from collections import namedtuple
 from contextlib import contextmanager
-from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, c_void_p, sizeof
+from ctypes import Structure, c_char, c_char_p, c_int64, c_uint32, c_uint64, c_void_p, sizeof
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ from test_reload import FIXTURES, ROOT, copy_loader, send, wait_for
 
 (LIST, GET, CREATE, PROMPT, EDIT, CANCEL, DELETE, ANSWER, DISMISS_QUESTION, COMPACT,
  ADD_FOLDER, TOGGLE_FOLDER, TOGGLE_TREE, CLOSE_FOLDER, STOP_CLOSE_FOLDER,
- MOVE_FOLDER, MOVE_AGENT, RESET, BTW, STOP, STOP_FOLDER) = range(1, 22)
+ MOVE_FOLDER, MOVE_AGENT, RESET, BTW, STOP, STOP_FOLDER, RETURN) = range(1, 23)
 AGENT_LIMIT = 32
 NAME_CAP = 64
 CHAT_FIXTURE = "tests/fixtures/chat_manager.c"
@@ -54,8 +54,10 @@ class Summary(Structure):
     _fields_ = [("id", c_uint32), ("running", c_uint32), ("busy", c_uint32),
                 ("context_used", c_uint64), ("context_capacity", c_uint64),
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
-                ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32),
+                ("waiting", c_uint32), ("parent_id", c_uint32), ("reporting_to", c_uint32),
+                ("substitute", c_uint32), ("acting_lead", c_uint32), ("compact_threshold", c_uint32),
                 ("collapsed", c_uint32), ("auto_claim_todos", c_uint32), ("background_active", c_uint32),
+                ("away", c_uint32), ("away_until", c_int64), ("away_detail", c_char * 160),
                 ("starting", c_uint32), ("failed", c_uint32), ("desk", c_uint32), ("avatar", c_uint32)]
 
 

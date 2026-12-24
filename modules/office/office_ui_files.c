@@ -246,7 +246,7 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
         char presented[OFFICE_WINDOW_TIME_CAP];
         office_window_time(presented, rows[i].presented, OFFICE_TIME_SHORT);
         office_window_text(window, presented, at, i == selected ? color : office_theme()->muted);
-        if (office_window_row_button(window, DETACH, name, button)) detach = i;
+        if (office_window_row_button(window, DETACH, name, button, OFFICE_BUTTON_DANGER)) detach = i;
         if (office_window_clicked(window, "File", name, row)) selected = i;
     }
     if (detach >= 0) {

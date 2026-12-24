@@ -51,6 +51,7 @@
 #define CHAIR_RISE 2
 /* The plate with the name of the agent, on top of its monitor. */
 #define PLATE_COLUMNS 16
+#define AWAY_PLATE_COLUMNS 24
 #define PLATE_PAD 4
 #define PLATE_DROP 6
 #define ERROR_TEXT_SIZE 20
@@ -320,7 +321,7 @@ static int animation_frame(int rate, int offset, int frames) {
 static bool anyone_uses(Office_Place place) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &state->sim.workers[i];
-        if (worker->info.id && worker->arrived && worker->place == place) return true;
+        if (worker->info.id && !worker->info.away && worker->arrived && worker->place == place) return true;
     }
     return false;
 }
@@ -352,16 +353,30 @@ static int prop_frame(const Office_Prop *prop) {
 
 /* Room text has the size of the window text, so that it stays readable at each scale. */
 static void draw_nameplate(const Office_UI *ui, Office_View view, const Office_Prop *desk) {
-    const char *name = state->sim.workers[desk->number - 1].info.name;
+    const Agent_Summary *agent = &state->sim.workers[desk->number - 1].info;
+    const char *name = agent->away ? TextFormat("%s: Away", agent->name) : agent->name;
     Rectangle area = office_view_area(view, desk->sprite), *plate = &nameplates[desk->number - 1];
     int columns = office_ui_columns(name), pad = PLATE_PAD + ui->border;
-    if (columns > PLATE_COLUMNS) columns = PLATE_COLUMNS;
+    const char *reason = agent->away ? agent_away_reason(agent) : "";
+    const char *back = agent->away ? office_agent_return(agent) : "";
+    if (agent->away) {
+        int detail = office_ui_columns(reason), reset = office_ui_columns(back);
+        if (detail > columns) columns = detail;
+        if (reset > columns) columns = reset;
+    }
+    int limit = agent->away ? AWAY_PLATE_COLUMNS : PLATE_COLUMNS;
+    if (columns > limit) columns = limit;
     plate->width = columns * ui->editing.cell_width + 2 * pad;
-    plate->height = ui->editing.line_height + 2 * ui->border;
+    plate->height = (agent->away ? 3 : 1) * ui->editing.line_height + 2 * ui->border;
     plate->x = (int)(area.x + (area.width - plate->width) / 2);
     plate->y = area.y + PLATE_DROP * view.scale - plate->height;
     office_ui_panel(ui, *plate, office_theme()->border);
-    office_ui_text(ui, name, (int)plate->x + pad, (int)plate->y + ui->border, columns, office_theme()->text);
+    int x = (int)plate->x + pad, y = (int)plate->y + ui->border;
+    office_ui_text(ui, name, x, y, columns, agent->away ? office_theme()->heading : office_theme()->text);
+    if (agent->away) {
+        office_ui_text(ui, reason, x, y + ui->editing.line_height, columns, office_theme()->text);
+        office_ui_text(ui, back, x, y + 2 * ui->editing.line_height, columns, office_theme()->muted);
+    }
 }
 
 /* After the light, so that the names are easy to read at night. */
@@ -566,7 +581,7 @@ static void draw_room(Office_View view) {
                 draw_chair(view, i);
         for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
             const Office_Worker *worker = &state->sim.workers[i];
-            if (!worker->info.id) continue;
+            if (!worker->info.id || worker->info.away) continue;
             int feet = office_worker_seated(worker) ? (worker->tile.y + 1) * OFFICE_TILE_SIZE
                                                     : (int)office_worker_area(worker).y + OFFICE_TILE_SIZE;
             if (feet == bottom) draw_worker(view, i);
@@ -597,7 +612,7 @@ static Badge state_badge(const Office_Worker *worker) {
 static void draw_badges(Office_View view) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &state->sim.workers[i];
-        if (!worker->info.id) continue;
+        if (!worker->info.id || worker->info.away) continue;
         Badge badge = state_badge(worker);
         if (badge == BADGE_NONE) continue;
         int frame = 0, rise = BADGE_RISE;
@@ -617,9 +632,9 @@ static Vector2 worker_center(Office_View view, const Office_Worker *worker) {
 static void draw_hierarchy(Office_View view, const Office_Worker *worker) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *other = &state->sim.workers[i];
-        if (!other->info.id) continue;
-        bool parent = other->info.id == worker->info.parent_id;
-        if (!parent && other->info.parent_id != worker->info.id) continue;
+        if (!other->info.id || other->info.away) continue;
+        bool parent = other->info.id == worker->info.reporting_to;
+        if (!parent && other->info.reporting_to != worker->info.id) continue;
         DrawLineEx(worker_center(view, worker), worker_center(view, other), LINE_WIDTH * view.scale,
                    Fade(parent ? clanker_gruber.accent : clanker_gruber.user_accent, LINE_ALPHA));
     }
@@ -674,6 +689,17 @@ static void drop_read_toasts(void) {
     if (desk) office_sim_drop_toast(&state->sim, state->sim.workers[desk - 1].info.id);
 }
 
+static const Office_Prop *away_sign_at(Vector2 mouse) {
+    size_t count;
+    const Office_Prop *props = office_map_props(&count);
+    for (size_t i = 0; i < count; ++i) {
+        if (props[i].kind != OFFICE_DESK) continue;
+        size_t desk = props[i].number - 1;
+        if (state->sim.workers[desk].info.away && CheckCollisionPointRec(mouse, nameplates[desk])) return &props[i];
+    }
+    return NULL;
+}
+
 /* Hover shows a tooltip, or keeps a popup. A click on an agent or its popup opens its bubble, and a click outside closes it. */
 static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
@@ -685,11 +711,16 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     office_sim_hold_toast(&state->sim, speaker);
     if (!free_mouse) return;
     if (speaker) {
-        if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) office_bubble_open(state->spaces, folder, speaker);
+        if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
+            const Office_Worker *worker = office_sim_worker(&state->sim, speaker);
+            if (worker && worker->info.away) open_monitor(folder, worker->info.desk);
+            else office_bubble_open(state->spaces, folder, speaker);
+        }
         return;
     }
-    const Office_Prop *prop = office_view_prop(view, mouse);
-    const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
+    const Office_Prop *sign = away_sign_at(mouse);
+    const Office_Prop *prop = sign ? sign : office_view_prop(view, mouse);
+    const Office_Worker *worker = !sign && office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
     if (worker != NULL) {
         draw_hierarchy(view, worker);
         DrawRectangleLinesEx(office_view_rectangle(view, office_worker_area(worker)), view.scale,
@@ -708,7 +739,6 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     if (!open && worker == NULL && prop != NULL) {
         if (prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
         if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL, OFFICE_RESOURCES);
-        if (prop->kind == OFFICE_COFFEE_TABLE) office_coffee_open(draw_portrait);
         if (prop->kind == OFFICE_DOOR) office_folder_open(open_path(), true);
         if (prop->kind == OFFICE_WATER_DISPENSER) office_cues_play(OFFICE_SFX_water_glug);
         if (office_props_has_window(prop->kind)) office_props_open(prop->kind, folder);
@@ -796,7 +826,12 @@ static void update_agents(float delta_seconds) {
     size_t received;
     while ((received = agent_namespaces_events(state->spaces, folder, events, EVENT_BATCH, &lost)) > 0 || lost > 0) {
         if (lost > 0) TraceLog(LOG_WARNING, "OFFICE: Missed %llu agent events", (unsigned long long)lost);
-        for (size_t i = 0; i < received; ++i) office_sim_event(&state->sim, &events[i]);
+        for (size_t i = 0; i < received; ++i) {
+            const Agent_Event *event = &events[i];
+            office_sim_event(&state->sim, event);
+            if (event->kind == AGENT_EVENT_AWAY || event->kind == AGENT_EVENT_LEAD || event->kind == AGENT_EVENT_RETURNED)
+                office_coffee_availability(state->spaces, folder, event);
+        }
     }
     office_sim_update(&state->sim, delta_seconds);
 }
@@ -834,6 +869,7 @@ static void update_office(float delta_seconds) {
     if (state == NULL && office_error == NULL) open_office();
     if (state != NULL) {
         state->elapsed += delta_seconds;
+        office_coffee_open(draw_portrait);
         update_agents(delta_seconds);  // Agents continue to work when the art is broken.
     }
     if (!tried_textures) load_textures();

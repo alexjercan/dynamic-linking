@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 53u
+#define AGENT_MANAGER_STATE_VERSION 54u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -144,6 +144,7 @@ enum Agent_Command {
     AGENT_BTW, // Ask a temporary copy of the session. Allowed in every turn state.
     AGENT_STOP, // End the CLI process of id. The next prompt or message resumes its session.
     AGENT_STOP_FOLDER, // AGENT_STOP for each agent of namespace_id. The folder stays open.
+    AGENT_RETURN, // Office: make an away agent available again.
 };
 
 enum Agent_Turn_State {
@@ -211,6 +212,17 @@ const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Arr
 void agent_user_prompts_clear(Aids_Array *prompts);
 const char *agent_user_prompt_save(const char *name, const char *text, char *saved_name);
 
+typedef enum {
+    AGENT_AVAILABLE,
+    AGENT_AWAY_HARNESS,
+    AGENT_AWAY_START,
+    AGENT_AWAY_EXIT,
+    AGENT_AWAY_SIGNED_OUT,
+    AGENT_AWAY_LIMIT,
+    AGENT_AWAY_TURNS,
+    AGENT_AWAY_RETRY,
+} Agent_Away_Reason;
+
 typedef struct {
     uint32_t id, running, busy; // busy holds an Agent_Turn_State value.
     uint64_t context_used, context_capacity; // Token counts. Zero capacity means unknown usage.
@@ -218,14 +230,22 @@ typedef struct {
     char provider[AGENT_PROVIDER_CAP];
     char model[AGENT_MODEL_CAP];
     char thinking[AGENT_THINKING_CAP];
-    uint32_t waiting, parent_id; // Zero parent_id means no recorded parent.
+    uint32_t waiting, parent_id; // The normal parent, preserved throughout an Office handover.
+    uint32_t reporting_to; // The effective parent. Zero means the agent can ask the user.
+    uint32_t substitute; // If away, the temporary lead, or zero when none is available.
+    uint32_t acting_lead; // Nonzero if the agent substitutes for any away lead.
     uint32_t compact_threshold, collapsed, auto_claim_todos;
     uint32_t background_active; // Running or finishing background jobs.
+    Agent_Away_Reason away;
+    int64_t away_until; // UNIX seconds. Zero means no reset time was reported.
+    char away_detail[AGENT_STATUS_CAP]; // The latest error for Pi when no quota is available.
     uint32_t starting; // The CLI runs, but it does not take prompts yet.
     uint32_t failed; // The CLI could not start, or it stopped because of an error.
     uint32_t desk; // Office: desk number from 1, kept until the agent is deleted. Otherwise zero.
     uint32_t avatar; // Office: look from 1. Otherwise zero.
 } Agent_Summary;
+
+const char *agent_away_reason(const Agent_Summary *agent);
 
 typedef struct {
     uint32_t id, count, selected, ok;
@@ -263,16 +283,20 @@ typedef enum {
     AGENT_EVENT_TODO, AGENT_EVENT_PEER_MSG, AGENT_EVENT_BACKGROUND, AGENT_EVENT_ATTACH_PREVIEW, AGENT_EVENT_ASK_USER,
     AGENT_EVENT_WORK_TOOL, // A tool of the harness, when the call starts.
     AGENT_EVENT_REPLY,     // The last text of a completed turn.
+    AGENT_EVENT_AWAY,      // An employee went away. target is the temporary lead, if any.
+    AGENT_EVENT_LEAD,      // An away employee's temporary lead changed. target is the new lead.
+    AGENT_EVENT_RETURNED,  // An employee returned. target is its previous temporary lead.
 } Agent_Event_Kind;
 typedef struct {
     Agent_Event_Kind kind;
-    uint32_t agent, target; // target is the recipient of PEER_MSG. Otherwise zero.
+    uint32_t agent, target; // target is the recipient of PEER_MSG or a temporary lead.
     bool direct; // REPLY: the user sent a prompt or an answer to this turn.
-    char text[AGENT_EVENT_TEXT_CAP]; // The start of a PEER_MSG or REPLY, in one line. Otherwise empty.
+    char text[AGENT_EVENT_TEXT_CAP]; // One line of message or availability text.
     char tool[AGENT_TOOL_NAME_CAP]; // Clanker tools have no harness prefix.
 } Agent_Event;
 /* Move up to capacity events to out. lost receives the number of events that were dropped since
  * the last call because nobody read them in time. Projects of Clanker never have events. */
+bool agent_namespaces_checking_availability(const Agent_Namespaces *spaces, uint32_t id);
 size_t agent_namespaces_events(Agent_Namespaces *spaces, uint32_t ns, Agent_Event *out, size_t capacity, uint64_t *lost);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
 bool agent_namespaces_is_office(const Agent_Namespaces *spaces);

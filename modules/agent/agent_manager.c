@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#define _POSIX_C_SOURCE 200809L
 
 #define AIDS_IMPLEMENTATION
 #include "agent_manager.h"
@@ -12,6 +13,7 @@
 #include "agent_workspace.h"
 #include "state_writer.h"
 #include "chat_tool.h"
+#include "connections.h"
 #include "platform.h"
 
 #include <errno.h>
@@ -31,6 +33,15 @@
 #define AGENT_TIMEOUT_MS 600000
 #define QUESTION_INTERRUPT_MS 5000
 #define QUESTION_ANSWER_HEADER "Clanker user response to your pending question.\n"
+#define AWAY_QUESTION_DISMISSED "The question was cancelled because the agent is away.\n"
+#define AWAY_ERROR_FORMAT "%s is away: %s"
+#define AWAY_RESET_FORMAT ". Expected return: %s."
+#define AWAY_NOTICE_FORMAT "Clanker could not deliver message #%" PRIu32 ". %s"
+#define AWAY_DELIVERY_TOOL "Message delivery"
+#define AWAY_TIME_FORMAT "%Y-%m-%d %H:%M %Z"
+#define AWAY_CHECKING "Checking the agent account after a failure."
+#define AWAY_FAILURE_LIMIT 2u
+#define AGY_GEMINI_MODEL_PREFIX "gemini-"
 #define QUESTION_DISMISSED "The user dismissed the question without answering.\n"
 /* Leave room for the JSON envelope, including escaped provider session IDs. */
 #define CLI_TEXT_FRAME_RESERVE 4096
@@ -173,6 +184,12 @@ typedef struct {
 #define STATE_TRANSCRIPT "transcript"
 #define STATE_PARENT "parentId"
 #define STATE_DESK "desk" // Office only.
+#define STATE_AWAY "away"
+#define STATE_AWAY_UNTIL "awayUntil"
+#define STATE_AWAY_DETAIL "awayDetail"
+#define STATE_SUBSTITUTE "substitute"
+#define STATE_RETURN_RETRY "returnRetry"
+#define STATE_TURN_FAILURES "turnFailures"
 #define STATE_AVATAR "avatar" // Office only.
 #define STATE_COLLAPSED "collapsed"
 #define STATE_INITIAL_PROMPT "initialPrompt"
@@ -195,6 +212,14 @@ typedef struct {
 #define AGENT_FILE_LIMIT (16u << 20)
 
 
+typedef enum { CHECK_STARTUP, CHECK_TURN, CHECK_EMPTY_AGY } Failure_Check_Kind;
+
+typedef struct {
+    ConnectionProbe *probe;
+    ConnectionAccount account;
+    char provider[AGENT_PROVIDER_CAP], model[AGENT_MODEL_CAP]; // Only Pi auth is model-specific.
+} Failure_Check;
+
 struct Agent_Manager {
     Aids_Array agents;
     Todo_Tree todos;
@@ -209,6 +234,9 @@ struct Agent_Manager {
     bool overseer; // Holds at most one agent, which cannot be deleted.
     Agent_Namespaces *spaces; // Set for the overseer only.
     int64_t files_checked;
+    Failure_Check failure_checks[AGENT_OFFICE_DESKS];
+    bool availability_dirty;
+    int64_t availability_retry;
     bool office; // Messages follow the tree, parents can change, and events are recorded.
     struct { Agent_Event items[EVENT_LIMIT]; size_t first, count; uint64_t lost; } events; // Ring.
 };
@@ -216,6 +244,10 @@ struct Agent_Manager {
 typedef struct {
     Agent_Summary info;
     char status[AGENT_STATUS_CAP];
+    char away_error[AGENT_STATUS_CAP + AGENT_NAME_CAP];
+    bool announced_away;
+    uint32_t announced_substitute;
+    Aids_String_Builder delivery_notices;
     char *redirect;
     Aids_String_Builder transcript;
     Aids_Array live, steering, tools, messages;
@@ -241,6 +273,11 @@ typedef struct {
     Agent_Manager *manager;
     Agent_Protocol protocol;
     Child *child;
+    uint32_t failure_check; // One-based index into the manager's checks.
+    char failure_detail[AGENT_STATUS_CAP];
+    Failure_Check_Kind failure_kind;
+    bool first_turn_after_return;
+    uint32_t turn_failures;
     bool failed;
     struct {
         Agent_State state;     // At the last tick.
@@ -266,8 +303,97 @@ typedef struct {
     unsigned long pending_at;
 } Agent;
 
+const char *agent_away_reason(const Agent_Summary *agent) {
+    if (agent->away_detail[0]) return agent->away_detail;
+    switch (agent->away) {
+    case AGENT_AWAY_HARNESS: return "harness unavailable";
+    case AGENT_AWAY_START: return "harness could not start";
+    case AGENT_AWAY_EXIT: return "CLI exited";
+    case AGENT_AWAY_SIGNED_OUT: return "not signed in";
+    case AGENT_AWAY_LIMIT: return "usage limit";
+    case AGENT_AWAY_TURNS: return "two failed turns";
+    case AGENT_AWAY_RETRY: return "failed after return";
+    default: return "";
+    }
+}
+
+static const char *availability_error(const Agent *a) {
+    if (a->info.away) return a->away_error;
+    return a->failure_check ? AWAY_CHECKING : NULL;
+}
+
 static void status(Agent *a, const char *text) {
-    snprintf(a->status, sizeof a->status, "%s", text);
+    snprintf(a->status, sizeof a->status, "%.*s", (int)sizeof a->status - 1, text);
+}
+
+static void format_away_error(Agent *a) {
+    size_t written = (size_t)snprintf(a->away_error, sizeof a->away_error, AWAY_ERROR_FORMAT,
+                                      a->info.name, agent_away_reason(&a->info));
+    if (written >= sizeof a->away_error - 1) return;
+    if (a->info.away_until) {
+        time_t until = (time_t)a->info.away_until;
+        struct tm local;
+        char date[64];
+        if ((int64_t)until == a->info.away_until && localtime_r(&until, &local) &&
+            strftime(date, sizeof date, AWAY_TIME_FORMAT, &local)) {
+            snprintf(a->away_error + written, sizeof a->away_error - written, AWAY_RESET_FORMAT, date);
+            return;
+        }
+    }
+    strcpy(a->away_error + written, ".");
+}
+
+static void set_away(Agent *a, Agent_Away_Reason reason, int64_t reset) {
+    if (!a->manager->office || a->info.away) return;
+    a->info.away = reason;
+    a->announced_away = false;
+    a->info.away_until = reset;
+    if ((reason == AGENT_AWAY_TURNS || reason == AGENT_AWAY_RETRY) && strcmp(a->info.provider, AGENT_PROVIDER_PI) == 0)
+        snprintf(a->info.away_detail, sizeof a->info.away_detail, "%s", a->failure_detail);
+    format_away_error(a);
+    a->start_on_select = false;
+    a->manager->availability_dirty = true;
+}
+
+static void apply_unclassified_failure(Agent *a) {
+    if (a->failure_kind == CHECK_STARTUP) set_away(a, AGENT_AWAY_START, 0);
+    else if (a->failure_kind == CHECK_EMPTY_AGY) return;
+    else if (a->first_turn_after_return) set_away(a, AGENT_AWAY_RETRY, 0);
+    else if (a->turn_failures >= AWAY_FAILURE_LIMIT) set_away(a, AGENT_AWAY_TURNS, 0);
+}
+
+static void check_failure_account(Agent *a, Failure_Check_Kind kind) {
+    if (!a->manager->office || availability_error(a) ||
+        a->info.busy == AGENT_CANCELLING || a->info.busy == AGENT_REDIRECTING) return;
+    if (kind == CHECK_TURN) {
+        if (a->turn_failures < AWAY_FAILURE_LIMIT) ++a->turn_failures;
+        a->manager->availability_dirty = true;
+    }
+    a->failure_kind = kind;
+    const char *provider = a->info.provider;
+    const char *model = strcmp(provider, AGENT_PROVIDER_PI) == 0 ? a->info.model : "";
+    Failure_Check *checks = a->manager->failure_checks;
+    uint32_t open = 0;
+    for (uint32_t i = 0; i < AGENT_OFFICE_DESKS; ++i) {
+        Failure_Check *check = &checks[i];
+        if (!check->probe) {
+            if (!open) open = i + 1;
+        } else if (strcmp(check->provider, provider) == 0 && strcmp(check->model, model) == 0) {
+            a->failure_check = i + 1;
+            return;
+        }
+    }
+    if (open) {
+        Failure_Check *check = &checks[open - 1];
+        strcpy(check->provider, provider);
+        strcpy(check->model, model);
+        check->probe = connection_account_start(&check->account, provider, model, a->manager->cwd);
+        if (check->probe) {
+            a->failure_check = open;
+            return;
+        }
+    }
+    apply_unclassified_failure(a);
 }
 
 static void agent_file_name(char name[AGENT_FILE_CAP], uint32_t id, const char *kind, const char *suffix) {
@@ -926,8 +1052,24 @@ static void free_messages(Agent *a) {
 
 static void drop_peer_queue(Agent *a) {
     const Agent_Message *messages = (const Agent_Message *)a->messages.items;
-    for (size_t i = 0; i < a->messages.count; ++i)
-        settle_peer_send(messages[i].source, messages[i].sender, messages[i].sender_serial, AGENT_TOOL_FAILED);
+    for (size_t i = 0; i < a->messages.count; ++i) {
+        const Agent_Message *message = &messages[i];
+        Agent *sender = find_agent(&message->source->agents, message->sender);
+        set_peer_state(sender, ROW_PEER_OUT, message->sender_serial, AGENT_TOOL_FAILED);
+        if (!a->info.away || !sender) continue;
+        char notice[sizeof a->away_error + 80];
+        snprintf(notice, sizeof notice, AWAY_NOTICE_FORMAT, message->id, a->away_error);
+        Tool_Call call = {.serial = ++sender->tool_serial, .duration_ms = -1, .elapsed_ms = -1,
+                          .state = AGENT_TOOL_FAILED, .output = json_object_new_string(notice)};
+        snprintf(call.name, sizeof call.name, "%s", AWAY_DELIVERY_TOOL);
+        size_t start = sender->transcript.items.count;
+        if (!append_tool(&sender->transcript, &call, false, sender->info.provider)) history_error(sender);
+        redact_history(sender, &sender->transcript, start);
+        json_object_put(call.output);
+        if (sender->info.running && !sender->info.away &&
+            aids_string_builder_append(&sender->delivery_notices, "%s\n", notice) != AIDS_OK)
+            aids_log(AIDS_ERROR, "Agents: Could not queue a message delivery notice");
+    }
     free_messages(a);
 }
 
@@ -1011,6 +1153,8 @@ static int64_t now_ms(void) {
 }
 
 static const char *submit_prompt_record(Agent *a, const char *prompt, bool steer, History_Kind origin, History_Row *peer) {
+    const char *unavailable = availability_error(a);
+    if (unavailable) return unavailable;
     Aids_String_Builder combined = {.items.item_size = 1};
     const char *outgoing = prompt;
     uint64_t revision = a->prompt_revision;
@@ -1088,6 +1232,18 @@ static void record_reply(Agent *a) {
 
 static void done(void *context, bool cancelled, bool completed) {
     Agent *a = context;
+    // A normal empty ACP turn can be deliberate. Look for quota evidence without recording a failure.
+    bool agy = a->manager->office && a->protocol.backend == PROTOCOL_AGY;
+    if (agy && a->protocol.state.acp.unusual_stop) completed = false;
+    bool empty_agy = agy && !cancelled && completed && a->protocol.state.acp.empty_turn && !a->tools.count;
+    if (completed && !cancelled && (a->turn_failures || a->first_turn_after_return)) {
+        a->turn_failures = 0;
+        a->first_turn_after_return = false;
+        a->manager->availability_dirty = true;
+    } else if (!completed && !cancelled && a->info.busy == AGENT_ACTIVE) {
+        check_failure_account(a, CHECK_TURN);
+    }
+    if (empty_agy) check_failure_account(a, CHECK_EMPTY_AGY);
     if (completed) initial_prompt_delivered(a, a->turn_revision);
     a->turn_revision = 0;
     a->resuming = false;
@@ -1097,7 +1253,7 @@ static void done(void *context, bool cancelled, bool completed) {
     }
     if (completed && !cancelled) record_reply(a);
     finish_turn(a);
-    if (!a->history_failed) {
+    if (!a->history_failed && !a->info.away) {
         status(a, AGENT_STATUS_READY);
         if (!a->question.id && a->redirect) {
             const char *error = submit_prompt(a, a->redirect, false, ROW_USER);
@@ -1170,6 +1326,15 @@ static void context_usage(void *context, uint64_t used, uint64_t capacity) {
 static void protocol_error(void *context, const char *text) {
     Agent *a = context;
     a->failed = true;
+    if (a->info.starting || a->info.busy == AGENT_ACTIVE) {
+        size_t length = strcspn(text, "\r\n");
+        if (length >= sizeof a->failure_detail) length = sizeof a->failure_detail - 1;
+        while (length && ((unsigned char)text[length] & 0xC0) == 0x80) --length;
+        snprintf(a->failure_detail, sizeof a->failure_detail, "%.*s", (int)length, text);
+        if (a->protocol.backend == PROTOCOL_COPILOT && a->protocol.state.acp.signed_out)
+            set_away(a, AGENT_AWAY_SIGNED_OUT, 0);
+        else check_failure_account(a, a->info.starting ? CHECK_STARTUP : CHECK_TURN);
+    }
     if (a->resuming) snprintf(a->status, sizeof a->status, "Could not resume %s session: %s", a->info.provider, text);
     else status(a, text);
 }
@@ -1185,7 +1350,7 @@ static Agent_Protocol_IO protocol_io(Agent *a) {
 static void stop_agent(Agent *a) {
     a->watch.failed = a->failed;
     a->turn_revision = 0;
-    if (!a->question.id) drop_peer_queue(a);
+    if (!a->question.id && !a->failure_check) drop_peer_queue(a);
     finish_handoff(a, AGENT_TOOL_FAILED);
     if (a->info.busy == AGENT_COMPACTING) {
         char detail[AGENT_STATUS_CAP];
@@ -1228,6 +1393,7 @@ static void free_agent(Agent *a) {
     free(a->opening_prompt);
     free(a->unsent_prompt);
     aids_string_builder_free(&a->line);
+    aids_string_builder_free(&a->delivery_notices);
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
     json_object_put(a->detached);
@@ -1280,6 +1446,7 @@ static bool launch_cli(Agent *a) {
     a->start_on_select = false;
     const char *unavailable = agent_protocol_unavailable(a->info.provider, a->manager->resources);
     if (unavailable) {
+        set_away(a, AGENT_AWAY_HARNESS, 0);
         status(a, unavailable);
         return false;
     }
@@ -1345,8 +1512,10 @@ static void rest_agent(Agent *a) {
 }
 
 static bool start_agent(Agent *a) {
+    if (availability_error(a)) return false;
     bool started = launch_cli(a);
     a->info.failed = !started;
+    if (!started && !a->failure_check) set_away(a, AGENT_AWAY_START, 0);
     return started;
 }
 
@@ -1366,6 +1535,12 @@ static bool child_exited(const Child *child) {
     return platform_process_exit(child->process, NULL) == 1;
 }
 
+static void cli_exited(Agent *a) {
+    if (a->info.busy != AGENT_CANCELLING && a->info.busy != AGENT_REDIRECTING)
+        set_away(a, AGENT_AWAY_EXIT, 0);
+    protocol_error(a, "CLI exited; check the terminal");
+}
+
 static void poll_agent(Agent *a, int64_t now) {
     if (!a->child) return;
     if (a->question.id && a->info.busy && now >= a->question_interrupt_at) {
@@ -1381,11 +1556,11 @@ static void poll_agent(Agent *a, int64_t now) {
         if (n > 0) {
             a->pending_at += (size_t)n;
             if (a->pending_at == a->pending.items.count) finish_handoff(a, AGENT_TOOL_COMPLETE);
-        } else if (n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, "CLI input closed");
+        } else if (n < 0 && errno != EAGAIN && errno != EINTR) cli_exited(a);
     }
     char bytes[IO_CHUNK];
     ptrdiff_t n = a->failed ? -1 : platform_process_read(a->child->process, bytes, sizeof bytes);
-    if (!a->failed && n == 0) protocol_error(a, "CLI exited; check the terminal");
+    if (!a->failed && n == 0) cli_exited(a);
     if (!a->failed && n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, strerror(errno));
     if (n > 0) a->last_output = now;
     else if (!a->failed && (a->info.busy || a->info.starting) &&
@@ -1401,7 +1576,7 @@ static void poll_agent(Agent *a, int64_t now) {
         i += len + (newline != NULL);
     }
     // A descendant can keep stdout open after the CLI leader exits.
-    if (!a->failed && child_exited(a->child)) protocol_error(a, "CLI exited; check the terminal");
+    if (!a->failed && child_exited(a->child)) cli_exited(a);
     a->protocol.io = (Agent_Protocol_IO){0};
     if (a->failed) stop_agent(a);
 }
@@ -1423,6 +1598,7 @@ static void auto_compact_agent(Agent *a) {
 }
 
 static void deliver_message(Agent *a) {
+    if (availability_error(a)) return;
     if (a->question.id || a->question_reply || !a->info.running || a->info.starting || !a->messages.count ||
         a->pending_at != a->pending.items.count) return;
     bool steer = a->info.busy == AGENT_ACTIVE && !a->peer_steered && agent_protocol_can_steer(&a->protocol);
@@ -1510,9 +1686,25 @@ static Review_Delivery deliver_review_comment(void *context, uint32_t worker, co
     return REVIEW_SENDING;
 }
 
+static void deliver_peer_notices(Agent *a) {
+    if (!a->delivery_notices.items.count || !a->info.running || availability_error(a) ||
+        a->info.starting || a->info.busy || a->question.id || a->opening_prompt ||
+        a->pending_at != a->pending.items.count) return;
+    if (aids_string_builder_appendc(&a->delivery_notices, '\0') != AIDS_OK) return;
+    const char *text = builder_text(&a->delivery_notices);
+    if (prompt_fits(text)) {
+        a->protocol.io = protocol_io(a);
+        const char *error = submit_prompt(a, text, false, ROW_NOTIFICATION);
+        a->protocol.io = (Agent_Protocol_IO){0};
+        if (error && error != a->status) status(a, error);
+    }
+    aids_string_builder_clear(&a->delivery_notices);
+    if (a->failed) stop_agent(a);
+}
+
 static void deliver_background_notice(Agent *a) {
-    if (!a->info.running || a->info.starting || a->info.busy || a->question.id || a->question_reply ||
-        a->opening_prompt || a->pending_at != a->pending.items.count) return;
+    if (!a->info.away && (a->failure_check || !a->info.running || a->info.starting || a->info.busy ||
+        a->question.id || a->question_reply || a->opening_prompt || a->pending_at != a->pending.items.count)) return;
     Background_Notice notice;
     if (!background_notice(&a->background, &notice)) return;
     Tool_Call call = {.serial = ++a->tool_serial, .duration_ms = -1, .elapsed_ms = -1,
@@ -1529,6 +1721,7 @@ static void deliver_background_notice(Agent *a) {
         return;
     }
     redact_history(a, &a->transcript, start);
+    if (a->info.away) return;
     a->protocol.io = protocol_io(a);
     const char *error = submit_prompt(a, notice.prompt, false, ROW_NOTIFICATION);
     a->protocol.io = (Agent_Protocol_IO){0};
@@ -1544,6 +1737,7 @@ static uint32_t active_background_jobs(const Agent *a, int64_t now) {
 }
 
 static void dispatch_todo(Agent *a, int64_t now) {
+    if (availability_error(a)) return;
     // Assigned work always starts. Auto-claim only adds unassigned work.
     if (a->todo_dispatch_failed || a->history_failed || a->failed ||
         !a->info.running || a->info.starting || a->info.busy || a->question.id || a->question_reply ||
@@ -1648,6 +1842,64 @@ static Agent *find_agent(const Aids_Array *agents, uint32_t id) {
     return NULL;
 }
 
+/* Only direct reports and their reports can substitute. */
+static unsigned report_level(const Agent_Manager *manager, uint32_t lead, const Agent *agent) {
+    if (!agent || agent->info.away || !agent->info.parent_id) return 0;
+    if (agent->info.parent_id == lead) return 1;
+    const Agent *parent = find_agent(&manager->agents, agent->info.parent_id);
+    return parent && parent->info.parent_id == lead ? 2 : 0;
+}
+
+static uint32_t available_report(const Agent_Manager *manager, uint32_t lead) {
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    const Agent *best = NULL;
+    unsigned order = 0;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        const Agent *candidate = items[i];
+        unsigned rank = report_level(manager, lead, candidate);
+        if (!rank) continue;
+        if (!best || rank < order || (rank == order && candidate->info.desk < best->info.desk)) {
+            best = candidate;
+            order = rank;
+        }
+    }
+    return best ? best->info.id : 0;
+}
+
+static void update_reporting(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        Agent_Summary *agent = &items[i]->info;
+        agent->reporting_to = agent->parent_id;
+        agent->acting_lead = 0;
+    }
+    if (!manager->office) return;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        Agent_Summary *lead = &items[i]->info;
+        uint32_t replacement = 0;
+        if (lead->away) {
+            const Agent *current = find_agent(&manager->agents, lead->substitute);
+            replacement = report_level(manager, lead->id, current) ? lead->substitute : available_report(manager, lead->id);
+        }
+        if (replacement != lead->substitute) {
+            lead->substitute = replacement;
+            manager->availability_dirty = true;
+        }
+        Agent *substitute = find_agent(&manager->agents, replacement);
+        if (substitute) substitute->info.acting_lead = 1;
+    }
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        Agent_Summary *agent = &items[i]->info;
+        uint32_t parent = agent->parent_id;
+        // A substitute takes the place of the highest absent lead it covers.
+        for (const Agent *above = find_agent(&manager->agents, parent); above;
+             above = find_agent(&manager->agents, above->info.parent_id))
+            if (above->info.substitute == agent->id) parent = above->info.parent_id;
+        const Agent *boss = find_agent(&manager->agents, parent);
+        agent->reporting_to = boss && boss->info.substitute ? boss->info.substitute : parent;
+    }
+}
+
 static bool valid_overseer_name(const Agent_Manager *manager, Aids_String_Slice name) {
     Aids_String_Slice fixed = aids_string_slice_from_cstr(AGENT_OVERSEER_NAME);
     return !manager->overseer || (name.len == fixed.len && !memcmp(name.str, fixed.str, fixed.len));
@@ -1721,6 +1973,7 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     if (r->set_parent) a->info.parent_id = r->parent_id;
     a->manager = manager;
     aids_string_builder_init(&a->line);
+    aids_string_builder_init(&a->delivery_notices);
     aids_string_builder_init(&a->pending);
     aids_string_builder_init(&a->transcript);
     aids_array_init(&a->live, sizeof(History_Row));
@@ -1784,6 +2037,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     const char *invalid_avatar = avatar_error(a->manager, r->avatar);
     if (invalid_avatar) return invalid_avatar;
     bool restart = config_changed(a, r);
+    if (restart && a->failure_check) return AWAY_CHECKING;
     if (restart && conversation_active(a))
         return "Cannot change configuration while the agent is working or waiting for an answer.";
     if (restart) {
@@ -1792,6 +2046,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
     }
     if (!set_initial_prompt(a, r->initial_prompt)) return AGENT_ALLOCATION_FAILED;
     set_name(a, name);
+    if (a->info.away) format_away_error(a);
     if (r->set_parent) a->info.parent_id = r->parent_id;
     if (r->avatar) a->info.avatar = r->avatar;
     set_threshold(a, r->compact_threshold);
@@ -1865,6 +2120,7 @@ Background_Pool *agent_mcp_background(Agent_Manager *manager, uint32_t caller, c
 }
 
 void agent_mcp_list(Agent_Manager *manager, Agent_Reply *reply) {
+    update_reporting(manager);
     Agent **items = (Agent **)manager->agents.items;
     reply->count = (uint32_t)manager->agents.count;
     for (size_t i = 0; i < manager->agents.count; ++i) reply->agents[i] = items[i]->info;
@@ -1904,17 +2160,19 @@ static const char *queue_message(Agent *from, Agent *to, uint32_t project, uint3
 }
 
 static bool tree_neighbors(const Agent *a, const Agent *b) {
-    return a->info.parent_id == b->info.id || b->info.parent_id == a->info.id ||
-           (a->info.parent_id && a->info.parent_id == b->info.parent_id);
+    return a->info.reporting_to == b->info.id || b->info.reporting_to == a->info.id ||
+           (a->info.reporting_to && a->info.reporting_to == b->info.reporting_to);
 }
 
 const char *agent_mcp_send(Agent_Manager *manager, uint32_t sender, uint32_t target,
                            const char *text, uint32_t reply_to, uint32_t *message_id) {
     Agent *from = find_agent(&manager->agents, sender), *to = find_agent(&manager->agents, target);
     if (!from) return UNKNOWN_AGENT;
+    if (manager->office) update_reporting(manager);
     const char *error = NULL;
     if (!to) error = UNKNOWN_AGENT;
     else if (from == to) error = "Send messages to another agent";
+    else if (availability_error(to)) return availability_error(to);
     else if (manager->office && !tree_neighbors(from, to)) error = OFFICE_TREE_MESSAGES;
     else if (reply_to > manager->last_message) error = "Unknown reply_to message ID";
     else if (manager->last_message == UINT32_MAX) error = MESSAGE_ID_LIMIT;
@@ -1936,6 +2194,7 @@ const char *agent_mcp_dispatch_work(Agent_Manager *overseer, uint32_t sender, ui
     Agent *to = manager ? find_agent(&manager->agents, target) : NULL;
     uint32_t message_id;
     if (manager && !to) error = UNKNOWN_AGENT;
+    else if (to && availability_error(to)) return availability_error(to);
     else if (to && to->question.id)
         error = "The agent waits for an answer to its question. Use " AGENT_MCP_ANSWER_TOOL " first.";
     else if (to && to->history_failed) error = HISTORY_ERROR;
@@ -2086,7 +2345,9 @@ bool agent_question_copy(Agent_Question *out, const Agent_Question *question) {
 const char *agent_mcp_ask(Agent_Manager *manager, uint32_t id, Agent_Question *question) {
     Agent *a = find_agent(&manager->agents, id);
     if (!a) return UNKNOWN_AGENT;
-    if (a->info.parent_id)
+    if (availability_error(a)) return availability_error(a);
+    update_reporting(manager);
+    if (a->info.reporting_to)
         return "Ask your parent agent with send_message. Find its ID with list_agents.";
     if (a->question.id) return "An unanswered question already blocks this agent.";
     if (a->info.busy != AGENT_ACTIVE) return "Ask a question during an active turn.";
@@ -2133,6 +2394,7 @@ static const char *append_question_reply(Aids_String_Builder *prompt, const Agen
 
 static const char *answer_question(Agent *a, const Agent_Request *r) {
     if (!a || !a->question.id || r->question_id != a->question.id) return "Question is no longer pending.";
+    if (availability_error(a)) return availability_error(a);
     if (a->info.busy || a->info.starting) return "Wait for the current turn to end.";
     Aids_String_Builder prompt;
     aids_string_builder_init(&prompt);
@@ -2247,6 +2509,27 @@ static size_t agent_index(const Aids_Array *agents, uint32_t id) {
 
 static bool save_state(Agent_Manager *manager);
 
+static const char *return_agent(Agent *a) {
+    if (!a->manager->office || !a->info.away) return "The agent is already available.";
+    Agent_Summary previous = a->info;
+    uint32_t failures = a->turn_failures;
+    bool retry = a->first_turn_after_return;
+    a->info.away = AGENT_AVAILABLE;
+    a->info.away_until = 0;
+    a->info.away_detail[0] = '\0';
+    a->turn_failures = 0;
+    a->first_turn_after_return = true;
+    if (!save_state(a->manager)) {
+        a->info = previous;
+        a->turn_failures = failures;
+        a->first_turn_after_return = retry;
+        return "Could not save the agent's return.";
+    }
+    a->away_error[0] = '\0';
+    if (!start_agent(a)) return a->status;
+    return NULL;
+}
+
 // Sibling order is array order within one parent_id. Children follow their parent in the tree walk.
 static const char *move_agent(Agent_Manager *manager, uint32_t id, uint32_t before) {
     Aids_Array *agents = &manager->agents;
@@ -2309,6 +2592,9 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     } else if (r->command == AGENT_STOP) {
         if (r->id == AGENT_SELECTED_ID || !a) error = UNKNOWN_AGENT;
         else rest_agent(a);
+    } else if (r->command == AGENT_RETURN) {
+        if (r->id == AGENT_SELECTED_ID || !a) error = UNKNOWN_AGENT;
+        else error = return_agent(a);
     } else if (r->command == AGENT_MOVE_AGENT) {
         error = move_agent(manager, r->id, r->before);
         id = *selected;
@@ -2328,6 +2614,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         error = "Select an agent first";
     } else if (r->command == AGENT_RESET) {
         error = reset_conversation(a);
+    } else if (availability_error(a)) {
+        error = availability_error(a);
     } else if (a->question.id) {
         error = AGENT_STATUS_QUESTION;
     } else if (r->command == AGENT_COMPACT) {
@@ -2397,6 +2685,7 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
                 reply->history_at = r->history_at < a->history_patch_at ? r->history_at : a->history_patch_at;
         }
     }
+    update_reporting(manager);
     for (size_t i = 0; i < agents->count; ++i) {
         // Reloadable code addresses must not persist between manager calls.
         items[i]->protocol.io = (Agent_Protocol_IO){0};
@@ -2405,7 +2694,9 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     reply->count = (uint32_t)agents->count;
     reply->selected = *selected;
     reply->ok = error == NULL;
-    if (error != NULL) snprintf(reply->status, sizeof reply->status, "%s", error);
+    if (a && error == a->away_error)
+        snprintf(reply->status, sizeof reply->status, "%.110s Click Return to continue.", error);
+    else if (error != NULL) snprintf(reply->status, sizeof reply->status, "%.*s", (int)sizeof reply->status - 1, error);
     return a;
 }
 
@@ -2628,6 +2919,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
         Agent_Request r = {0};
         uint64_t id, serial, threshold, parent, desk = 0, avatar = 0;
+        uint64_t away = 0, reset = 0, failures = 0, substitute = 0;
+        Json *retry = json_field(entry, STATE_RETURN_RETRY);
         Json *auto_claim = json_field(entry, STATE_AUTO_CLAIM_TODOS);
         Json *collapsed = json_field(entry, STATE_COLLAPSED);
         const char *transcript;
@@ -2643,7 +2936,13 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold) ||
             !read_uint(entry, STATE_PARENT, last_id, &parent) ||
             (manager->office && (!read_uint(entry, STATE_DESK, AGENT_OFFICE_DESKS, &desk) || !desk ||
-                                 !read_uint(entry, STATE_AVATAR, AGENT_OFFICE_AVATARS, &avatar) || !avatar)) ||
+                                 !read_uint(entry, STATE_AVATAR, AGENT_OFFICE_AVATARS, &avatar) || !avatar ||
+                                 (json_field(entry, STATE_AWAY) && !read_uint(entry, STATE_AWAY, AGENT_AWAY_RETRY, &away)) ||
+                                 (json_field(entry, STATE_SUBSTITUTE) && !read_uint(entry, STATE_SUBSTITUTE, last_id, &substitute)) ||
+                                 (json_field(entry, STATE_AWAY_UNTIL) && !read_uint(entry, STATE_AWAY_UNTIL, INT64_MAX, &reset)) ||
+                                 (json_field(entry, STATE_TURN_FAILURES) && !read_uint(entry, STATE_TURN_FAILURES, AWAY_FAILURE_LIMIT, &failures)) ||
+                                 (reset && away != AGENT_AWAY_LIMIT) ||
+                                 (retry && !json_object_is_type(retry, json_type_boolean)))) ||
             !json_object_is_type(auto_claim, json_type_boolean) ||
             !json_object_is_type(collapsed, json_type_boolean)) return false;
         r.compact_threshold = (uint32_t)threshold;
@@ -2658,13 +2957,25 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         a->tool_serial = a->old_serial = serial;
         interrupt_btw(a);
         a->info.parent_id = (uint32_t)parent;
+        a->info.away = (Agent_Away_Reason)away;
+        if (!a->info.away && failures >= AWAY_FAILURE_LIMIT) a->info.away = AGENT_AWAY_TURNS;
+        a->info.away_until = (int64_t)reset;
+        a->info.substitute = a->info.away ? (uint32_t)substitute : 0;
+        if (manager->office && json_field(entry, STATE_AWAY_DETAIL) &&
+            ((a->info.away != AGENT_AWAY_TURNS && a->info.away != AGENT_AWAY_RETRY) ||
+             !read_text(entry, STATE_AWAY_DETAIL, a->info.away_detail, sizeof a->info.away_detail))) return false;
+        if (a->info.away) format_away_error(a);
+        a->turn_failures = (uint32_t)failures;
+        a->first_turn_after_return = manager->office && json_object_get_boolean(retry);
+        if (!a->info.away && a->first_turn_after_return && a->turn_failures)
+            set_away(a, AGENT_AWAY_RETRY, 0);
         a->info.collapsed = json_object_get_boolean(collapsed);
         // Only explicit false represents a fresh session. A missing, null,
         // or malformed identity must not start a new conversation.
         a->resume = !json_object_object_get_ex(entry, STATE_SESSION, &session) ||
                     !json_object_is_type(session, json_type_boolean) || json_object_get_boolean(session);
         if (a->resume) read_text(entry, STATE_SESSION, a->session_id, sizeof a->session_id);
-        a->start_on_select = true;
+        a->start_on_select = !a->info.away;
     }
     Agent *const *items = (Agent *const *)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
@@ -2746,6 +3057,12 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id)) &&
         (!a->info.desk || put(entry, STATE_DESK, json_object_new_uint64(a->info.desk))) &&
         (!a->info.avatar || put(entry, STATE_AVATAR, json_object_new_uint64(a->info.avatar))) &&
+        (!a->info.away || put(entry, STATE_AWAY, json_object_new_uint64(a->info.away))) &&
+        (!a->info.away || !a->info.substitute || put(entry, STATE_SUBSTITUTE, json_object_new_uint64(a->info.substitute))) &&
+        (!a->info.away_until || put(entry, STATE_AWAY_UNTIL, json_object_new_int64(a->info.away_until))) &&
+        (!a->info.away_detail[0] || put(entry, STATE_AWAY_DETAIL, json_object_new_string(a->info.away_detail))) &&
+        (!a->turn_failures || put(entry, STATE_TURN_FAILURES, json_object_new_uint64(a->turn_failures))) &&
+        (!a->first_turn_after_return || put(entry, STATE_RETURN_RETRY, json_object_new_boolean(true))) &&
         put(entry, STATE_COLLAPSED, json_object_new_boolean(a->info.collapsed)) &&
         put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&
@@ -2796,6 +3113,8 @@ static bool save_state(Agent_Manager *manager) {
 }
 
 static void free_manager(Agent_Manager *manager) {
+    for (size_t i = 0; i < AGENT_OFFICE_DESKS; ++i)
+        connection_account_stop(&manager->failure_checks[i].probe);
     Agent **items = (Agent **)manager->agents.items;
     size_t count = manager->agents.count;
     // Steering cleanup must not find agents that have already been freed.
@@ -2887,10 +3206,100 @@ static void reap_due_agents(Agent_Manager *manager, int64_t now) {
     }
 }
 
+static bool exhausted_account(const ConnectionAccount *account, int64_t *reset) {
+    time_t now = time(NULL);
+    bool exhausted = false, unknown = false;
+    *reset = 0;
+    for (size_t i = 0; i < account->quota_count; ++i) {
+        const ConnectionQuota *quota = &account->quotas[i];
+        if (quota->percent_used < 100 || (quota->reset_unix && quota->reset_unix <= now)) continue;
+        exhausted = true;
+        unknown |= !quota->reset_unix;
+        if (quota->reset_unix > *reset) *reset = quota->reset_unix;
+    }
+    if (unknown) *reset = 0;
+    return exhausted;
+}
+
+static bool quota_matches_agent(const Agent *a) {
+    if (strcmp(a->info.provider, AGENT_PROVIDER_AGY) == 0)
+        return strncmp(a->info.model, AGY_GEMINI_MODEL_PREFIX, sizeof AGY_GEMINI_MODEL_PREFIX - 1) == 0;
+    // The Copilot snapshot does not identify which configured model consumes premium requests.
+    return strcmp(a->info.provider, AGENT_PROVIDER_CODEX) == 0 ||
+           strcmp(a->info.provider, AGENT_PROVIDER_CLAUDE) == 0;
+}
+
+static void settle_failure_checks(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (uint32_t i = 0; i < AGENT_OFFICE_DESKS; ++i) {
+        Failure_Check *check = &manager->failure_checks[i];
+        if (!check->probe) continue;
+        connection_account_pump(&check->probe, &check->account);
+        if (check->probe) continue;
+        for (size_t j = 0; j < manager->agents.count; ++j) {
+            Agent *a = items[j];
+            if (a->failure_check != i + 1) continue;
+            a->failure_check = 0;
+            int64_t reset;
+            if (a->failure_kind != CHECK_EMPTY_AGY && check->account.status == CONNECTION_SIGNED_OUT)
+                set_away(a, AGENT_AWAY_SIGNED_OUT, 0);
+            else if (a->failure_kind != CHECK_STARTUP && quota_matches_agent(a) && exhausted_account(&check->account, &reset))
+                set_away(a, AGENT_AWAY_LIMIT, reset);
+            else apply_unclassified_failure(a);
+            if (!a->question.id && (!a->info.running || a->info.away)) drop_peer_queue(a);
+        }
+    }
+}
+
+static void settle_availability(Agent *a) {
+    if (!a->info.away) return;
+    if (a->question.id) {
+        if (!append_record(&a->transcript, AGENT_TRANSCRIPT_ASSISTANT,
+                           aids_string_slice_from_cstr(AWAY_QUESTION_DISMISSED), time(NULL))) history_error(a);
+        agent_question_free(&a->question);
+        a->info.waiting = 0;
+    }
+    if (a->info.running) stop_agent(a);
+    else if (a->messages.count) drop_peer_queue(a);
+}
+
+static void announce_availability(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        Agent *a = items[i];
+        if (!a->info.away) {
+            if (!a->announced_away || a->info.starting || a->failure_check) continue;
+            agent_mcp_event(manager, AGENT_EVENT_RETURNED, a->info.id, a->announced_substitute, "", "Returned");
+            a->announced_away = false;
+            a->announced_substitute = 0;
+            continue;
+        }
+        if (a->announced_away && a->announced_substitute == a->info.substitute) continue;
+        bool leads = false;
+        for (size_t j = 0; j < manager->agents.count; ++j)
+            leads = leads || items[j]->info.parent_id == a->info.id;
+        Agent_Event_Kind kind = a->announced_away ? AGENT_EVENT_LEAD : AGENT_EVENT_AWAY;
+        const Agent *lead = find_agent(&manager->agents, a->info.substitute);
+        // The event copy limits the notice to the size of the toast.
+        char text[sizeof a->away_error + sizeof "Away: . Temporary lead: "];
+        if (lead) snprintf(text, sizeof text, "Away: %s. Temporary lead: %s", agent_away_reason(&a->info), lead->info.name);
+        else if (leads) snprintf(text, sizeof text, "Away: %s. No temporary lead.", agent_away_reason(&a->info));
+        else snprintf(text, sizeof text, "%s", a->away_error);
+        agent_mcp_event(manager, kind, a->info.id, a->info.substitute, "", text);
+        a->announced_away = true;
+        a->announced_substitute = a->info.substitute;
+    }
+}
+
 static void agent_manager_tick(Agent_Manager *manager) {
     int64_t now = now_ms();
     Agent **items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) poll_agent(items[i], now);
+    if (manager->office) {
+        settle_failure_checks(manager);
+        for (size_t i = 0; i < manager->agents.count; ++i) settle_availability(items[i]);
+        update_reporting(manager);
+    }
     agent_mcp_http_tick(manager->mcp, now, agent_mcp_dispatch, manager);
     items = (Agent **)manager->agents.items;
     for (size_t i = 0; i < manager->agents.count; ++i) {
@@ -2899,12 +3308,30 @@ static void agent_manager_tick(Agent_Manager *manager) {
         auto_compact_agent(items[i]);
         deliver_message(items[i]);
         // Wake only at an idle boundary. Do not interrupt a turn or a user question.
+        deliver_peer_notices(items[i]);
         deliver_background_notice(items[i]);
         dispatch_todo(items[i], now);
     }
     if (manager->office && now - manager->files_checked >= FILE_CHECK_MS) {
         manager->files_checked = now;
         expire_files(manager);
+        time_t wall = time(NULL);
+        for (size_t i = 0; i < manager->agents.count; ++i) {
+            Agent *a = items[i];
+            if (a->info.away_until && a->info.away_until <= wall) {
+                const char *error = return_agent(a);
+                if (error) aids_log(AIDS_ERROR, "Agents: %s", error);
+            }
+        }
+        update_reporting(manager);
+    }
+    if (manager->office) announce_availability(manager);
+    if (manager->availability_dirty && now >= manager->availability_retry) {
+        if (save_state(manager)) manager->availability_dirty = false;
+        else {
+            aids_log(AIDS_ERROR, "Agents: Could not save availability state");
+            manager->availability_retry = now + FILE_CHECK_MS;
+        }
     }
     reap_due_agents(manager, now);
 }
@@ -3261,8 +3688,13 @@ static Agent_Namespaces *namespaces_alloc(const char *resources) {
 /* An agent that cannot start is failed, and its status has the reason. */
 static void start_all(Agent_Manager *manager) {
     Agent **items = (Agent **)manager->agents.items;
+    update_reporting(manager);
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        items[i]->announced_away = items[i]->info.away != AGENT_AVAILABLE;
+        items[i]->announced_substitute = items[i]->info.substitute;
+    }
     for (size_t i = 0; i < manager->agents.count; ++i)
-        if (!start_agent(items[i]))
+        if (!items[i]->info.away && !start_agent(items[i]))
             aids_log(AIDS_ERROR, "Agents: Could not start %s: %s", items[i]->info.name, items[i]->status);
 }
 
@@ -3661,6 +4093,16 @@ Agent_Namespace_View agent_namespaces_view(const Agent_Namespaces *spaces, uint3
         .running = namespace_running(folder)};
 }
 
+bool agent_namespaces_checking_availability(const Agent_Namespaces *spaces, uint32_t id) {
+    const Namespace *folder = namespace_at(spaces, id);
+    if (!folder || !folder->manager) return false;
+    const Agent_Manager *manager = folder->manager;
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i)
+        if (items[i]->failure_check) return true;
+    return false;
+}
+
 const Agent_Summary *agent_namespaces_agent(const Agent_Namespaces *spaces, uint32_t id, size_t index) {
     const Namespace *folder = namespace_at(spaces, id);
     if (!folder || !folder->manager || index >= folder->manager->agents.count) return NULL;
@@ -3853,6 +4295,7 @@ const char *agent_mcp_check_status(Agent_Manager *overseer, uint32_t project, ui
 /* The row is for the user only. The agent's session, turn, and queue do not change. */
 static const char *ask_btw(Agent_Namespaces *spaces, uint32_t project, Agent *a, const char *question) {
     if (!a) return UNKNOWN_AGENT;
+    if (availability_error(a)) return availability_error(a);
     if (a->history_failed) return HISTORY_ERROR;
     if (!question || !question[strspn(question, " \t\r\n")]) return "Type a question after " AGENT_BTW_COMMAND ".";
     if (!prompt_fits(question)) return PROMPT_TOO_LARGE;
@@ -3965,7 +4408,7 @@ bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *req
     reply->namespace_id = id;
     if (error) {
         reply->ok = false;
-        snprintf(reply->status, sizeof reply->status, "%s", error);
+        snprintf(reply->status, sizeof reply->status, "%.*s", (int)sizeof reply->status - 1, error);
     } else if (reply->ok && !snapshot && (request->command == AGENT_GET || request->command == AGENT_CREATE)) {
         namespace_select(spaces, id);
     } else if (!reply->ok && id != spaces->active && request->command == AGENT_CREATE) {

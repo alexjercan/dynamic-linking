@@ -29,7 +29,8 @@ def test_ui_persist(work, display, state_home):
         until(lambda: not draft_file(state_home, work, second).exists(), "sent draft removed")
         todo = client.tool(TODO_CREATE, {"title": "Persist off the UI thread"})["id"]
         client.tool(TODO_UPDATE, {"id": todo, "status": "in_progress"})
-        until(lambda: '"Persist off the UI thread"' in state_file(state_home, work).read_text(), "to-do saved")
+        state = state_file(state_home, work)
+        until(lambda: state.is_file() and '"Persist off the UI thread"' in state.read_text(), "to-do saved")
         end_state = ui.composer()
         writes = end_state["persist_calls"] - start_state["persist_calls"]
         on_ui = end_state["ui_persist_calls"] - start_state["ui_persist_calls"]

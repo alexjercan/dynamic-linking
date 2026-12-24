@@ -2,9 +2,10 @@
 
 #include "../agent/agent_todo.h"
 #include "../agent/platform.h"
+#include "../../vendor/aids.h"
 #include "office_theme.h"
 #include "office_ui_coffee.h"
-#include "../../vendor/aids.h"
+#include "office_ui_window.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -14,7 +15,14 @@
 #define POINTER_GAP 16
 #define LIST_LIMIT (OFFICE_TOOLTIP_LINES - 2) // Leaves room for the title and for the last line.
 
+const char *office_agent_return(const Agent_Summary *agent) {
+    char date[OFFICE_WINDOW_TIME_CAP];
+    office_window_time(date, agent->away_until, OFFICE_TIME_MESSAGE);
+    return date[0] ? TextFormat("Back at %s", date) : "Manual Return";
+}
+
 const char *office_agent_state(const Agent_Summary *agent) {
+    if (agent->away) return "Away";
     if (agent->failed) return "CLI failed";
     if (agent->waiting) return "Has a question for you";
     if (agent->starting) return AGENT_STATUS_STARTING;
@@ -29,7 +37,7 @@ const char *office_agent_state(const Agent_Summary *agent) {
 }
 
 static Color state_color(const Agent_Summary *agent) {
-    return agent->failed || agent->waiting ? office_theme()->heading :
+    return agent->away || agent->failed || agent->waiting ? office_theme()->heading :
            agent->starting || agent->busy || agent->background_active ? office_theme()->accent_border : office_theme()->muted;
 }
 
@@ -56,8 +64,17 @@ static void context_line(Office_Tooltip *tooltip, const Agent_Summary *agent) {
 /* The state of an agent. If its CLI failed, also the reason, on as many lines as it needs. */
 static void state_lines(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder, const Agent_Summary *agent) {
     line(tooltip, state_color(agent), "%s", office_agent_state(agent));
-    if (!agent->failed) return;
-    for (const char *rest = agent_namespaces_status(spaces, folder, agent->id); *rest;) {
+    if (agent->away) line(tooltip, office_theme()->text, "%s", office_agent_return(agent));
+    else if (!agent->failed) return;
+    const char *reason = agent->away ? agent_away_reason(agent) : agent_namespaces_status(spaces, folder, agent->id);
+    if (agent->away == AGENT_AWAY_START && agent->failed) {
+        const char *status = agent_namespaces_status(spaces, folder, agent->id);
+        if (status[0]) {
+            line(tooltip, office_theme()->text, "%s", reason);
+            reason = status;
+        }
+    }
+    for (const char *rest = reason; *rest;) {
         size_t size = strlen(rest);
         if (size > OFFICE_TOOLTIP_COLUMNS) {
             size = OFFICE_TOOLTIP_COLUMNS;
@@ -73,9 +90,10 @@ static void state_lines(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
 void office_tooltip_agent(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
                           const Office_Sim *sim, const Office_Worker *worker) {
     const Agent_Summary *agent = &worker->info;
-    const Office_Worker *boss = agent->parent_id ? office_sim_worker(sim, agent->parent_id) : NULL;
+    const Office_Worker *boss = agent->reporting_to ? office_sim_worker(sim, agent->reporting_to) : NULL;
     line(tooltip, office_theme()->heading, "%s", agent->name);
     state_lines(tooltip, spaces, folder, agent);
+    if (agent->acting_lead) line(tooltip, office_theme()->text, "Temporary lead");
     if (boss != NULL) line(tooltip, office_theme()->text, "Reports to %s", boss->info.name);
     else line(tooltip, office_theme()->text, "Reports to you");
     line(tooltip, office_theme()->muted, "%s, %s, %s", agent->provider, agent->model, agent->thinking);

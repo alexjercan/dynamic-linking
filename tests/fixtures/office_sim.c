@@ -361,7 +361,7 @@ int main(void) {
     run(SECONDS(1));
     CHECK(office_worker_toast_alpha(worker(11)) == 0);
     // An agent with a boss is quiet, except when the user talks to it.
-    agents[1].parent_id = 11;
+    agents[1].parent_id = agents[1].reporting_to = 11;
     frame();
     speak(AGENT_EVENT_REPLY, 12, 0, false);
     CHECK(office_worker_toast_alpha(worker(12)) == 0);
@@ -369,6 +369,12 @@ int main(void) {
     CHECK(office_worker_toast_alpha(worker(12)) == 1);
     office_sim_drop_toast(&sim, 12);
     CHECK(office_worker_toast_alpha(worker(12)) == 0);
+    // A temporary lead can speak as a boss while its normal boss is away.
+    agents[1].reporting_to = 0;
+    frame();
+    speak(AGENT_EVENT_REPLY, 12, 0, false);
+    CHECK(office_worker_toast_alpha(worker(12)) == 1);
+    office_sim_drop_toast(&sim, 12);
     agents[1].parent_id = 0;
     expect(12, OFFICE_AT_DESK, 20);
 

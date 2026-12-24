@@ -62,6 +62,9 @@
 #define ACP_KEY_RAW_OUTPUT "rawOutput"
 #define ACP_OUTCOME_CANCELLED "cancelled"
 #define ACP_STOP_END_TURN "end_turn"
+#define ACP_STOP_REFUSAL "refusal"
+#define ACP_STOP_MAX_TOKENS "max_tokens"
+#define ACP_STOP_MAX_REQUESTS "max_turn_requests"
 #define COPILOT_AUTH_REQUIRED "Authentication required"
 #define COPILOT_EFFORT_UNSUPPORTED "does not support reasoning effort configuration"
 
@@ -235,7 +238,10 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
         const char *description = p->fork && !copilot ? "AGY session/fork failed" : copilot ?
             (p->resume_id ? "Copilot session/load failed" : "Copilot session/new failed") :
             (p->resume_id ? "AGY session/resume failed" : "AGY session/new failed");
-        if (copilot && protocol_eq(message, COPILOT_AUTH_REQUIRED)) protocol_fail(p, "Sign in with copilot login.");
+        if (copilot && protocol_eq(message, COPILOT_AUTH_REQUIRED)) {
+            p->state.acp.signed_out = true;
+            protocol_fail(p, "Sign in with copilot login.");
+        }
         else if (copilot && p->phase == PROTOCOL_OPEN_SESSION && message && strstr(message, COPILOT_EFFORT_UNSUPPORTED))
             protocol_fail(p, "Select Default thinking for this Copilot model.");
         else protocol_fail(p, p->phase == PROTOCOL_OPEN_SESSION ? description :
@@ -321,6 +327,11 @@ void protocol_acp_line(Agent_Protocol *p, Json *frame)
             protocol_fail(p, "The provider did not return a stop reason");
             break;
         }
+        bool unexpected = !protocol_eq(reason, ACP_STOP_END_TURN) && !protocol_eq(reason, ACP_STOP_REFUSAL) &&
+                          !protocol_eq(reason, ACP_STOP_MAX_TOKENS) && !protocol_eq(reason, ACP_STOP_MAX_REQUESTS);
+        p->state.acp.unusual_stop = unexpected;
+        p->state.acp.empty_turn = !p->turn_has_text && !p->state.acp.denied_permission &&
+                                 !protocol_eq(reason, ACP_STOP_REFUSAL);
         if (p->state.acp.denied_permission && !p->fork) protocol_text(p, copilot ? "\n[Copilot requested permission; chat did not grant it.]" :
                                                    "\n[AGY requested permission; chat did not grant it.]", true);
         bool cancelled = protocol_eq(reason, ACP_OUTCOME_CANCELLED);

@@ -33,6 +33,10 @@ STREAM_PROMPT = "Stream a long reply"
 STREAM_DELTAS = 4000
 STREAM_DELAY = 0.03
 MCP_EXIT = "Exit for MCP revocation"
+OFFICE_FAIL_TURN = "Fail this Office turn"
+OFFICE_DELAYED_FAIL = "Wait before failing this Office turn"
+OFFICE_FAIL_DETAIL = "Test provider error"
+OFFICE_EMPTY_TURN = "End an Office turn without an answer"
 MCP_RELEASE = BUILD / "mcp-release"
 RELOAD_HOLD_SECONDS = 45
 # A new Copilot session waits for release while the hold file exists, then fails if asked.
@@ -289,6 +293,12 @@ for line in sys.stdin:
         assert request["type"] == "user" and not held
         prompt = request["message"]["content"]
         record_input("prompt", prompt)
+        if prompt in (OFFICE_FAIL_TURN, OFFICE_DELAYED_FAIL):
+            if prompt == OFFICE_DELAYED_FAIL:
+                send(type="assistant", message={"content": [PARTIAL]})
+                wait_for_file(BUILD / "office-release-failure")
+            send(type="result", subtype="error_during_execution", is_error=True, errors=[OFFICE_FAIL_DETAIL])
+            continue
         if prompt == "/compact" or prompt.startswith("/compact "):
             if turn:
                 session.with_suffix(".compacted").touch()
@@ -416,6 +426,9 @@ for line in sys.stdin:
         record_input("prompt", request["message"])
         if request["message"] == MCP_EXIT:
             sys.exit(0)
+        if request["message"] == OFFICE_FAIL_TURN:
+            send(type="response", command="prompt", success=False, error=OFFICE_FAIL_DETAIL)
+            continue
         if request["message"].endswith("\nRequest:\nReject initial request"):
             send(type="response", command="prompt", success=False, error="Test prompt rejected")
             continue
@@ -589,6 +602,10 @@ for line in sys.stdin:
                 turn += 1
                 session.write_text(str(turn))
                 record_input(method, message)
+                if message == OFFICE_FAIL_TURN:
+                    send(method="turn/completed", params={"threadId": codex_thread_id, "turn": active |
+                         {"status": "failed", "error": {"message": OFFICE_FAIL_DETAIL}}})
+                    continue
                 if message == HOLD_PROMPTS[0]:
                     send(method="item/agentMessage/delta", params=scope | {"itemId": "held", "delta": "Codex partial"})
                     continue
@@ -689,6 +706,12 @@ for line in sys.stdin:
             case "session/prompt":
                 assert not held and params["sessionId"] == session_id and session
                 record_input("prompt", params["prompt"][0]["text"])
+                if params["prompt"][0]["text"] == OFFICE_FAIL_TURN:
+                    send(jsonrpc="2.0", id=request["id"], error={"code": -32603, "message": OFFICE_FAIL_DETAIL})
+                    continue
+                if params["prompt"][0]["text"] == OFFICE_EMPTY_TURN:
+                    send(jsonrpc="2.0", id=request["id"], result={"stopReason": "end_turn"})
+                    continue
                 if params["prompt"][0]["text"] == "/compact":
                     if Path("build/agy-compact-unconfirmed").exists():
                         send(jsonrpc="2.0", method="session/update", params={"sessionId": session_id, "update": {

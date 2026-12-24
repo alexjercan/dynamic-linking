@@ -103,8 +103,8 @@ bool office_window_button(const Office_Window *window, const char *label, Rectan
     return draw_button(window, label, NULL, area, enabled, kind);
 }
 
-bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area) {
-    return draw_button(window, label, item, area, true, OFFICE_BUTTON_DANGER);
+bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area, Office_Button_Kind kind) {
+    return draw_button(window, label, item, area, true, kind);
 }
 
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label) {

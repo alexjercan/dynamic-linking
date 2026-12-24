@@ -187,6 +187,7 @@ of the agent and from its tool calls. It works in the same way for all harnesses
 | Uses a background job tool | Goes to the server rack |
 | Presents a file | Goes to the printer |
 | Called to the coffee table | Goes there at once. See [Coffee table](#coffee-table) |
+| Away | Leaves the floor. The desk keeps its name and shows the reason and return time |
 
 The four before the last are errands. An employee does its errands in order. Then it goes to
 its desk if it has a turn or a question, and to the lounge if not. Many calls of
@@ -460,6 +461,21 @@ closes like the one of the printer, and has the same size in each tab.
 | **Team Retro** | **Start Retro** asks everybody what went well, what was the blocker, what fixed it, and what belongs in `AGENTS.md` or the docs |
 | **All-Hands** | Sends your message to everybody. The answers come below it |
 
+Away employees stay on the Team tab with their reason and return time, or
+**Manual Return** if the reset time is unknown. A break, retro, or all-hands
+skips them. If an employee goes away during a meeting, its pending reply ends
+so the team can continue. Team shows the temporary lead and the current
+reporting lines.
+
+When reporting switches, the Office asks the available employees for a short
+status update in All-Hands. Failures close together share one check-in. The
+temporary leads get the grouped replies. On a lead's return, the former
+temporary lead gets one request for a short handover. The Office passes that
+reply to the returning lead. Automatic prompts wait for the employee to finish
+its startup, current turn, or question. A check-in moves on after 15 minutes
+without a reply. If an employee is fired or goes Away while a response is
+pending, the Office moves on without their reply.
+
 A retro has three steps:
 
 1. Everybody answers. Nobody edits files.
@@ -613,6 +629,40 @@ To change who an agent reports to, set `set_parent` and `parent_id` in an
 boss. This does not restart the CLI, and it also works during a turn. The
 manager rejects an unknown parent and a change that makes a cycle. Clanker
 rejects `set_parent`.
+
+### Away and Return
+
+A missing or non-starting harness, a CLI exit, or confirmed sign-out marks an
+employee Away. For a provider failure, the Office checks account status in the
+background. It marks the employee Away for a usage limit only if an exhausted
+quota window applies to its model. When multiple applicable windows are
+exhausted, the Office uses the latest reset. Codex and Claude report account
+windows. Antigravity's Gemini quota applies to Gemini models, and an empty
+Antigravity turn can trigger a quota check. Without quota confirmation, a
+normal empty answer does not count as a failure. Pi gives no quota data.
+Copilot's premium quota does not identify which models it covers.
+
+Two consecutive unclassified turn failures also mark the employee Away. A
+successful turn clears the count. Cancelling a turn or using Stop does not
+count. The Office saves availability with the employee and shows a notice when
+it changes. `list_agents` includes the Away reason and the reset time if known.
+
+An away employee keeps its desk, chat history, draft, and assignments. The
+Office stops new work for it. Running jobs can finish and save their output.
+New messages to that employee are refused with the reason and expected return
+time, if known. Queued messages fail and the sender gets a delivery notice.
+
+If a lead goes away, the available direct report with the lowest desk number
+becomes the temporary lead. If none are available, the Office checks reports
+one level lower. If nobody qualifies, the Office keeps the normal reporting
+lines and says so. It saves the substitute and keeps it until the original lead
+returns or the substitute goes Away, leaves the team, or is fired. A temporary lead reports to the absent lead's supervisor, if there is one.
+Messaging and `ask_user` follow the effective reporting lines during the change. The saved reporting lines are restored when the lead returns.
+
+The Office attempts Return at a known reset time. You can also click **Return**
+on the Team tab or the employee's computer at any time. The employee starts
+again with its saved history and draft. If its next turn fails, it goes Away
+again.
 
 ### No subagents
 

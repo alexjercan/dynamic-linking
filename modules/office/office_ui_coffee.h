@@ -11,6 +11,7 @@ void office_coffee_open(void (*portrait)(uint32_t avatar, Rectangle area));
 void office_coffee_close(void);
 void office_coffee_update(const Office_Window *window, Rectangle header, Rectangle body);
 /* Read the replies and continue the retro. Call each frame, also while the window is closed. */
+void office_coffee_availability(Agent_Namespaces *spaces, uint32_t folder, const Agent_Event *event);
 void office_coffee_tick(Agent_Namespaces *spaces, uint32_t folder);
 
 /* What the user started since the last call. The employees must walk to the table. */

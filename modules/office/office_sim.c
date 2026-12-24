@@ -146,7 +146,7 @@ static void talk_goals(const Office_Sim *sim, const Office_Worker *worker, const
         bool free = office_map_walkable(tile) && !is_seat(tile);
         for (size_t i = 0; free && i < OFFICE_DESK_COUNT; ++i) {
             const Office_Worker *other = &sim->workers[i];
-            free = !other->info.id || other == worker || !other->arrived || !same_tile(other->tile, tile);
+            free = !other->info.id || other->info.away || other == worker || !other->arrived || !same_tile(other->tile, tile);
         }
         if (free) goals[tile.y][tile.x] = true;
     }
@@ -224,7 +224,7 @@ static void plan_check(Office_Worker *worker, float seconds) {
 static const Office_Worker *speaker_of(const Office_Sim *sim, const Office_Worker *worker) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *other = &sim->workers[i];
-        if (other->info.id && other->arrived && other->place == OFFICE_AT_AGENT &&
+        if (other->info.id && !other->info.away && other->arrived && other->place == OFFICE_AT_AGENT &&
             other->errands[0].target == worker->info.id) return other;
     }
     return NULL;
@@ -356,6 +356,7 @@ void office_sim_update(Office_Sim *sim, float seconds) {
         Office_Worker *worker = &sim->workers[i];
         if (!worker->info.id) continue;
         if (!worker->toast.held) worker->toast.left = fmaxf(0, worker->toast.left - seconds);
+        if (worker->info.away) continue;
         update_desk_need(worker, seconds);
         if (worker->unpack_left > 0) {
             worker->unpack_left = fmaxf(0, worker->unpack_left - seconds);
@@ -388,7 +389,7 @@ void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count)
         Office_Worker *worker = &sim->workers[index];
         present[index] = true;
         if (worker->info.id != agents[i].id) {
-            if (worker->info.id) dismiss(sim, worker);
+            if (worker->info.id && !worker->info.away) dismiss(sim, worker);
             size_t spots;
             Office_Spot start = entrance(index);
             if (sim->opened) {
@@ -400,11 +401,16 @@ void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count)
                 *worker = (Office_Worker){.tile = start.tile, .facing = start.facing, .place = OFFICE_AT_LOUNGE};
             }
         }
+        if (agents[i].away && (!worker->info.away || !worker->info.id)) {
+            size_t spots;
+            Office_Spot seat = office_map_spots(OFFICE_ZONE_DESKS, &spots)[index];
+            *worker = (Office_Worker){.tile = seat.tile, .facing = seat.facing, .place = OFFICE_AT_DESK};
+        }
         worker->info = agents[i];
     }
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         if (present[i] || !sim->workers[i].info.id) continue;
-        dismiss(sim, &sim->workers[i]);
+        if (!sim->workers[i].info.away) dismiss(sim, &sim->workers[i]);
         sim->workers[i] = (Office_Worker){0};
     }
     sim->opened = true;
@@ -413,7 +419,7 @@ void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count)
 void office_sim_gather(Office_Sim *sim, bool meeting) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         Office_Worker *worker = &sim->workers[i];
-        if (!worker->info.id || (!meeting && (worker->info.busy || worker->info.waiting))) continue;
+        if (!worker->info.id || worker->info.away || (!meeting && (worker->info.busy || worker->info.waiting))) continue;
         Office_Errand *first = &worker->errands[0];
         if (worker->errand_count && first->check) end_errand(worker);
         int spot = -1;
@@ -455,6 +461,11 @@ float office_worker_toast_alpha(const Office_Worker *worker) {
 void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
     Office_Worker *worker = find_worker(sim, event->agent);
     if (!worker) return;
+    if (event->kind == AGENT_EVENT_AWAY || event->kind == AGENT_EVENT_LEAD || event->kind == AGENT_EVENT_RETURNED) {
+        say(worker, NULL, event->text);
+        return;
+    }
+    if (worker->info.away) return;
     Office_Errand errand = {.target = event->target, .spot = -1, .left = ERRAND_SECONDS};
     switch (event->kind) {
     case AGENT_EVENT_TODO: errand.place = OFFICE_AT_WHITEBOARD; break;
@@ -471,8 +482,11 @@ void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
         return;
     case AGENT_EVENT_REPLY:
         // The work that the agents give each other would make too many popups.
-        if (event->direct || !worker->info.parent_id) say(worker, NULL, event->text);
+        if (event->direct || !worker->info.reporting_to) say(worker, NULL, event->text);
         return;
+    case AGENT_EVENT_AWAY:
+    case AGENT_EVENT_LEAD:
+    case AGENT_EVENT_RETURNED:
     case AGENT_EVENT_ASK_USER:
         return;  // The summary shows how long the question is open.
     }
@@ -512,7 +526,7 @@ float office_leaver_alpha(const Office_Leaver *leaver) {
 }
 
 bool office_worker_seated(const Office_Worker *worker) {
-    return worker->arrived && worker->place == OFFICE_AT_DESK;
+    return !worker->info.away && worker->arrived && worker->place == OFFICE_AT_DESK;
 }
 
 Rectangle office_worker_area(const Office_Worker *worker) {
@@ -530,7 +544,7 @@ const Office_Worker *office_sim_at(const Office_Sim *sim, Vector2 room) {
     const Office_Worker *front = NULL;
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &sim->workers[i];
-        if (worker->info.id && CheckCollisionPointRec(room, office_worker_area(worker)) &&
+        if (worker->info.id && !worker->info.away && CheckCollisionPointRec(room, office_worker_area(worker)) &&
             (!front || office_worker_area(worker).y >= office_worker_area(front).y)) front = worker;
     }
     return front;

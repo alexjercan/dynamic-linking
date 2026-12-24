@@ -333,13 +333,13 @@ static void write_sim(void) {
         Rectangle area = office_worker_area(worker);
         fprintf(output, "%s{\"id\":%u,\"desk\":%zu,\"x\":%d,\"y\":%d,\"place\":\"%s\",\"arrived\":%s,\"walking\":%s,"
                 "\"thinking\":%s,\"desk_left\":%.2f,\"facing\":%d,\"waiting\":%u,\"failed\":%u,\"running\":%u,\"target\":%u,"
-                "\"box\":%s,\"unpacks\":%s,",
+                "\"box\":%s,\"unpacks\":%s,\"away\":%u,",
                 separator, worker->info.id, i + 1, (int)area.x, (int)area.y, places[worker->place],
                 worker->arrived ? "true" : "false", office_worker_walking(worker) ? "true" : "false",
                 office_worker_thinking(worker) ? "true" : "false", worker->desk_left, worker->facing,
                 worker->info.waiting, worker->info.failed, worker->info.running,
                 worker->errand_count ? worker->errands[0].target : 0,
-                worker->carrying_box ? "true" : "false", worker->unpack_left > 0 ? "true" : "false");
+                worker->carrying_box ? "true" : "false", worker->unpack_left > 0 ? "true" : "false", worker->info.away);
         static const char *const badges[BADGE_COUNT + 1] = {
             [BADGE_QUESTION] = "question", [BADGE_ERROR] = "error", [BADGE_SPEECH] = "speech",
             [BADGE_HOURGLASS] = "hourglass", [BADGE_NONE] = "",
