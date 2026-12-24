@@ -83,6 +83,7 @@ typedef enum {
     POSE_TYPE = POSE_TALK + OFFICE_DIRECTION_COUNT,
 } Employee_Pose;
 
+_Static_assert(EMPLOYEE_COUNT == AGENT_OFFICE_AVATARS, "Each avatar needs an employee sheet");
 _Static_assert(POSE_TYPE + 1 == EMPLOYEE_POSES, "The employee sheet rows changed");
 
 typedef struct {
@@ -277,8 +278,7 @@ static void draw_worker(Office_View view, size_t desk) {
     Rectangle source = {animation_frame(rate, (int)desk, EMPLOYEE_FRAMES) * OFFICE_TILE_SIZE, row * OFFICE_TILE_SIZE,
                         OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
     Rectangle area = office_worker_area(worker);
-    // Employee images belong to desks, so an agent looks the same after a restart.
-    draw_part(view, TEXTURE_EMPLOYEES + desk, source, area.x, area.y, worker->info.running ? WHITE : stopped_tint);
+    draw_part(view, TEXTURE_EMPLOYEES + worker->info.avatar - 1, source, area.x, area.y, worker->info.running ? WHITE : stopped_tint);
     if (office_worker_seated(worker)) draw_chair(view, desk);
 }
 

@@ -49,8 +49,10 @@ you a question. A `!` means that its CLI failed. Hover an employee to see lines
 to its boss (yellow) and to the agents that report to it (purple).
 
 The room has eight desks, so an office has at most eight agents. An agent keeps
-its desk, and so its look, until it is deleted. `desk` in an `AGENT_CREATE`
-request selects a free desk. Zero takes the first one.
+its desk until it is deleted. `desk` in an `AGENT_CREATE` request selects a free
+desk. Zero takes the first one. `avatar` selects one of the eight looks, also in
+an `AGENT_EDIT` request. Without it, a new agent gets the look with its desk
+number.
 
 A reload keeps the agents, their turns, and their positions. Change
 `OFFICE_LAYOUT_VERSION` in `office.c` when you change `Office_State` or

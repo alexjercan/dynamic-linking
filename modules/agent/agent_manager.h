@@ -10,12 +10,13 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 43u
+#define AGENT_MANAGER_STATE_VERSION 44u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
 #define AGENT_LIMIT 32
 #define AGENT_OFFICE_DESKS 8 // One agent for each desk.
+#define AGENT_OFFICE_AVATARS 8
 #define AGENT_NAME_CAP 64
 #define AGENT_PROVIDER_CAP 8
 #define AGENT_MODEL_CAP 128
@@ -191,6 +192,7 @@ typedef struct {
     uint32_t before; // MOVE_FOLDER/MOVE_AGENT: target ID to insert before. Zero moves to the end.
     uint32_t set_parent, parent_id; // Office CREATE/EDIT: the agent to report to. Zero parent_id means nobody.
     uint32_t desk; // Office CREATE: desk number from 1. Zero takes the first free desk.
+    uint32_t avatar; // Office CREATE/EDIT: look from 1. Zero uses the desk number on create and keeps the look on edit.
 } Agent_Request;
 
 typedef struct {
@@ -213,6 +215,7 @@ typedef struct {
     uint32_t background_active; // Running or finishing background jobs.
     uint32_t failed; // The CLI could not start, or it stopped because of an error.
     uint32_t desk; // Office: desk number from 1, kept until the agent is deleted. Otherwise zero.
+    uint32_t avatar; // Office: look from 1. Otherwise zero.
 } Agent_Summary;
 
 typedef struct {

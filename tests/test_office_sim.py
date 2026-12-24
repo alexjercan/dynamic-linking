@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from test_chat import (
-    ANSWER, CANCEL, CREATE, DELETE, GET, LIST, PROMPT, QuestionAnswer, chat_window, request, until,
+    ANSWER, CANCEL, CREATE, DELETE, EDIT, GET, LIST, PROMPT, QuestionAnswer, chat_window, request, until,
 )
 from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_START, CREATE_AGENT, PI, SEND, TODO_CREATE, Mcp
 from test_reload import FIXTURES, ROOT, publish, send, wait_for
@@ -189,7 +189,13 @@ def test_desks(office, clients, boss, team):
     assert not refused.ok and refused.status == b"This desk is taken."
     refused = request(build, CREATE, name=b"Outside", desk=9, **pi)
     assert not refused.ok and refused.status == b"The office does not have this desk."
-    chosen = hire(build, b"Chosen", pi, boss, desk=8)
+    refused = request(build, CREATE, name=b"Strange", avatar=9, **pi)
+    assert not refused.ok and refused.status == b"The office does not have this avatar."
+    chosen = hire(build, b"Chosen", pi, boss, desk=8, avatar=3)
+    assert request(build, LIST).agent(chosen).avatar == 3
+    assert request(build, EDIT, chosen, name=b"Chosen", avatar=5, **pi).ok
+    assert request(build, EDIT, chosen, name=b"Chosen", **pi).ok
+    assert request(build, LIST).agent(chosen).avatar == 5, "an edit without an avatar keeps the look"
     first = hire(build, b"First free", pi, boss)
     created = clients[boss].tool(CREATE_AGENT, PI | {"name": "Child"})
     child = created["agent_id"]
@@ -216,7 +222,7 @@ def test_desks(office, clients, boss, team):
     office.screenshot("7-failed.png")
     assert request(build, PROMPT, first, prompt=b"Hello").ok
     until(lambda: not office.workers()[first]["failed"] and office.workers()[first]["running"], "CLI started again")
-    return {id: worker["desk"] for id, worker in office.workers().items()}
+    return {agent.id: (agent.desk, agent.avatar) for agent in request(build, LIST).agents[:len(office.workers())]}
 
 
 @contextmanager
@@ -275,7 +281,8 @@ def test_lifetime():
         with open_office() as office:
             # After a restart, everybody has the same desk and rests until there is work.
             workers = office.workers()
-            assert {id: worker["desk"] for id, worker in workers.items()} == desks
+            assert {agent.id: (agent.desk, agent.avatar)
+                    for agent in request(office.build, LIST).agents[:len(workers)]} == desks
             assert not any(worker["running"] or worker["walking"] for worker in workers.values())
             office.screenshot("8-restart.png")
 
