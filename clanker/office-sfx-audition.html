@@ -178,12 +178,6 @@ const CATEGORIES = [
     sound("Cork", [osc("sine", [900, 330], 0.035), noise(0.008, {bp: 1600, q: 2, g: 0.8})]),
     sound("8-bit Blip", [osc("square", [520, 780], 0.045, {duty: 0.125, k: 2})]),
     sound("Lips", [noise(0.006, {bp: 1100, q: 5}), osc("triangle", [210, 460], 0.045, {at: 0.012}), osc("sine", 1300, 0.012, {at: 0.05, g: 0.3})])]},
-  {id: "peer_talk", title: "Employees Talk", when: "One agent sends a message to another agent.", level: 0.075, variants: [
-    sound("Mumble", [osc("saw", [170, 200], 0.09, {a: 0.015, k: 2, bp: 750, q: 3}), osc("saw", [190, 150], 0.12, {at: 0.12, a: 0.015, k: 2, bp: 500, q: 3})]),
-    sound("Robot Chat", [osc("square", 330, 0.06, {duty: 0.25, k: 1, trem: [70, 0.6]}), osc("square", 262, 0.08, {at: 0.09, duty: 0.25, k: 1, trem: [70, 0.6]})]),
-    sound("Whistle", [osc("sine", [900, 1150], 0.08, {a: 0.015, k: 2}), osc("sine", [1100, 820], 0.1, {at: 0.11, a: 0.015, k: 2})]),
-    sound("8-bit Dialog", repeat([0, 0.05, 0.13, 0.18], [osc("square", 440, 0.03, {k: 1})], i => ({pitch: [1, 1.12, 0.89, 1][i]}))),
-    sound("Wah-Wah", [osc("saw", 220, 0.1, {a: 0.01, k: 2, lp: [400, 1800], q: 5}), osc("saw", 196, 0.13, {at: 0.13, a: 0.01, k: 2, lp: [1800, 350], q: 5})])]},
 ]},
 {title: "Office Props & Interactions", cues: [
   {id: "door_open", title: "Exit Door", when: "The user clicks the door, or an employee arrives or leaves.", level: 0.13, variants: [
@@ -205,11 +199,11 @@ const CATEGORIES = [
     sound("8-bit Scribble", repeat([0, 0.05, 0.1, 0.15], [osc("noise", [9000, 4500], 0.035, {k: 1, bits: 3})], i => ({gain: i % 2 ? 0.6 : 1}))),
     sound("Tap & Line", [...repeat([0, 0.08], [osc("sine", [700, 480], 0.022), noise(0.008, {bp: 2400, q: 2})]), osc("saw", [900, 1300], 0.2, {at: 0.17, a: 0.04, k: 2, bp: 2700, q: 4, g: 0.7})])]},
   {id: "printer_print", title: "Printer", when: "An agent attaches a file, and the printer prints it.", level: 0.1, variants: [
-    sound("Dot Matrix", [osc("square", 180, 0.24, {duty: 0.2, k: 0, bp: 2300, q: 1.5, trem: [28, 0.7]}), osc("square", 215, 0.22, {at: 0.29, duty: 0.2, k: 0, bp: 2600, q: 1.5, trem: [28, 0.7]})]),
+    sound("Inkjet Pass", [...repeat([0, 0.21], [noise(0.17, {a: 0.05, k: 1.2, bp: [900, 2100], q: 2}), osc("triangle", [190, 260], 0.17, {a: 0.04, k: 1.2, g: 0.35})], i => ({pitch: i ? 0.84 : 1})), noise(0.014, {at: 0.185, lp: 1400, g: 0.7}), noise(0.018, {at: 0.4, lp: 1100, g: 0.9})]),
     sound("Paper Feed", [noise(0.38, {a: 0.06, k: 1.5, bp: [1400, 3200], q: 1.1, trem: [22, 0.35]}), noise(0.02, {at: 0.39, lp: 1700, g: 1.2})]),
-    sound("Laser Hum", [osc("saw", [70, 125], 0.5, {a: 0.1, k: 1.5, lp: 700}), noise(0.4, {at: 0.08, a: 0.12, k: 2, hp: 2600, g: 0.3})]),
-    sound("8-bit Print", repeat([0, 0.06, 0.12, 0.18, 0.24, 0.3], [osc("square", 392, 0.035, {duty: 0.125, k: 0.5, bits: 3})], i => ({pitch: i % 2 ? 1.335 : 1}))),
-    sound("Receipt Zip", [osc("saw", [240, 420], 0.2, {k: 0.5, bp: 1900, q: 1.5}), noise(0.05, {at: 0.23, a: 0.012, hp: 2500, g: 1.2})])]},
+    sound("Office Copier", [osc("triangle", [82, 110], 0.55, {a: 0.12, k: 1.2}), noise(0.42, {at: 0.06, a: 0.2, k: 2, bp: [700, 1900], q: 1, g: 0.7}), osc("sine", [150, 85], 0.07, {at: 0.52, g: 1.1}), noise(0.03, {at: 0.52, lp: 900, g: 0.8})]),
+    sound("Page Drop", [...repeat([0, 0.045, 0.09], [noise(0.012, {bp: 1700, q: 3}), osc("sine", 210, 0.02, {g: 0.4})], i => ({gain: 0.8 - i * 0.12})), noise(0.2, {at: 0.12, a: 0.07, k: 2, bp: [1100, 2800], q: 1}), noise(0.07, {at: 0.34, a: 0.01, lp: [1600, 500], g: 0.8})]),
+    sound("Soft Stepper", [...repeat([0, 0.055, 0.11, 0.165, 0.22, 0.275], [osc("triangle", 196, 0.045, {a: 0.005, k: 2, lp: 1500})], i => ({pitch: [1, 1.122, 1.26, 1, 1.122, 1.26][i], gain: 0.8})), noise(0.13, {at: 0.33, a: 0.03, k: 2.5, bp: [1500, 3000], q: 1, g: 0.9})])]},
   {id: "server_beep", title: "Server Rack", when: "The user opens the server rack, or a job writes output.", level: 0.075, variants: [
     sound("Telemetry", [osc("sine", 1865, 0.05, {k: 0.5}), osc("sine", 1865, 0.05, {at: 0.09, k: 0.5}), osc("sine", 2489, 0.09, {at: 0.18, k: 2})]),
     sound("Sonar", [osc("sine", 1175, 0.4, {a: 0.005, k: 6})], [0.16, 0.35, 2]),
@@ -222,12 +216,12 @@ const CATEGORIES = [
     sound("Pour & Drip", [noise(0.26, {a: 0.06, k: 2, bp: [900, 1900], q: 2, trem: [19, 0.5], g: 0.7}), osc("sine", [900, 1700], 0.05, {at: 0.3}), osc("sine", [750, 1500], 0.05, {at: 0.4, g: 0.8})]),
     sound("8-bit Bubbles", [osc("square", [196, 523], 0.07, {duty: 0.25, k: 1.5, bits: 4}), osc("square", [165, 440], 0.08, {at: 0.13, duty: 0.25, k: 1.5, bits: 4})]),
     sound("Tiny Bubbles", repeat([0, 0.06, 0.1, 0.17], [osc("sine", [600, 1150], 0.045, {k: 3})], i => ({pitch: [1, 1.3, 0.85, 1.12][i], gain: [1, 0.6, 0.9, 0.7][i]})))]},
-  {id: "coffee_gather", title: "Coffee Table", when: "The team comes to the coffee table for a break or a meeting.", level: 0.14, variants: [
-    sound("Mug Clink", repeat([0, 0.09], [osc("sine", 2350, 0.2, {k: 8}), osc("sine", 3720, 0.14, {g: 0.55, k: 8}), osc("sine", 6100, 0.06, {g: 0.3}), noise(0.004, {hp: 4000, g: 0.4})], i => ({pitch: i ? 1.09 : 1, gain: i ? 0.7 : 1}))),
-    sound("Gather Bell", repeat([0, 0.22], [osc("sine", 880, 0.6, {fm: [3.5, 1.6]}), osc("sine", 1760, 0.3, {g: 0.3})])),
-    sound("Pour & Clink", [noise(0.3, {a: 0.08, k: 2, bp: [600, 1500], q: 1.5}), osc("sine", 2100, 0.24, {at: 0.32, k: 8}), osc("sine", 3420, 0.16, {at: 0.32, g: 0.5, k: 8})]),
-    sound("8-bit Break", tune([72, 76, 79, 76, 84], 0.075, "square", 0.065, {duty: 0.25, k: 1.5}, 0.22)),
-    sound("Spoon Stir", repeat([0, 0.1, 0.2, 0.34], [osc("sine", 3100, 0.09, {k: 7}), osc("sine", 4950, 0.05, {g: 0.4})], i => ({pitch: [1, 1.05, 0.97, 0.8][i], gain: [0.6, 0.7, 0.6, 1][i]})))]},
+  {id: "coffee_gather", title: "Coffee Table", when: "The team comes to the coffee table for a break or a meeting.", level: 0.12, variants: [
+    sound("Mug Down", [osc("sine", [190, 105], 0.09), noise(0.02, {lp: 1100, g: 0.7}), osc("sine", 940, 0.08, {k: 7, g: 0.35}), osc("sine", 1510, 0.05, {k: 7, g: 0.18}), osc("sine", [420, 610], 0.07, {at: 0.13, a: 0.02, k: 3, g: 0.22})]),
+    sound("Stoneware Cheers", repeat([0, 0.13, 0.19], [osc("sine", 760, 0.13, {k: 7}), osc("sine", 1230, 0.09, {k: 7, g: 0.5}), osc("sine", 1985, 0.05, {k: 7, g: 0.25}), noise(0.008, {lp: 2500, g: 0.4})], i => ({pitch: [1, 1.12, 0.91][i], gain: [1, 0.75, 0.5][i]}))),
+    sound("Percolator", repeat([0, 0.1, 0.17, 0.29, 0.36, 0.45], [osc("sine", [210, 390], 0.07, {a: 0.01, k: 3}), noise(0.05, {a: 0.015, lp: 600, g: 0.3})], i => ({pitch: [1, 1.25, 0.9, 1.4, 1.1, 1.6][i], gain: [0.8, 0.6, 1, 0.7, 0.9, 0.5][i]}))),
+    sound("Espresso Pour", [noise(0.24, {a: 0.05, k: 2, bp: [3400, 2200], q: 0.8, g: 0.5}), noise(0.42, {at: 0.18, a: 0.1, k: 2, bp: [420, 1000], q: 2.5, trem: [13, 0.4], g: 1.3}), osc("sine", [500, 760], 0.06, {at: 0.62, a: 0.01, k: 3, g: 0.5})]),
+    sound("Break Time", [...[67, 71, 74].map((note, i) => osc("triangle", midi(note), 0.3, {at: i * 0.1, a: 0.008, lp: 2200})), osc("triangle", midi(72), 0.5, {at: 0.32, a: 0.01, k: 4, lp: 2200}), osc("sine", midi(60), 0.5, {at: 0.32, a: 0.01, k: 4, g: 0.6})])]},
   {id: "clock_tick", title: "Wall Clock", when: "The user opens the settings with the clock.", level: 0.07, variants: [
     sound("Clean Tick", [noise(0.006, {bp: 3400, q: 5}), osc("sine", 2100, 0.018, {g: 0.4})]),
     sound("Tick-Tock", repeat([0, 0.24], [osc("triangle", 1250, 0.02), noise(0.008, {bp: 2500, q: 5})], i => ({pitch: i ? 0.76 : 1}))),
