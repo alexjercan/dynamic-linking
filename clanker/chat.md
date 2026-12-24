@@ -250,12 +250,15 @@ Copilot still applies its deny rules and managed policy.
   use only the tool's reported patch or before-and-after text. Clanker does not
   reread files or check the worktree to guess a diff. Saved tool rows are
   converted on workspace reopen. Ctrl+O toggles all groups and details.
-- New inter-agent messages appear as envelope rows with the sender and
-  recipient. They can share a tool group with other calls. Expand a row to
-  read the Markdown or copy the original text. A spinner means delivery is
-  pending. A checkmark means Clanker handed the message to the recipient's
-  harness, not that the recipient read it. An X means delivery failed. Older
-  message rows keep their saved format. Other MCP tools use a connector icon.
+- Messages between agents appear as cards that are always open. They are not
+  part of a tool group. **SENT** (yellow) is a message of this agent, and
+  **MEMO** (green) is a message to it. The header shows the sender and the
+  recipient, and the message is below. Select its text or use the copy button,
+  as in other messages. **Sending** means that delivery is pending, and
+  **Not delivered** means that it failed. No label means that Clanker handed the
+  message to the recipient's harness, not that the recipient read it. Older
+  messages keep their saved format.
+- MCP tools use a connector icon.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
   Use the wheel over the sidebar to scroll its list.

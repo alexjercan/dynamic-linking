@@ -1,11 +1,15 @@
 """Exercise structured peer history across RPC, harness events, and restarts."""
 
 import json
+import os
+import subprocess
 
 from test_chat import CANCEL, CREATE, GET, PROMPT, chat_window, prompt, request, until
+from test_drafts import Ui
 from test_mcp import Mcp, SEND
 from test_workspace import CONFIGS, start
 
+SCREENSHOT_ENV = "CLANKER_PEER_SCREENSHOTS"
 PENDING, DELIVERED, FAILED = 0, 1, 2
 FIRST = "**First handoff**\nA second line"
 SECOND = "Second handoff"
@@ -25,6 +29,18 @@ def peers(history, direction):
 
 def check_payload(payload, sender, recipient, text):
     assert payload == {"sender": sender, "recipient": recipient, "text": text}
+
+
+def screenshot(build, display, id, name):
+    """Save the chat of the agent if the user asks for screenshots."""
+    folder = os.environ.get(SCREENSHOT_ENV)
+    if not folder:
+        return
+    assert request(build, GET, id).ok
+    ui = Ui(build, display)
+    ui.wait(lambda state: state["agent"] == id, "agent selected")
+    ui.xdo("sleep", "0.5")  # Let Xvfb present the frame.
+    subprocess.run(["import", "-window", ui.window, os.path.join(folder, name)], env=ui.env, check=True, timeout=10)
 
 
 def test_peers(work, display, state_home):
@@ -69,6 +85,8 @@ def test_peers(work, display, state_home):
         assert state == PENDING
         check_payload(payload, "Clanker", "Review", DEFERRED)
         assert not peers(request(build, GET, 3).transcript, "in")
+        screenshot(build, display, 1, "peer-sent.png")
+        screenshot(build, display, 2, "peer-memo.png")
         assert request(build, CANCEL, 3).ok
 
         def committed_update():

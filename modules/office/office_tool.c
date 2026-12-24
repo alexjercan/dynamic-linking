@@ -206,8 +206,7 @@ void office_tool_describe(const Chat_Message *message, Office_Tool *tool) {
         [TOOL_GENERIC] = {OFFICE_ICON_GEAR, "TOOL"},       [TOOL_READ] = {OFFICE_ICON_READ, "READ"},
         [TOOL_EDIT] = {OFFICE_ICON_WRITE, "EDIT"},         [TOOL_SHELL] = {OFFICE_ICON_TERMINAL, "EXEC"},
         [TOOL_SEARCH] = {OFFICE_ICON_SEARCH, "SEARCH"},    [TOOL_WRITE] = {OFFICE_ICON_WRITE, "WRITE"},
-        [TOOL_MAIL] = {OFFICE_ICON_MEMO, "MEMO"},          [TOOL_MCP] = {OFFICE_ICON_NETWORK, "MCP"},
-        [TOOL_TODO] = {OFFICE_ICON_WHITEBOARD, "WHITEBOARD"},
+        [TOOL_MCP] = {OFFICE_ICON_NETWORK, "MCP"},         [TOOL_TODO] = {OFFICE_ICON_WHITEBOARD, "WHITEBOARD"},
     };
     static const char job_prefix[] = "background_";
     *tool = (Office_Tool){.reader = chat_tool_icon(message->tool_name)};

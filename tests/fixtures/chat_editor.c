@@ -999,24 +999,44 @@ static void test_peer_transcript(void) {
     assert(chat_tool_icon(aids_string_slice_from_cstr("mcp__clanker__list_agents")) == TOOL_MCP);
     assert(chat_tool_icon(aids_string_slice_from_cstr("attach_files")) == TOOL_MCP);
 
-    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 2);
+    // Each message is an open card of its own. The tool call between them stays a group.
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 4);
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
-    assert(rows[1].group.count == 3 && rows[1].group.latest == outgoing_byte && rows[1].group.state == AGENT_TOOL_RUNNING);
-    assert(!strcmp(peer_display(rows[1].payload).to, "Worker"));
-    toggle_group(5, incoming_byte);
+    assert(rows[1].kind == TRANSCRIPT_PEER && rows[2].kind == TRANSCRIPT_GROUP && rows[3].kind == TRANSCRIPT_PEER);
+    assert(rows[2].group.count == 1 && rows[2].group.state == AGENT_TOOL_COMPLETE && rows[3].byte == outgoing_byte);
+    assert(!strcmp(peer_display(rows[1].payload).from, "Worker") && !strcmp(peer_display(rows[3].payload).to, "Worker"));
+    int chrome = ui(TOOL_ROW_HEIGHT) + 2 * ui(BUBBLE_PADDING) + ui(BUBBLE_GAP), height = rows[1].height;
+    assert(rows[1].markdown_rows > 0 && height == chrome + rows[1].markdown_rows * editing.line_height);
+    assert(rows[2].y == rows[1].y + height && rows[3].y == rows[2].y + rows[2].height + ui(BUBBLE_GAP));
+    assert(has_glyph(&transcript_glyphs, 'R', MARKDOWN_STRONG));
+    // A new layout of only the last card gives the same place.
+    int last = rows[3].y;
+    transcript_dirty_at = outgoing_byte + 1;
+    assert(measure_transcript(text, 0, 300) && transcript_rows.count == 4);
+    rows = (const Transcript_Row *)transcript_rows.items;
+    assert(rows[3].y == last);
+    // The text can be selected, as in other messages.
+    Rectangle area = {chat_margin, 0, chat_width, 600}, box = message_text_box(&rows[1], rows[1].y);
+    assert(box.y == rows[1].y + ui(TOOL_ROW_HEIGHT) + ui(BUBBLE_PADDING));
+    transcript_scroll.offset = 0;
+    mouse = (Vector2){box.x, box.y + 1};
+    mouse_down = mouse_pressed = true;
+    update_message_selection(area, true, false);
+    mouse = (Vector2){box.x + 5 * editing.cell_width, box.y + 1};
+    mouse_pressed = false;
+    update_message_selection(area, true, false);
+    assert(message_selection.byte == incoming_byte);
+    copy_message_selection(selected_message());
+    assert(!strcmp(clipboard, "Ready"));
+    mouse_down = false;
+    message_selection = (Message_Selection){0};
+    // Ctrl+O and an open tool group do not change the cards.
+    all_tools_open = true;
+    transcript_dirty_at = 0;
     assert(measure_transcript(text, 0, 300) && transcript_rows.count == 5);
     rows = (const Transcript_Row *)transcript_rows.items;
-    assert(rows[2].markdown_rows == 0 && rows[2].height == ui(TOOL_ROW_HEIGHT));
-    assert(!strcmp(peer_display(rows[2].payload).from, "Worker"));
-    toggle_tool_details(5);
-    assert(measure_transcript(text, 0, 300));
-    rows = (const Transcript_Row *)transcript_rows.items;
-    assert(rows[2].markdown_rows > 0 && rows[2].height > ui(TOOL_ROW_HEIGHT));
-    assert(has_glyph(&transcript_glyphs, 'R', MARKDOWN_STRONG));
-    toggle_tool_details(5);
-    assert(measure_transcript(text, 0, 300));
-    rows = (const Transcript_Row *)transcript_rows.items;
-    assert(rows[2].markdown_rows == 0);
+    assert(rows[1].height == height && rows[3].kind == TRANSCRIPT_TOOL && rows[4].kind == TRANSCRIPT_PEER);
+    all_tools_open = false;
     group_overrides.count = 0;
     aids_array_free(&transcript_glyphs);
     trim_transcript_rows(0);
