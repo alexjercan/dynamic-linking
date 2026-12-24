@@ -348,7 +348,8 @@ sending agent and message ID before the message text. To link a reply, send a ne
 not as a user message. No tool waits for or polls for a reply.
 
 For Pi, Clanker can steer once per active turn without cancelling it. More
-messages wait for a later delivery opportunity. For Codex, Claude, and AGY, Clanker
+messages wait for a later delivery opportunity. If the turn ends before Pi takes the
+message, Clanker sends it as the next prompt. For Codex, Claude, and AGY, Clanker
 waits until the session is idle. Messages sent by tools never cancel a turn.
 Stopping, deleting, or restarting the recipient normally drops its waiting
 messages. A recipient blocked on a question keeps its queue if the CLI exits.

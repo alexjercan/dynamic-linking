@@ -146,6 +146,7 @@ typedef struct {
     char *peer_key;
     Agent_Tool_State peer_state;
     bool invoked, dispatched;
+    bool unsent;        // Queued: the CLI does not have the text. It is the next prompt.
     int64_t request_id; // Pi steer request while queued.
     int64_t at;         // Unix time in seconds, or zero for a kind without a time.
     Aids_String_Builder text;
@@ -203,7 +204,8 @@ typedef struct {
 #define FILE_CHECK_MS 1000
 /* Per-agent files in the workspace state folder. The draft is composer text. The
  * unsent file holds a first prompt queued while the CLI starts, until the CLI
- * accepts it or the chat takes it back. Neither file is sent automatically. */
+ * accepts it, and text that goes back to the composer, until the chat takes it.
+ * Neither file is sent automatically. */
 #define AGENT_FILE_DRAFT ".draft"
 #define AGENT_FILE_UNSENT ".unsent"
 #define AGENT_FILE_TEMP ".tmp"
@@ -248,7 +250,6 @@ typedef struct {
     bool announced_away;
     uint32_t announced_substitute;
     Aids_String_Builder delivery_notices;
-    char *redirect;
     Aids_String_Builder transcript;
     Aids_Array live, steering, tools, messages;
     Background_Pool background;
@@ -296,7 +297,7 @@ typedef struct {
     Json *presented; // Unix time in seconds at which each visible file was last presented. Office only.
     uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
-    char *unsent_prompt; // User prompt that startup could not submit; returned to the composer.
+    char *unsent_prompt; // User text that the CLI did not get; returned to the composer.
     int64_t last_output;
     Aids_String_Builder line;    // Partial CLI output line.
     Aids_String_Builder pending; // Queued CLI input; bytes before pending_at are sent.
@@ -760,15 +761,40 @@ static void record_tool(void *context, const char *id, const char *name, Agent_T
 
 static const char *submit_prompt(Agent *a, const char *prompt, bool steer, History_Kind origin);
 
-/* Keep a user prompt that startup did not submit so the chat can restore it.
- * Question replies are not composer text, so they are dropped. */
-static void return_opening_prompt(Agent *a) {
-    if (!a->question_reply && a->opening_prompt) {
-        free(a->unsent_prompt);
-        a->unsent_prompt = a->opening_prompt;
-        a->opening_prompt = NULL;
+/* The file holds all user text that no CLI has: the returned text, then the prompt that waits for the start. */
+static bool save_unsent(Agent *a) {
+    const char *returned = a->unsent_prompt ? a->unsent_prompt : "";
+    const char *opening = a->opening_prompt && !a->question_reply ? a->opening_prompt : "";
+    Aids_String_Builder all = {.items.item_size = 1};
+    bool ok = append_text(&all, returned) && (!*returned || !*opening || append_text(&all, "\n\n")) &&
+              append_text(&all, opening) &&
+              agent_file_write(a->manager, a->info.id, AGENT_FILE_UNSENT, (const char *)all.items.items, all.items.count);
+    if (!ok) aids_log(AIDS_ERROR, "Agents: Could not save the unsent text of agent #%" PRIu32 ": %s", a->info.id, strerror(errno));
+    aids_string_builder_free(&all);
+    return ok;
+}
+
+/* Keep user text that the CLI did not get so the chat can restore it, also after a restart. */
+static void return_text(Agent *a, const char *text) {
+    Aids_String_Builder all = {.items.item_size = 1};
+    if ((a->unsent_prompt && (!append_text(&all, a->unsent_prompt) || !append_text(&all, "\n\n"))) ||
+        !append_text(&all, text) || aids_string_builder_appendc(&all, '\0') != AIDS_OK) {
+        aids_string_builder_free(&all);
+        aids_log(AIDS_ERROR, "Agents: Could not return the unsent text of agent #%" PRIu32, a->info.id);
+        return;
     }
+    free(a->unsent_prompt);
+    a->unsent_prompt = (char *)all.items.items;
+    save_unsent(a);
+}
+
+/* Question replies are not composer text, so they are dropped. */
+static void return_opening_prompt(Agent *a) {
+    char *text = a->opening_prompt;
+    a->opening_prompt = NULL;
+    if (!a->question_reply && text) return_text(a, text);
     a->question_reply = false;
+    free(text);
 }
 
 static void ready(void *context) {
@@ -776,14 +802,15 @@ static void ready(void *context) {
     a->info.starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
     if (a->opening_prompt) {
-        bool from_user = !a->question_reply;
         const char *error = submit_prompt(a, a->opening_prompt, false, ROW_USER);
         if (error) {
             return_opening_prompt(a);
             if (error != a->status) status(a, error);
-        } else if (from_user) agent_file_remove(a->manager, a->info.id, AGENT_FILE_UNSENT);
-        free(a->opening_prompt);
-        a->opening_prompt = NULL;
+        } else {
+            free(a->opening_prompt);
+            a->opening_prompt = NULL;
+            save_unsent(a);
+        }
     }
 }
 
@@ -1073,51 +1100,96 @@ static void drop_peer_queue(Agent *a) {
     free_messages(a);
 }
 
+static void remove_first_message(Agent *a) {
+    Agent_Message *m = (Agent_Message *)a->messages.items;
+    aids_string_builder_free(&m->text);
+    --a->messages.count;
+    memmove(m, m + 1, a->messages.count * sizeof *m);
+}
+
 static void remove_steering_row(Agent *a, size_t index) {
     History_Row *rows = (History_Row *)a->steering.items;
     --a->steering.count;
     memmove(rows + index, rows + index + 1, (a->steering.count - index) * sizeof(*rows));
 }
 
+/* A steered peer message stays in the queue until the CLI takes it. */
+static void remove_steered_message(Agent *a, const History_Row *row) {
+    Agent_Message *m = (Agent_Message *)a->messages.items;
+    if (!a->messages.count || m->source != row->source || m->sender != row->sender || m->sender_serial != row->sender_serial) return;
+    remove_first_message(a);
+}
+
+static bool is_review(const Agent *a, const History_Row *row) {
+    return a->review_delivery.steer_id && row->request_id == a->review_delivery.steer_id;
+}
+
 static void steer_delivered(void *context) {
     Agent *a = context;
-    if (!a->steering.count) return;
     History_Row *head = (History_Row *)a->steering.items;
+    size_t index = 0;
+    while (index < a->steering.count && head->unsent) ++index, ++head;
+    if (index == a->steering.count) return;
     if (head->kind == ROW_PEER_IN) head->peer_state = AGENT_TOOL_COMPLETE;
     head->at = time(NULL);
     if (aids_array_append(&a->live, head) != AIDS_OK) {
         history_error(a);
         return;
     }
-    if (head->kind == ROW_PEER_IN) settle_peer_send(head->source, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
-    if (a->review_delivery.steer_id && head->request_id == a->review_delivery.steer_id)
-        a->review_delivery.result = REVIEW_SENT;
+    if (head->kind == ROW_PEER_IN) {
+        settle_peer_send(head->source, head->sender, head->sender_serial, AGENT_TOOL_COMPLETE);
+        remove_steered_message(a, head);
+    }
+    if (is_review(a, head)) a->review_delivery.result = REVIEW_SENT;
     if (head->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
     initial_prompt_delivered(a, head->initial_prompt_revision);
-    remove_steering_row(a, 0);
+    remove_steering_row(a, index);
 }
 
-static void free_steering_row(Agent *a, History_Row *row) {
-    if (row->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
-    if (row->kind == ROW_PEER_IN) settle_peer_send(row->source, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
-    if (a->review_delivery.steer_id && row->request_id == a->review_delivery.steer_id)
-        a->review_delivery.result = REVIEW_FAILED;
-    aids_string_builder_free(&row->text);
-}
-
-static void steer_removed(void *context, int64_t request_id) {
-    Agent *a = context;
-    History_Row *rows = (History_Row *)a->steering.items;
-    if (!request_id) {
-        for (size_t i = 0; i < a->steering.count; ++i) free_steering_row(a, &rows[i]);
-        a->steering.count = 0;
-        return;
+static void drop_steering_row(Agent *a, size_t index) {
+    History_Row *row = (History_Row *)a->steering.items + index;
+    if (row->kind == ROW_PEER_IN) {
+        settle_peer_send(row->source, row->sender, row->sender_serial, AGENT_TOOL_FAILED);
+        remove_steered_message(a, row);
     }
-    for (size_t i = 0; i < a->steering.count; ++i) {
-        if (rows[i].request_id != request_id) continue;
-        free_steering_row(a, &rows[i]);
-        remove_steering_row(a, i);
-        return;
+    if (is_review(a, row)) a->review_delivery.result = REVIEW_FAILED;
+    aids_string_builder_free(&row->text);
+    remove_steering_row(a, index);
+}
+
+/* Give queued user text back to the composer. A peer message or a review comment fails. */
+static void return_steering_row(Agent *a, size_t index) {
+    History_Row *row = (History_Row *)a->steering.items + index;
+    if (row->kind == ROW_USER && !is_review(a, row)) {
+        if (aids_string_builder_appendc(&row->text, '\0') == AIDS_OK) return_text(a, (const char *)row->text.items.items);
+        else aids_log(AIDS_ERROR, "Agents: Could not return the unsent text of agent #%" PRIu32, a->info.id);
+    }
+    drop_steering_row(a, index);
+}
+
+static void return_steering(Agent *a) {
+    while (a->steering.count) return_steering_row(a, 0);
+}
+
+/* The CLI handled the text, or does not have it any more. Then keep it for the next prompt,
+ * or return it if the user stopped the turn. A peer message waits in its own queue. */
+static void steer_removed(void *context, int64_t request_id, bool handled) {
+    Agent *a = context;
+    bool stopped = a->info.busy == AGENT_CANCELLING && !a->question.id;
+    for (size_t i = 0; i < a->steering.count;) {
+        History_Row *row = (History_Row *)a->steering.items + i;
+        if (request_id && row->request_id != request_id) { ++i; continue; }
+        if (row->initial_prompt_revision == a->steering_revision) a->steering_revision = 0;
+        row->initial_prompt_revision = 0;
+        if (handled) drop_steering_row(a, i);
+        else if (stopped) return_steering_row(a, i);
+        else if (row->kind == ROW_PEER_IN) {
+            aids_string_builder_free(&row->text);
+            remove_steering_row(a, i);
+        } else {
+            row->unsent = true;
+            ++i;
+        }
     }
 }
 
@@ -1140,7 +1212,7 @@ static void finish_turn(Agent *a) {
     }
     a->tools.count = 0;
     redact_history(a, &a->transcript, start);
-    steer_removed(a, 0);
+    steer_removed(a, 0, false);
     a->turn_has_reply = false;
     a->info.busy = AGENT_IDLE;
     a->peer_steered = false;
@@ -1230,6 +1302,28 @@ static void record_reply(Agent *a) {
     --text->items.count;
 }
 
+/* Send the oldest text that no turn took. A question must get its answer first. */
+static void send_unsent(Agent *a) {
+    if (a->question.id || !a->steering.count) return;
+    History_Row *row = (History_Row *)a->steering.items;
+    const char *error = a->history_failed ? HISTORY_ERROR : availability_error(a);
+    if (!error) {
+        error = PROMPT_ALLOCATION_FAILED;
+        if (aids_string_builder_appendc(&row->text, '\0') == AIDS_OK) {
+            error = submit_prompt(a, (const char *)row->text.items.items, false, ROW_USER);
+            --row->text.items.count;
+        }
+    }
+    if (error) {
+        return_steering(a);
+        if (error != a->status && !a->info.away) status(a, error);
+        return;
+    }
+    if (is_review(a, row)) a->review_delivery.steer_id = 0; // The review waits for the prompt now.
+    aids_string_builder_free(&row->text);
+    remove_steering_row(a, 0);
+}
+
 static void done(void *context, bool cancelled, bool completed) {
     Agent *a = context;
     // A normal empty ACP turn can be deliberate. Look for quota evidence without recording a failure.
@@ -1253,15 +1347,8 @@ static void done(void *context, bool cancelled, bool completed) {
     }
     if (completed && !cancelled) record_reply(a);
     finish_turn(a);
-    if (!a->history_failed && !a->info.away) {
-        status(a, AGENT_STATUS_READY);
-        if (!a->question.id && a->redirect) {
-            const char *error = submit_prompt(a, a->redirect, false, ROW_USER);
-            if (error && error != a->status) status(a, error);
-        }
-    }
-    free(a->redirect);
-    a->redirect = NULL;
+    if (!a->history_failed && !a->info.away) status(a, AGENT_STATUS_READY);
+    send_unsent(a);
 }
 
 #define COMPACTION_TOOL_ID "clanker:compact"
@@ -1305,10 +1392,10 @@ static const char *compact_agent(Agent *a, const char *instructions) {
 static void control_error(void *context, bool cancel_rejected, const char *message) {
     Agent *a = context;
     if (cancel_rejected) {
+        bool redirecting = a->info.busy == AGENT_REDIRECTING;
         if (a->info.busy) a->info.busy = AGENT_ACTIVE;
-        if (a->redirect) {
-            free(a->redirect);
-            a->redirect = NULL;
+        if (redirecting) {
+            return_steering(a);
             snprintf(a->status, sizeof a->status, "Steering not sent: %s", message);
             return;
         }
@@ -1371,11 +1458,8 @@ static void stop_agent(Agent *a) {
         a->manager->retired = child;
         a->child = NULL;
     }
-    free(a->redirect);
-    a->redirect = NULL;
+    return_steering(a);
     return_opening_prompt(a);
-    free(a->opening_prompt);
-    a->opening_prompt = NULL;
     a->info.running = 0;
     a->info.failed = a->failed;
     context_usage(a, 0, 0);
@@ -1389,7 +1473,6 @@ static void stop_agent(Agent *a) {
 
 static void free_agent(Agent *a) {
     background_free(&a->background);
-    free(a->redirect);
     free(a->opening_prompt);
     free(a->unsent_prompt);
     aids_string_builder_free(&a->line);
@@ -1399,7 +1482,8 @@ static void free_agent(Agent *a) {
     json_object_put(a->detached);
     json_object_put(a->presented);
     aids_array_free(&a->live);
-    steer_removed(a, 0);
+    History_Row *steering = (History_Row *)a->steering.items;
+    for (size_t i = 0; i < a->steering.count; ++i) aids_string_builder_free(&steering[i].text);
     aids_array_free(&a->steering);
     aids_array_free(&a->tools);
     free_messages(a);
@@ -1635,9 +1719,7 @@ static void deliver_message(Agent *a) {
     // Never re-send a message if the CLI may already have received it.
     if (error && error != a->status) status(a, error);
     if (steer) a->peer_steered = true;
-    aids_string_builder_free(&m->text);
-    --a->messages.count;
-    memmove(m, m + 1, a->messages.count * sizeof *m);
+    if (error || !steer) remove_first_message(a);
     if (a->failed) stop_agent(a);
 }
 
@@ -2093,9 +2175,10 @@ static Agent *first_child(const Agent_Manager *manager, uint32_t parent_id) {
 static void remove_agent_tree(Agent_Manager *manager, Agent *root) {
     Agent *child;
     while ((child = first_child(manager, root->info.id))) remove_agent_tree(manager, child);
-    agent_file_remove(manager, root->info.id, AGENT_FILE_DRAFT);
-    agent_file_remove(manager, root->info.id, AGENT_FILE_UNSENT);
-    remove_agent(manager, root);
+    uint32_t id = root->info.id;
+    remove_agent(manager, root); // Can save unsent text.
+    agent_file_remove(manager, id, AGENT_FILE_DRAFT);
+    agent_file_remove(manager, id, AGENT_FILE_UNSENT);
 }
 
 uint32_t agent_mcp_authenticate(Agent_Manager *manager, const char *authorization) {
@@ -2623,9 +2706,8 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
     } else if (r->command == AGENT_CANCEL) {
         if (a->info.busy == AGENT_COMPACTING) error = "Wait for compaction to finish.";
         else if (a->info.busy == AGENT_REDIRECTING) {
-            free(a->redirect);
-            a->redirect = NULL;
             a->info.busy = AGENT_CANCELLING;
+            steer_removed(a, 0, false);
             status(a, AGENT_STATUS_CANCELLING);
         } else if (a->info.busy == AGENT_ACTIVE && !agent_protocol_cancel(&a->protocol)) {
             error = a->failed ? a->status : "Agent could not cancel the turn";
@@ -2640,11 +2722,11 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else if (!a->info.running && !start_agent(a)) error = a->status;
         else if (a->info.starting) {
             if (a->opening_prompt) error = "Wait for the provider session to open";
-            else if (!agent_file_write(a->manager, a->info.id, AGENT_FILE_UNSENT, r->prompt, strlen(r->prompt)))
+            else if (!(a->opening_prompt = strdup(r->prompt))) error = PROMPT_ALLOCATION_FAILED;
+            else if (!save_unsent(a)) {
+                free(a->opening_prompt);
+                a->opening_prompt = NULL;
                 error = "Could not save the pending prompt";
-            else if (!(a->opening_prompt = strdup(r->prompt))) {
-                agent_file_remove(a->manager, a->info.id, AGENT_FILE_UNSENT);
-                error = PROMPT_ALLOCATION_FAILED;
             }
         } else if (a->info.busy == AGENT_IDLE) {
             a->protocol.io = protocol_io(a);
@@ -2654,13 +2736,14 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else if (agent_protocol_can_steer(&a->protocol)) error = submit_prompt(a, r->prompt, true, ROW_USER);
         // Claude and AGY redirect within the same session after the active turn stops.
         else {
-            char *redirect = strdup(r->prompt);
-            if (!redirect) error = PROMPT_ALLOCATION_FAILED;
+            if (!add_text_row(&a->steering, ROW_USER, r->prompt)) error = PROMPT_ALLOCATION_FAILED;
             else if (!agent_protocol_cancel(&a->protocol)) {
-                free(redirect);
+                drop_steering_row(a, a->steering.count - 1);
                 error = a->failed ? a->status : "Agent could not redirect";
             } else {
-                a->redirect = redirect;
+                History_Row *row = (History_Row *)a->steering.items + a->steering.count - 1;
+                row->unsent = true;
+                redact_history(a, &row->text, 0);
                 a->info.busy = AGENT_REDIRECTING;
                 status(a, AGENT_STATUS_REDIRECTING);
             }
@@ -3352,10 +3435,9 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
         const Aids_Array *text = &steering[i].text.items;
         if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_parts(text->items, text->count), 0)) goto failed;
     }
-    const char *unsent = a->redirect ? a->redirect : a->opening_prompt;
-    if (unsent) {
+    if (a->opening_prompt) {
         size_t start = history->items.count;
-        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_cstr(unsent), 0)) goto failed;
+        if (!append_record(history, AGENT_TRANSCRIPT_QUEUED, aids_string_slice_from_cstr(a->opening_prompt), 0)) goto failed;
         redact_history(a, history, start);
     }
     reply->live_size = history->items.count - committed_size;
@@ -3366,7 +3448,7 @@ static bool agent_manager_request(Agent_Manager *manager, const Agent_Request *r
         reply->unsent_size = history->items.count - start;
         free(a->unsent_prompt);
         a->unsent_prompt = NULL;
-        agent_file_remove(manager, a->info.id, AGENT_FILE_UNSENT);
+        save_unsent(a);
     }
     return true;
 

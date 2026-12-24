@@ -271,7 +271,8 @@ this agent and `MEMO` is to it. It does not show tool calls or files.
   bubble refuses `/btw`, because it cannot show the answer.
 - Use the mouse wheel, Page Up, or Page Down to scroll.
 - During a turn, **Send** is a red **Stop** while the text field is empty. Click it
-  to end the turn. Type a prompt to get **Send** back, and to steer the turn.
+  to end the turn. Type a prompt to get **Send** back, and to steer the turn. If you
+  stop the turn before the agent takes a prompt, the prompt goes back to the text field.
 - Press Escape, click outside, or click the employee again to close the bubble.
 
 A question from the agent replaces the text field. Click the options, or use
@@ -650,7 +651,8 @@ it changes. `list_agents` includes the Away reason and the reset time if known.
 An away employee keeps its desk, chat history, draft, and assignments. The
 Office stops new work for it. Running jobs can finish and save their output.
 New messages to that employee are refused with the reason and expected return
-time, if known. Queued messages fail and the sender gets a delivery notice.
+time, if known. Queued messages fail and the sender gets a delivery notice. Your own
+queued prompt goes back to the draft and is not sent on Return.
 
 If a lead goes away, the available direct report with the lowest desk number
 becomes the temporary lead. If none are available, the Office checks reports

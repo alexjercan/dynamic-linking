@@ -482,8 +482,8 @@ bool platform_state_read(Platform_State *state, const char *name, char **data, s
     free(path);
     if (file == INVALID_HANDLE_VALUE) return errno == ENOENT;
     uint64_t length = words(attrs.nFileSizeHigh, attrs.nFileSizeLow);
-    if (!length || length > limit || length > SIZE_MAX) { errno = EINVAL; file_close(file); return false; }
-    char *text = malloc((size_t)length);
+    if (!length || length > limit || length >= SIZE_MAX) { errno = EINVAL; file_close(file); return false; }
+    char *text = malloc((size_t)length + 1);
     if (!text) { file_close(file); return false; }
     for (size_t at = 0; at < length;) {
         Platform_File opened = {.handle = file};
@@ -497,6 +497,7 @@ bool platform_state_read(Platform_State *state, const char *name, char **data, s
         at += (size_t)got;
     }
     file_close(file);
+    text[length] = '\0';
     *data = text;
     *size = (size_t)length;
     return true;

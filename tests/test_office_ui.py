@@ -220,10 +220,17 @@ def test_stop(office, id):
     office.xdo("keydown", "ctrl", "keydown", "a", "sleep", "0.1", "keyup", "a", "keyup", "ctrl")
     tap(office, "BackSpace")
     shown(office, "Stop with an empty field", stops=True, draft="")
+    kept = b"Queue without finishing"
+    messages = windows(office)["messages"]
+    assert request(build, PROMPT, id, prompt=kept).ok
+    shown(office, "queued message", messages=messages + 1)  # The bubble grows, and the button moves.
     press(office, "send")
     until(lambda: not request(build, GET, id).agent(id).busy, "stopped turn")
     assert b"[Turn cancelled]" in request(build, GET, id).transcript
-    shown(office, "Send after the turn", stops=False)
+    shown(office, "queued message in the draft", stops=False, draft=kept.decode())
+    office.xdo("keydown", "ctrl", "keydown", "a", "sleep", "0.1", "keyup", "a", "keyup", "ctrl")
+    tap(office, "BackSpace")
+    shown(office, "erased draft", stops=False, draft="")
     office.settled(id)
     tap(office, "Escape")
     shown(office, "closed bubble", bubble=0)

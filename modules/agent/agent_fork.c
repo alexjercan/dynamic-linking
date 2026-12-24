@@ -89,7 +89,7 @@ static void fork_control_error(void *context, bool cancel_rejected, const char *
 
 static bool fork_session(void *context, const char *id) { (void)context; (void)id; return true; }
 static void fork_steer_delivered(void *context) { (void)context; }
-static void fork_steer_removed(void *context, int64_t id) { (void)context; (void)id; }
+static void fork_steer_removed(void *context, int64_t id, bool handled) { (void)context; (void)id; (void)handled; }
 static void fork_usage(void *context, uint64_t used, uint64_t capacity) { (void)context; (void)used; (void)capacity; }
 static void fork_compacted(void *context, bool confirmed, const char *detail) { (void)context; (void)confirmed; (void)detail; }
 static void fork_tool(void *context, const char *id, const char *name, Agent_Tool_State state, const char *preview,

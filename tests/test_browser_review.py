@@ -11,7 +11,7 @@ import subprocess
 import threading
 import zlib
 
-from test_chat import CREATE, GET, chat_window, launches, request, until
+from test_chat import CREATE, GET, PROMPT, chat_window, launches, request, until
 from test_reload import ROOT
 from test_workspace import CONFIGS, start
 
@@ -162,7 +162,15 @@ def test_browser_review(work, display, state_home):
                         step = line.split()[1]
                         if step == "switch-agent":
                             assert request(build, GET, second).selected == second
-                        elif step in ("element-sent", "no-screenshot-sent", "text-sent", "reconnected-sent", "tall-sent"):
+                        elif step == "element-sent":
+                            # Pi takes the next comment too late, so Clanker sends it as a prompt.
+                            until(lambda: not request(build, GET, first).agent(first).busy, "element turn")
+                            (build / "pi-steer-late").touch()
+                            assert request(build, PROMPT, first, prompt=b"Wait for steering").ok
+                            until(lambda: b"Partial answer" in request(build, GET, first).transcript, "held turn")
+                        elif step == "no-screenshot-sent":
+                            (build / "pi-steer-late").unlink()
+                        elif step in ("text-sent", "reconnected-sent", "tall-sent"):
                             pass
                         elif step == "stop-clanker":
                             session.__exit__(None, None, None)
@@ -187,7 +195,7 @@ def test_browser_review(work, display, state_home):
         capture = Path(element[0].split("Screenshot: ")[1].split("\n")[0])
         assert capture.read_bytes().startswith(b"\x89PNG") and capture.is_relative_to(state_home)
         plain = [p for p in sent if "No screenshot here" in p]
-        assert len(plain) == 1 and "Screenshot:" not in plain[0] and "Element: #blue\n" in plain[0]
+        assert len(plain) == 2 and plain[0] == plain[1] and "Screenshot:" not in plain[0] and "Element: #blue\n" in plain[0]
         selected = [p for p in sent if "Use a calmer tone" in p]
         assert len(selected) == 1 and "Selection in: #copy\n" in selected[0], selected
         assert "Selected text:\n> quick brown\n" in selected[0] and "Nearby text:\n> The quick brown fox" in selected[0]

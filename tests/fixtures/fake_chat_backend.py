@@ -20,6 +20,11 @@ queued = []
 HOLD_PROMPTS = ("Wait for cancellation", "Wait for steering", "Delay cancellation")
 PARTIAL = {"type": "text", "text": "Partial answer"}
 BUILD = Path("build")
+# Pi takes these steers too late, or not at all. A queued one stays in its queue until the next prompt.
+STEER_LATE = "Queue after the turn"
+STEER_LATE_FILE = BUILD / "pi-steer-late"  # Each steer is late while this file exists.
+STEER_REJECT = "Reject steering"
+STEER_REJECT_LATE = "Reject after the turn"
 CLI_LAUNCH_LOG = BUILD / "chat-cli-launches"
 PID = os.getpid()
 MCP_URL = "CLANKER_MCP_URL"
@@ -393,7 +398,7 @@ for line in sys.stdin:
                 send(type="response", id=request["id"], command="compact", success=False, error="Nothing to compact")
             continue
         if request["type"] == "clear_queue":
-            assert held
+            assert held or queued
             send(type="response", command="clear_queue", success=True, data={"steering": queued, "followUp": []})
             queued.clear()
             continue
@@ -407,8 +412,15 @@ for line in sys.stdin:
             assert held
             message = request["message"]
             record_input("steer", message)
+            late = message.endswith(STEER_LATE) or STEER_LATE_FILE.exists()
+            if late or message.endswith(STEER_REJECT_LATE):
+                send(type="agent_settled", aborted=False)
+                held = None
+            if message.endswith((STEER_REJECT, STEER_REJECT_LATE)):
+                send(type="response", id=request["id"], command="steer", success=False, error="Test steering rejected")
+                continue
             send(type="response", id=request["id"], command="steer", success=True, data={"disposition": "queued"})
-            if message == "Queue without finishing":
+            if message.endswith("Queue without finishing") or late:
                 queued.append(message)
             else:
                 if held == MCP_HOLD:
@@ -433,6 +445,10 @@ for line in sys.stdin:
             send(type="response", command="prompt", success=False, error="Test prompt rejected")
             continue
         send(type="message_start", message={"role": "user", "content": request["message"]})
+        for message in queued:
+            record_input("late steer", message)
+            send(type="message_start", message={"role": "user", "content": message})
+        queued.clear()
         if request["message"] in (*HOLD_PROMPTS, MCP_HOLD):
             held = request["message"]
             send(type="response", command="prompt", success=True)

@@ -107,7 +107,8 @@ Platform_State *platform_state_open(const char *app, const char *key, const char
 bool platform_state_path(Platform_State *state, const char *name, char *out, size_t capacity);
 /* Create a private subdirectory if it is absent and write its absolute UTF-8 path. */
 bool platform_state_directory(Platform_State *state, const char *name, char *out, size_t capacity);
-/* Missing files return success with NULL data. Otherwise the caller frees data. */
+/* Missing files return success with NULL data. Otherwise the caller frees data.
+ * A zero byte follows the data; size does not count it. */
 bool platform_state_read(Platform_State *state, const char *name, char **data, size_t *size, size_t limit);
 bool platform_state_replace(Platform_State *state, const char *name, const char *temporary,
                             const char *data, size_t size);

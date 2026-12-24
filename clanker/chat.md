@@ -235,8 +235,11 @@ Copilot still applies its deny rules and managed policy.
   back when you type. Pi uses the message
   before its next model call. Codex, Claude Code, AGY, and Copilot stop the current
   turn, then use the new message in the same session. The new message is marked
-  **Queued** until it is delivered. Click the red square or press Esc
-  while the harness stops the current turn to discard the queued message.
+  **Queued** until it is delivered. Click the red square or press Esc to stop
+  the turn. A queued message then goes back to the draft, before newer text.
+- If the turn ends before the agent takes the message, Clanker sends it as the next
+  prompt. If the agent asks a question first, the message waits for your answer. If
+  the agent stops, or Clanker cannot send the message, the text goes back to the draft.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
   to scroll longer drafts. Drop files onto the prompt to insert their paths at
   the caret. Multiple paths go on separate lines. Dropping files does not
@@ -410,9 +413,9 @@ reload.
 
 Unregistering Agents or closing Clanker normally stops the providers and saves
 agent IDs, settings, the selected agent, transcripts, and provider session IDs.
-An in-progress reply is kept with an interruption marker. Unsent drafts,
-queued peer messages, pending redirects, credentials, and child process state
-are not saved.
+An in-progress reply is kept with an interruption marker. Your drafts and your
+queued messages are saved, and a queued message goes back to the draft. Queued
+peer messages, credentials, and child process state are not saved.
 
 Clanker stores state in `$XDG_STATE_HOME/clanker`. If `XDG_STATE_HOME` is unset,
 empty, or relative, it uses `~/.local/state/clanker`. `namespaces.json` holds

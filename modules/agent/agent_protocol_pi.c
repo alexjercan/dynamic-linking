@@ -81,12 +81,27 @@ static void snapshot(Agent_Protocol *p, Json *content)
     }
 }
 
+static bool pi_clear_queue(Agent_Protocol *p)
+{
+    ++p->state.pi.clears;
+    return pi_control(p, PI_COMMAND_CLEAR_QUEUE);
+}
+
+/* Pi keeps a steer that comes after the turn, and adds it to the next prompt. Take it back,
+ * so that the manager can send it. An open steer request can still add its text to the queue. */
+static void pi_end_turn(Agent_Protocol *p)
+{
+    if (p->phase != PROTOCOL_TURN_CONTEXT || p->state.pi.steer_replies || p->state.pi.clears) return;
+    if (p->state.pi.steers) pi_clear_queue(p);
+    // Publish the current context before the manager can schedule more work.
+    else pi_query(p, PI_COMMAND_SESSION_STATS);
+}
+
 static void pi_finish_turn(Agent_Protocol *p, bool cancelled)
 {
-    // Publish the current context before the manager can schedule more work.
     p->phase = PROTOCOL_TURN_CONTEXT;
     p->state.pi.stats_cancelled = cancelled;
-    pi_query(p, PI_COMMAND_SESSION_STATS);
+    pi_end_turn(p);
 }
 
 void protocol_pi_line(Agent_Protocol *p, Json *frame)
@@ -150,18 +165,32 @@ void protocol_pi_line(Agent_Protocol *p, Json *frame)
     }
     if (protocol_eq(type, PI_TYPE_RESPONSE) && protocol_eq(command, PI_COMMAND_STEER)) {
         bool success = json_object_get_boolean(protocol_get(frame, PI_KEY_SUCCESS));
+        if (p->state.pi.steer_replies) --p->state.pi.steer_replies;
         if (!success || protocol_eq(protocol_field(protocol_get(frame, PI_KEY_DATA), PI_KEY_DISPOSITION), PI_DISPOSITION_HANDLED)) {
+            if (p->state.pi.steers) --p->state.pi.steers;
             const char *id = protocol_field(frame, KEY_ID);
             char *end;
             intmax_t request = id ? strtoimax(id, &end, 10) : 0;
-            if (request > 0 && request <= INT64_MAX && !*end) p->io.steer_removed(p->io.context, (int64_t)request);
+            if (request > 0 && request <= INT64_MAX && !*end) p->io.steer_removed(p->io.context, (int64_t)request, success);
         }
         if (!success) protocol_control_error(p, false, protocol_error_text(protocol_field(frame, KEY_ERROR), NULL, "Pi rejected steering"));
+        pi_end_turn(p);
         return;
     }
     if (protocol_eq(type, PI_TYPE_RESPONSE) && protocol_eq(command, PI_COMMAND_CLEAR_QUEUE)) {
-        if (json_object_get_boolean(protocol_get(frame, PI_KEY_SUCCESS))) p->io.steer_removed(p->io.context, 0);
-        else protocol_control_error(p, false, protocol_error_text(protocol_field(frame, KEY_ERROR), NULL, "Pi could not clear queued messages"));
+        if (p->state.pi.clears) --p->state.pi.clears;
+        if (json_object_get_boolean(protocol_get(frame, PI_KEY_SUCCESS))) {
+            p->state.pi.steers = p->state.pi.steer_replies;
+            p->io.steer_removed(p->io.context, 0, false);
+        } else {
+            const char *error = protocol_error_text(protocol_field(frame, KEY_ERROR), NULL, "Pi could not clear queued messages");
+            if (p->phase == PROTOCOL_TURN_CONTEXT) {
+                protocol_fail(p, error); // Pi would add the text to a later prompt.
+                return;
+            }
+            protocol_control_error(p, false, error);
+        }
+        pi_end_turn(p);
         return;
     }
     if (protocol_eq(type, PI_TYPE_RESPONSE) && protocol_eq(command, PI_COMMAND_ABORT) && p->cancel_requested &&
@@ -180,7 +209,11 @@ void protocol_pi_line(Agent_Protocol *p, Json *frame)
         if (protocol_eq(role, ROLE_ASSISTANT)) p->streaming_text = false;
         else if (protocol_eq(role, ROLE_USER)) {
             if (p->state.pi.initial_user) p->state.pi.initial_user = false;
-            else p->io.steer_delivered(p->io.context);
+            else {
+                // Pi gives no request ID here. A user message of a Pi extension also counts as the oldest steer.
+                if (p->state.pi.steers) --p->state.pi.steers;
+                p->io.steer_delivered(p->io.context);
+            }
         }
     } else if (protocol_eq(type, PI_TYPE_MESSAGE_UPDATE)) {
         Json *update = protocol_get(frame, PI_KEY_EVENT);
@@ -248,16 +281,18 @@ const char *protocol_pi_compact(Agent_Protocol *p, const char *instructions)
 bool protocol_pi_cancel(Agent_Protocol *p)
 {
     // Pi may continue queued steering after abort unless the queue is cleared first.
-    return pi_control(p, PI_COMMAND_CLEAR_QUEUE) && pi_control(p, PI_COMMAND_ABORT);
+    return pi_clear_queue(p) && pi_control(p, PI_COMMAND_ABORT);
 }
 
 bool agent_protocol_steer(Agent_Protocol *p, const char *message, int64_t *request_id)
 {
-    if (p->phase != PROTOCOL_TURN || p->cancel_requested || !agent_protocol_can_steer(p) || !protocol_present(message)) return false;
+    if (!agent_protocol_can_steer(p) || !protocol_present(message)) return false;
     Json *frame = json_object_new_object();
     char id[REQUEST_ID_TEXT_CAP];
     *request_id = ++p->request_id;
     protocol_format_request_id(p, id);
+    ++p->state.pi.steers;
+    ++p->state.pi.steer_replies;
     protocol_put_string(frame, KEY_TYPE, PI_COMMAND_STEER);
     protocol_put_string(frame, KEY_ID, id);
     protocol_put_string(frame, KEY_MESSAGE, message);

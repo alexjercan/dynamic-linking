@@ -55,7 +55,8 @@ typedef struct {
     void (*text)(void *, const char *text, bool append);
     void (*ready)(void *);
     void (*steer_delivered)(void *);
-    void (*steer_removed)(void *, int64_t request_id); // Zero removes all queued steering.
+    // The CLI handled this text without a turn, or does not have it any more. Zero is all queued steering.
+    void (*steer_removed)(void *, int64_t request_id, bool handled);
     bool (*session)(void *, const char *id);
     void (*done)(void *, bool cancelled, bool completed);
     void (*compacted)(void *, bool confirmed, const char *detail);
@@ -102,6 +103,8 @@ typedef struct {
     struct json_object *error;
     bool initial_user;
     bool stats_cancelled;
+    uint32_t steers, steer_replies; // Texts that Pi can have in its queue, and requests without a response.
+    uint32_t clears;                // Clear requests without a response.
 } Agent_Pi_State;
 
 typedef struct {

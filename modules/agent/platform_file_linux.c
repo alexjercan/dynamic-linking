@@ -412,7 +412,7 @@ bool platform_state_read(Platform_State *state, const char *name, char **data, s
     else if (info.st_size <= 0 || (uint64_t)info.st_size > limit) error = EINVAL;
     else {
         size_t length = (size_t)info.st_size;
-        text = malloc(length);
+        text = malloc(length + 1);
         if (!text) error = errno;
         else {
             for (size_t at = 0; at < length;) {
@@ -421,7 +421,7 @@ bool platform_state_read(Platform_State *state, const char *name, char **data, s
                 if (count <= 0) { error = count == 0 ? EINVAL : errno; break; }
                 at += (size_t)count;
             }
-            if (!error) { *data = text; *size = length; }
+            if (!error) { text[length] = '\0'; *data = text; *size = length; }
         }
     }
     close(fd);

@@ -416,7 +416,7 @@ const char *agent_protocol_compact(Agent_Protocol *p, const char *instructions, 
 
 bool agent_protocol_can_steer(const Agent_Protocol *p)
 {
-    return p->backend == PROTOCOL_PI;
+    return p->backend == PROTOCOL_PI && p->phase == PROTOCOL_TURN && !p->cancel_requested;
 }
 
 bool agent_protocol_cancel(Agent_Protocol *p)

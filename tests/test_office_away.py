@@ -1,10 +1,12 @@
 """Office availability uses fake provider failures and account status only."""
 
 import os
+from pathlib import Path
+import signal
 import sys
 import time
 
-from test_chat import CANCEL, DELETE, DISMISS_QUESTION, EDIT, GET, PROMPT, RETURN, STOP, launches, request, until
+from test_chat import CANCEL, CREATE, DELETE, DISMISS_QUESTION, EDIT, GET, PROMPT, RETURN, STOP, launches, request, until
 from test_connections import FAKE
 from test_mcp import ASK_USER, LIST_AGENTS, Mcp, SEND
 from test_office_coffee import NAME, TABLE, open_feed, tab
@@ -16,6 +18,7 @@ from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at
 from test_office_tools import select_theme
 from test_office_ui import tap, tooltip, windows
 from test_reload import publish, wait_for
+from test_unsent_steer import KEPT, inputs, steer
 
 FAILED_TURN = b"Fail this Office turn"
 DELAYED_FAILURE = b"Wait before failing this Office turn"
@@ -327,6 +330,90 @@ def test_substitute_persistence(open_office):
         assert client.agents(observer)[low]["state"] != "away"
 
 
+def test_waiting_messages(open_office):
+    """The CLI exits while Pi has a text of the user and a message of another agent in its queue."""
+    with open_office() as office:
+        build = office.build
+        boss = hire(build, b"Lead", HARNESSES["pi"])
+        member = hire(build, b"Member", HARNESSES["pi"], boss)
+        client = Mcp(build, 0, "pi")
+        assert request(build, PROMPT, member, prompt=HOLD).ok
+        until(lambda: b"Partial answer" in request(build, GET, member).transcript, "held turn")
+        steer(build, member, KEPT)
+        client.tool(SEND, {"agent_id": member, "message": KEPT})
+        until(lambda: [kind for kind, _ in inputs(build, 1)] == ["prompt", "steer", "steer"], "two steers")
+        os.kill(int(launches(build)[1].split()[1]), signal.SIGKILL)
+        away(client, boss, member, "CLI exited")
+
+        def notices():
+            return [text for _, text in inputs(build, 0) if "Clanker could not deliver message" in text]
+
+        until(notices, "delivery notice")
+        assert request(build, GET, member, take_unsent=1).unsent == KEPT.encode()
+        assert not request(build, GET, member, take_unsent=1).unsent
+        assert request(build, RETURN, member).ok
+        wait_ready(build, member)
+        assert request(build, PROMPT, member, prompt=b"After return").ok
+        until(lambda: b": After return" in request(build, GET, member).transcript, "answer after return")
+        wait_ready(build, member)
+        assert inputs(build, 2) == [["prompt", "After return"]]
+        assert len(notices()) == 1 and not request(build, GET, member).unsent
+
+
+def test_prompt_while_starting(open_office):
+    """A returned text stays saved while the next prompt waits for the CLI to start."""
+    newer = "Newer prompt"
+
+    def unsent(build, id):
+        return request(build, GET, id, take_unsent=1).unsent.decode()
+
+    with open_office() as office:
+        build = office.build
+        hold, release = build / "copilot-open-hold", build / "copilot-open-release"
+        folder = Path(office.env["XDG_STATE_HOME"]) / "clanker-office"
+
+        def saved(text):
+            def check():
+                texts = [path.read_text() for path in folder.glob(f"*/agent-{id}.unsent")]
+                return texts == ([text] if text else [])
+            until(check, f"saved text {text!r}")
+
+        hold.touch()
+        reply = request(build, CREATE, name=b"Starter", **HARNESSES["copilot"])
+        assert reply.ok, reply.status
+        id = reply.id
+        steer(build, id, KEPT)
+        saved(KEPT)
+        assert request(build, STOP, id).ok
+        steer(build, id, newer)
+        saved(f"{KEPT}\n\n{newer}")
+        release.touch()
+        until(lambda: f": {newer}".encode() in request(build, GET, id).transcript, "newer prompt sent")
+        wait_ready(build, id)
+        saved(KEPT)
+        assert unsent(build, id) == KEPT
+        saved("")
+
+        # A chat that takes the returned text leaves the waiting prompt in the file.
+        reply = request(build, CREATE, name=b"Second", **HARNESSES["copilot"])
+        assert reply.ok, reply.status
+        id = reply.id
+        steer(build, id, KEPT)
+        assert request(build, STOP, id).ok
+        steer(build, id, newer)
+        saved(f"{KEPT}\n\n{newer}")
+        assert unsent(build, id) == KEPT
+        saved(newer)
+        assert request(build, STOP, id).ok
+        assert unsent(build, id) == newer
+        steer(build, id, KEPT)
+        assert request(build, STOP, id).ok
+        steer(build, id, newer)
+    with open_office() as office:
+        assert unsent(office.build, id) == f"{KEPT}\n\n{newer}"
+        assert not unsent(office.build, id)
+
+
 def test_timed_return(open_office):
     with open_office() as office:
         build = office.build
@@ -442,6 +529,10 @@ def main():
         test_reporting(open_office)
     with office_window(setup=setup) as open_office:
         test_substitute_persistence(open_office)
+    with office_window(setup=setup) as open_office:
+        test_waiting_messages(open_office)
+    with office_window(setup=setup) as open_office:
+        test_prompt_while_starting(open_office)
     with office_window(setup=setup) as open_office:
         test_timed_return(open_office)
     with office_window(setup=setup) as open_office:
