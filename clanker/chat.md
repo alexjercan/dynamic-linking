@@ -13,6 +13,13 @@ input. For an interactive command terminal, use `nix develop --command
 fish`, run `make` and `./build/linker`, then type the registration commands.
 The loader itself starts empty. Run `make chat-register` in the development
 shell to print the Agents registration command, then paste it into the loader.
+Run the loader in the source checkout. Its registration command uses GNU Make
+and `flock`, both available in the Linux development shell. Each save rebuilds
+the affected objects and links a fresh module. A compiler error leaves the
+last working module active.
+After restoring a source or header with its original timestamp, run `touch`
+on the file so Make rebuilds the affected objects. Pass custom compiler flags
+to `make run-clanker` or set `MAKEFLAGS` before starting an interactive loader.
 
 The Agents module owns the registry inside Clanker and launches each provider
 CLI as a child process. The development shell provides the CLIs from

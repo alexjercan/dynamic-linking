@@ -31,7 +31,7 @@
         ...
       }: let
         clankerShell = pkgs.mkShell.override {stdenv = pkgs.llvmPackages.stdenv;};
-        clankerTools = [pkgs.pkg-config pkgs.xdotool];
+        clankerTools = [pkgs.pkg-config pkgs.xdotool] ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
         clankerLibraries = [pkgs.raylib pkgs.glfw pkgs.json_c pkgs.curl pkgs.openssl pkgs.llhttp pkgs.md4c pkgs.stb pkgs.libwebp pkgs.glib pkgs.mpv-unwrapped];
         # GitHub runners do not have the NixOS /run/opengl-driver mount.
         headlessGraphics = {

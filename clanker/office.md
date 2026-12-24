@@ -37,7 +37,10 @@ repository. The module reads the folder from `CLANKER_OFFICE_FOLDER`. It shows
 an error if the variable is not set.
 
 `make office-register` prints the registration command for a loader that
-already runs.
+already runs in the source checkout. On Linux, the development shell provides
+GNU Make and `flock`. The loader reuses the same object files as `make office`
+and shares the common objects with Clanker. When both modules reload, one waits
+for the other to finish its build.
 
 ## Room
 

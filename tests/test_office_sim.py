@@ -325,8 +325,7 @@ def office_window(setup=None):
         env.pop("WAYLAND_DISPLAY", None)
         if setup:
             setup(work, env)
-        register = subprocess.check_output(["make", "-s", "office-register"], cwd=work, text=True)
-        register = register.replace("register modules/office/office.c ", f"register {MODULE} modules/office/office.c ")
+        register = subprocess.check_output(["make", "-s", "office-register", f"OFFICE_ENTRY={MODULE}"], cwd=work, text=True)
         log, state = work / "office.log", work / "build/office-sim.json"
 
         @contextmanager

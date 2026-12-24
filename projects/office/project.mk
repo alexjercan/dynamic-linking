@@ -8,8 +8,8 @@ run-office: all
 
 office: build/office
 
-build/office: projects/office/main.c $(LOADER_HDR) modules/office/office.h modules/office/office_map.h modules/agent/platform.h build/office.so Makefile projects/office/project.mk
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:office.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
+build/office: build/obj/projects/office/main.o build/office.so build/obj/link.flags Makefile projects/office/project.mk
+	$(CC) $(LINK_FLAGS) $< -o $@ -Lbuild -l:office.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
 
 office-appimage:
 	mkdir -p build

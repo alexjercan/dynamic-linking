@@ -8,8 +8,8 @@ run-clanker: all $(BROWSER_HOST) $(EXTENSIONS)
 
 clanker: build/clanker $(BROWSER_HOST) $(EXTENSIONS)
 
-build/clanker: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile projects/clanker/project.mk
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
+build/clanker: build/obj/projects/clanker/main.o build/agents.so build/obj/link.flags Makefile projects/clanker/project.mk
+	$(CC) $(LINK_FLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
 
 clanker-appimage:
 	mkdir -p build
@@ -39,5 +39,5 @@ build/windows/clanker-res.o: projects/clanker/windows.rc projects/clanker/window
 	mkdir -p build/windows
 	$(WINDOWS_RC) $< $@
 
-$(WINDOWS_BIN)/clanker.exe: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h $(WINDOWS_BIN)/agents.dll build/windows/clanker-res.o Makefile projects/clanker/project.mk
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) -mwindows $< build/windows/clanker-res.o -o $@ -Lbuild/windows -lagents $(RAYLIB_LIBS)
+$(WINDOWS_BIN)/clanker.exe: build/windows/obj/projects/clanker/main.o $(WINDOWS_BIN)/agents.dll build/windows/clanker-res.o build/windows/obj/link.flags Makefile projects/clanker/project.mk
+	$(CC) $(LINK_FLAGS) -mwindows $< build/windows/clanker-res.o -o $@ -Lbuild/windows -lagents $(RAYLIB_LIBS)

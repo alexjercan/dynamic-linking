@@ -100,6 +100,17 @@ job fails. Build the unsigned archives locally:
 make extension-zips
 ```
 
+Build the Linux apps and loader from the source checkout:
+
+```fish
+nix develop .#ci --command make -j4 all clanker office
+```
+
+GNU Make stores per-source objects and header dependencies under `build/obj`.
+Clanker and Office reuse the objects they have in common. Use `-j` to set the
+number of parallel build jobs. Windows builds use `build/windows/obj` with
+their own compiler flags.
+
 Run the Linux regressions locally without installing agent CLIs:
 
 ```fish

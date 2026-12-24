@@ -25,7 +25,7 @@ os.environ["PULSE_SERVER"] = f"unix:{USER_HOME.name}/no-pulse"
 
 def copy_loader(work):
     for name in ("Makefile", "src/main.c", "src/module.h", "src/ui.h", "src/command.h",
-                 "src/command_parse.h", "vendor/aids.h", "assets/Iosevka-Term.ttf"):
+                 "src/command_parse.h", "vendor/aids.h", "assets/Iosevka-Term.ttf", "projects/reload-module.sh"):
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)

@@ -42,6 +42,14 @@ def test_map(work):
     subprocess.run([program], check=True)
 
 
+def objects(work):
+    return {path: path.stat().st_mtime_ns for path in (work / "build/obj").rglob("*.o")}
+
+
+def changed_objects(work, before):
+    return {path for path, stamp in objects(work).items() if before.get(path) != stamp}
+
+
 def test_window(work, display):
     env = os.environ | {"DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11",
                         "LIBGL_ALWAYS_SOFTWARE": "1", "CLANKER_OFFICE_FOLDER": str(work),
@@ -97,22 +105,50 @@ def test_window(work, display):
                            env=env, check=True, timeout=5)
 
             source = work / OFFICE
+            before = objects(work)
             publish(source, source.read_text() + "\n// reload\n")
             active = wait_for(app, log, f"{OFFICE}: Activated generation 2", start)
             assert "Clicked" not in log.read_text(errors="replace")[start:]
             assert "OFFICE: Kept the office state at 0.00" not in log.read_text(errors="replace")
             wait_for(app, log, "OFFICE: Kept the office state at", start)
             wait_for(app, log, "OFFICE: Loaded", active)
+            assert changed_objects(work, before) == {work / "build/obj" / Path(OFFICE).with_suffix(".o")}
 
             # New art reloads the module too. A missing image is an error.
             image = work / "assets/office/plant.png"
+            objects_before_art = objects(work)
             shutil.copyfile(work / "assets/office/lamp.png", image)
             active = wait_for(app, log, f"{OFFICE}: Activated generation 3", active)
             wait_for(app, log, "OFFICE: Loaded", active)
             shutil.copyfile(work / "assets/office/clock.png", image)
-            wait_for(app, log, "OFFICE: Missing image or wrong size: assets/office/plant.png", active)
+            missing = wait_for(app, log, "OFFICE: Missing image or wrong size: assets/office/plant.png", active)
             shutil.copyfile(ROOT / "assets/office/plant.png", image)
-            wait_for(app, log, "OFFICE: Loaded", active + 1)
+            active = wait_for(app, log, "OFFICE: Loaded", missing)
+            assert not changed_objects(work, objects_before_art)
+
+            # A compiler error leaves Office live. Correcting a shared header
+            # recompiles its consumers without recompiling unrelated objects.
+            header = Path("modules/office/office_theme.h")
+            original = (work / header).read_text()
+            before = objects(work)
+            users = {path for path in before if str(header) in path.with_suffix(".d").read_text()}
+            assert 1 < len(users) < len(before)
+            publish(work / header, original + "\n#error intentional Office reload failure\n")
+            failure = wait_for(app, log, "Build failed for generation", active)
+            assert "intentional Office reload failure" in log.read_text(errors="replace")[active:failure]
+            send(app, "status\n")
+            failure = wait_for(app, log, f"{OFFICE}: build failed (module running)", failure)
+            publish(work / header, original)
+            wait_for(app, log, "OFFICE: Loaded", failure)
+            assert changed_objects(work, before) == users
+
+            # Recreate the object and generation directories after a clean.
+            start = len(log.read_text(errors="replace"))
+            (work / "build").rename(work / "old-build")
+            publish(source, source.read_text() + "\n// reload after a clean\n")
+            active = wait_for(app, log, f"{OFFICE}: Activated generation", start)
+            wait_for(app, log, "OFFICE: Loaded", active)
+            assert (work / "build/obj" / Path(OFFICE).with_suffix(".o")).stat().st_size
             send(app, f"unregister {OFFICE}\n")
             wait_for(app, log, f"{OFFICE}: Unregistered")
             assert app.poll() is None
