@@ -291,6 +291,12 @@ change its status, or delete it. Clanker asks for confirmation before deleting
 a task and all its descendants. A completed or cancelled task, and each task
 below it, takes no new subtasks. The form shows the error and keeps your text.
 
+The check box left of the **+** button in the header hides completed tasks and
+all tasks below them, in all projects. Click it again to show them. A line
+through the box means that they are hidden. The filter changes only the sidebar:
+the tasks, the counter, and the agents' tools stay the same. A restart or a
+module reload turns it off.
+
 The counter and progress bar count leaf tasks only. A parent has its own
 status, even when every descendant is completed. Tasks, their order, and
 expansion states are saved in the project. Humans and agents see the same

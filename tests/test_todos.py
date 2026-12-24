@@ -17,6 +17,7 @@ from test_workspace import CONFIGS, start, state_file
 
 
 SCREENSHOT_ENV = "CLANKER_TODO_SCREENSHOTS"
+FILTER_X = 879  # Left of the plus in the To-dos header.
 REFUSED = "below a completed or cancelled to-do"
 
 
@@ -120,6 +121,32 @@ def test_todos(work, display, state_home):
         until(lambda: disk()["tasks"][0]["collapsed"], "collapse a task subtree")
         click(639, 271)
         until(lambda: not disk()["tasks"][0]["collapsed"], "expand a task subtree")
+
+        # The filter hides a completed task and its subtasks. The rows below move up.
+        shipped = create(root, "Shipped", status="blocked")
+        create(root, "Below shipped", parent_id=shipped, status="blocked")
+        later = create(root, "Later", status="blocked")
+        create(root, "Below later", parent_id=later, status="cancelled")
+        root.tool(TODO_UPDATE, {"id": shipped, "status": "completed"})
+        before = listed(root)
+
+        def collapsed(id):
+            return next(task for task in disk()["tasks"] if task["id"] == id)["collapsed"]
+
+        click(FILTER_X, 232)
+        frames(build)
+        if folder := os.environ.get(SCREENSHOT_ENV):
+            subprocess.run(["import", "-window", window, os.path.join(folder, "todo-filter.png")], env=env, check=True, timeout=10)
+        click(639, 349)  # Leaf and Shipped are hidden, so Later follows Branch.
+        until(lambda: collapsed(later), "collapse the row after the hidden ones")
+        assert not collapsed(shipped) and not disk()["collapsed"] and listed(root) == before
+        click(FILTER_X, 232)
+        frames(build)
+        click(639, 388)
+        until(lambda: collapsed(shipped), "the completed task is back in its row")
+        assert listed(root) == before
+        for id in (shipped, later):
+            root.tool(TODO_DELETE, {"id": id, "recursive": True})
 
         click(929, 271)  # Open Edit directly.
         key("ctrl+a")

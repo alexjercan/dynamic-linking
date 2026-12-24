@@ -336,6 +336,9 @@ tools at once.
 - Click a row to change its title, status, agent, or description. **Save** sends
   only the fields that you changed, so it keeps the changes of the agents.
 - Click the box of a row to complete the to-do, or to open it again.
+- **Hide completed** removes completed to-dos, and each to-do below them, from the
+  list. **Show completed** brings them back. The to-dos do not change, and the
+  count in the header still includes them. A module reload turns the filter off.
 - **Delete...** asks first. It also deletes the subtasks.
 - Unsaved text stays when the window closes. A module reload loses it.
 

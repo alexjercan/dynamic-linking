@@ -22,6 +22,8 @@
 #define TODO_RECURSIVE "recursive"
 #define TODO_TITLE_MAX 256 // UTF-8 bytes.
 #define TODO_LIMIT 512
+#define TODO_HIDE_LABEL "Hide completed"
+#define TODO_SHOW_LABEL "Show completed"
 
 typedef enum { TODO_PENDING, TODO_IN_PROGRESS, TODO_COMPLETED, TODO_BLOCKED, TODO_CANCELLED, TODO_STATUS_COUNT } Todo_Status;
 typedef enum { TODO_CREATE, TODO_CLAIM, TODO_UPDATE, TODO_DELETE, TODO_TOGGLE_TASK, TODO_TOGGLE_SECTION } Todo_Operation;
@@ -62,6 +64,8 @@ bool todo_parse_status(const char *, Todo_Status *);
 const char *todo_description(const Todo *);
 const Todo *todo_find(const Todo_Tree *, uint32_t id);
 const Todo *todo_next(const Todo_Tree *, const Todo *, bool skip_children);
+/* The same walk for a list on the screen. With hide_completed, it leaves out completed tasks and all tasks below them. */
+const Todo *todo_next_shown(const Todo_Tree *, const Todo *, bool skip_children, bool hide_completed);
 /* Choose the next task for an idle agent: its own pending work first, then unassigned work if allowed. */
 uint32_t todo_claim_candidate(const Todo_Tree *, uint32_t agent, bool unassigned);
 bool todo_clone(Todo_Tree *out, const Todo_Tree *source);

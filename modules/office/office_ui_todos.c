@@ -12,6 +12,8 @@
 #define ASSIGNEE_LIST_COLUMNS 3  // Of the choices in the form.
 #define NOBODY "Nobody"
 #define NO_MEMORY "Not enough memory for the description."
+#define EMPTY "The board is empty."
+#define ALL_HIDDEN "All to-dos are completed."
 #define UNSAVED "Save or discard your changes first."
 
 typedef struct {
@@ -30,6 +32,8 @@ static struct {
     Fields saved, form;  // saved is what the form started from.
     Editor title, description;
 } board;
+
+static bool hide_completed;  // Not in board: the filter stays when the form changes.
 
 void office_todos_unload(void) {
     aids_string_builder_free(&board.saved.description);
@@ -119,13 +123,32 @@ static Color status_color(Todo_Status status) {
     return colors[status];
 }
 
+static bool listed(const Todo_Tree *tree, uint32_t id) {
+    const Todo *todo = NULL;
+    while ((todo = todo_next_shown(tree, todo, false, hide_completed)) != NULL && todo->id != id) {}
+    return todo != NULL;
+}
+
+static void toggle_filter(const Todo_Tree *tree) {
+    hide_completed = !hide_completed;
+    bool loses_selection = hide_completed && board.selected && !listed(tree, board.selected);
+    if (loses_selection && changed()) {
+        hide_completed = false;
+        office_window_say(UNSAVED);
+        return;
+    }
+    if (loses_selection) show(0);
+    board.scroll = 0;
+    office_window_say(NULL);
+}
+
 static void draw_list(const Office_Window *window, const Todo_Tree *tree, Rectangle area) {
     static const char *const marks[TODO_STATUS_COUNT] = {
         [TODO_PENDING] = "[ ]", [TODO_IN_PROGRESS] = "[~]", [TODO_COMPLETED] = "[x]", [TODO_BLOCKED] = "[!]", [TODO_CANCELLED] = "[-]",
     };
     const Todo *order[TODO_LIMIT];
     int count = 0, selected = -1, cell = window->ui->editing.cell_width;
-    for (const Todo *todo = NULL; (todo = todo_next(tree, todo, false)) != NULL && count < TODO_LIMIT;) {
+    for (const Todo *todo = NULL; (todo = todo_next_shown(tree, todo, false, hide_completed)) != NULL && count < TODO_LIMIT;) {
         if (!board.creating && todo->id == board.selected) selected = count;
         order[count++] = todo;
     }
@@ -135,7 +158,7 @@ static void draw_list(const Office_Window *window, const Todo_Tree *tree, Rectan
     if (count == 0) {
         Rectangle row = office_window_row(&list, 0);
         row.x += cell;
-        office_window_text(window, "The board is empty.", row, office_theme()->muted);
+        office_window_text(window, tree->first ? ALL_HIDDEN : EMPTY, row, office_theme()->muted);
     }
     uint32_t toggled = 0;
     for (int i = list.first; i < list.end; ++i) {
@@ -307,7 +330,10 @@ void office_todos_update(const Office_Window *window, Rectangle header, Rectangl
         if (changed()) office_window_say(UNSAVED);
         else start_new(0);
     }
-    float x = add.x + add.width + 2 * OFFICE_WINDOW_GAP;
+    const char *filter = hide_completed ? TODO_SHOW_LABEL : TODO_HIDE_LABEL;
+    Rectangle toggle = {add.x + add.width + OFFICE_WINDOW_GAP, header.y, office_ui_button_width(window->ui, filter), header.height};
+    if (office_window_button(window, filter, toggle, true, OFFICE_BUTTON_PLAIN)) toggle_filter(tree);
+    float x = toggle.x + toggle.width + 2 * OFFICE_WINDOW_GAP;
     office_window_text(window, TextFormat("%u of %u done", tree->completed, tree->leaves),
                        (Rectangle){x, header.y, header.x + header.width - x, header.height}, office_theme()->heading);
     Rectangle left = {body.x, body.y, (int)(body.width * LIST_PERCENT / 100), body.height};

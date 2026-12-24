@@ -4491,10 +4491,16 @@ static void open_todo_editor(uint32_t ns, uint32_t id, uint32_t parent) {
     todo_editor.title_edit = (Editor){.focused = true, .caret = end, .anchor = end, .blink_start = GetTime()};
 }
 
+static bool hide_completed_todos;
+
+static const Todo *sidebar_todo_next(const Todo_Tree *tree, const Todo *task) {
+    return todo_next_shown(tree, task, task && task->collapsed, hide_completed_todos);
+}
+
 static int todo_sidebar_count(const Todo_Tree *tree) {
     if (!tree) return 0;
     int count = 1;
-    if (!tree->collapsed) for (const Todo *t = todo_next(tree, NULL, false); t; t = todo_next(tree, t, t->collapsed)) ++count;
+    if (!tree->collapsed) for (const Todo *t = sidebar_todo_next(tree, NULL); t; t = sidebar_todo_next(tree, t)) ++count;
     return count;
 }
 
@@ -4533,29 +4539,44 @@ static void draw_todo_plus(Rectangle plus, bool hover) {
           (int)(plus.y + plus.height / 2), LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.muted);
 }
 
-static void draw_todo_header(const Todo_Tree *tree, uint32_t ns, int left, int width, int y, bool enabled) {
+/* A completed box. The line through it means that these to-dos are hidden. */
+static void draw_todo_filter(Rectangle box, bool hover) {
+    int x = (int)(box.x + box.width / 2), cy = (int)(box.y + box.height / 2);
+    if (hover) DrawRectangleRec(box, clanker_gruber.surface);
+    draw_todo_status(TODO_COMPLETED, x, cy);
+    if (hide_completed_todos) DrawLine(x - 8, cy + 8, x + 8, cy - 8, clanker_gruber.accent);
+}
+
+static Agent_Tooltip draw_todo_header(const Todo_Tree *tree, uint32_t ns, int left, int width, int y, bool enabled) {
     int indent = SIDEBAR_FOLDER_INDENT, cy = y + SIDEBAR_ROW_HEIGHT / 2;
     Rectangle row = {left + indent, y, width - indent, SIDEBAR_ROW_HEIGHT};
     Rectangle plus = todo_add_button(sidebar_dots(left + width, cy));
-    bool hover = control_hover(row, enabled), add = control_hover(plus, enabled);
+    Rectangle filter = todo_add_button(plus);
+    bool hover = control_hover(row, enabled), add = control_hover(plus, enabled), filters = control_hover(filter, enabled);
     if (hover) DrawRectangleRec(row, clanker_gruber.hover);
     draw_tool_chevron(left + indent + 10, cy, !tree->collapsed);
     draw_tool_icon(TOOL_TODO, left + indent + 29, cy);
     const char *count = TextFormat("%u/%u", tree->completed, tree->leaves);
-    int count_x = (int)plus.x - text_width(count, SMALL_TEXT_SIZE) - 6;
+    int count_x = (int)filter.x - text_width(count, SMALL_TEXT_SIZE) - 6;
     fitted_label("To-dos", left + indent + 42, cy, count_x - left - indent - 48, SMALL_TEXT_SIZE, clanker_gruber.text);
     label(count, count_x, cy, SMALL_TEXT_SIZE, clanker_gruber.muted);
+    draw_todo_filter(filter, filters);
     draw_todo_plus(plus, add);
     int bar_width = width - indent - 7;
     DrawRectangle(left + indent + 3, y + SIDEBAR_ROW_HEIGHT - 2, bar_width, 2, tool_rule);
     if (tree->leaves) DrawRectangle(left + indent + 3, y + SIDEBAR_ROW_HEIGHT - 2,
                                    bar_width * (int)tree->completed / (int)tree->leaves, 2, green_color);
+    const char *tip = hide_completed_todos ? TODO_SHOW_LABEL : TODO_HIDE_LABEL;
     if (click(add)) open_todo_editor(ns, 0, 0);
+    else if (click(filters)) hide_completed_todos = !hide_completed_todos;
     else if (click(hover)) queue_todo(ns, (Todo_Change){.op = TODO_TOGGLE_SECTION}, false);
+    return filters ? (Agent_Tooltip){.text = tip, .y = y} : (Agent_Tooltip){0};
 }
 
-static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int width, int y, int step, bool enabled) {
+static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, const Todo_Tree *tree, int left, int width, int y, int step, bool enabled) {
     int cy = y + SIDEBAR_ROW_HEIGHT / 2, size = SMALL_TEXT_SIZE;
+    const Todo *child = task->child ? todo_next_shown(tree, task, false, hide_completed_todos) : NULL;
+    bool expands = child && child->parent_id == task->id;
     Rectangle dots = sidebar_dots(left + width, cy), plus = todo_add_button(dots);
     const char *progress = task->child ? TextFormat("%u/%u", task->completed, task->leaves) : NULL;
     const char *id = TextFormat("#%" PRIu32, task->id);
@@ -4566,12 +4587,12 @@ static Agent_Tooltip draw_todo_row(const Todo *task, uint32_t ns, int left, int 
         clamp(inset_limit, 0, clamp(width - SIDEBAR_TREE_MIN_CONTENT, 0, width) / 2));
     Rectangle row = {left + inset, y, width - inset, SIDEBAR_ROW_HEIGHT};
     Rectangle arrow = {row.x, y, SIDEBAR_CHEVRON_WIDTH, SIDEBAR_ROW_HEIGHT};
-    bool hover = control_hover(row, enabled), arrow_hover = task->child && control_hover(arrow, enabled);
+    bool hover = control_hover(row, enabled), arrow_hover = expands && control_hover(arrow, enabled);
     bool dots_hover = control_hover(dots, enabled), add_hover = control_hover(plus, enabled);
     if (hover) DrawRectangleRec(row, clanker_gruber.hover);
     for (int guide = SIDEBAR_FOLDER_INDENT + 4; guide < inset; guide += step)
         DrawLine(left + guide, y - SIDEBAR_ROW_GAP / 2, left + guide, y + SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP / 2, tool_rule);
-    if (task->child) draw_tool_chevron((int)arrow.x + 10, cy, !task->collapsed);
+    if (expands) draw_tool_chevron((int)arrow.x + 10, cy, !task->collapsed);
     int icon_x = (int)arrow.x + SIDEBAR_CHEVRON_WIDTH + 7, id_x = icon_x + 13;
     draw_todo_status(task->status, icon_x, cy);
     if (progress) label(progress, progress_x, cy, size, clanker_gruber.muted);
@@ -4696,13 +4717,16 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
         }
         const Todo_Tree *todos = agent_namespaces_todos(manager, ns);
         if (!todos || item >= end) continue;
-        if (item >= first) draw_todo_header(todos, ns, left, width, list_y + (item - first) * stride, enabled);
+        if (item >= first) {
+            Agent_Tooltip header = draw_todo_header(todos, ns, left, width, list_y + (item - first) * stride, enabled);
+            if (header.text) tip = header;
+        }
         ++item;
         if (todos->collapsed) continue;
         int todo_step = narrow ? SIDEBAR_TREE_STEP_NARROW : SIDEBAR_TREE_STEP;
-        for (const Todo *t = todo_next(todos, NULL, false); t && item < end; t = todo_next(todos, t, t->collapsed), ++item) {
+        for (const Todo *t = sidebar_todo_next(todos, NULL); t && item < end; t = sidebar_todo_next(todos, t), ++item) {
             if (item < first) continue;
-            Agent_Tooltip task_tip = draw_todo_row(t, ns, left, width, list_y + (item - first) * stride, todo_step, enabled);
+            Agent_Tooltip task_tip = draw_todo_row(t, ns, todos, left, width, list_y + (item - first) * stride, todo_step, enabled);
             if (task_tip.task) tip = task_tip;
         }
     }

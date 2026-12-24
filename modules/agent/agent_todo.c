@@ -57,6 +57,12 @@ const Todo *todo_next(const Todo_Tree *tree, const Todo *task, bool skip_childre
     return task ? todo_find(tree, task->sibling) : NULL;
 }
 
+const Todo *todo_next_shown(const Todo_Tree *tree, const Todo *task, bool skip_children, bool hide_completed) {
+    task = todo_next(tree, task, skip_children);
+    while (hide_completed && task && task->status == TODO_COMPLETED) task = todo_next(tree, task, true);
+    return task;
+}
+
 // An agent can claim unassigned work and work that is already assigned to it.
 static bool claimable(const Todo_Tree *tree, const Todo *task, uint32_t agent) {
     if ((task->assigned_to && task->assigned_to != agent) || task->status != TODO_PENDING || task->child) return false;

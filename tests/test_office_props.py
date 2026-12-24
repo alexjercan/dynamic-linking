@@ -11,8 +11,8 @@ import zlib
 
 from test_chat import GET, LIST, RESET, request, until
 from test_mcp import (
-    ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, PREVIEW_FILE, TODO_CREATE, TODO_GET,
-    TODO_LIST, TODO_UPDATE, Mcp, launches,
+    ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, PREVIEW_FILE, TODO_CREATE, TODO_DELETE,
+    TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
 )
 from test_office_sim import MODULE, hire, office_window
 from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at, colors, open_clock, settings
@@ -160,6 +160,53 @@ def test_whiteboard(office, ada, client):
     until(lambda: not tasks(client), "deleted with the subtask")
     client.tool(TODO_CREATE, {"title": "From an agent"})
     shown(office, "to-do of an agent", lambda state: controls(state, "To-do", "From an agent"))
+    close(office)
+
+
+def test_filter(office, client):
+    """The filter changes only the list on the whiteboard, not the to-dos."""
+    def create(title, **fields):
+        return client.tool(TODO_CREATE, {"title": title, **fields})["id"]
+
+    shipped = create("Shipped", status="blocked")
+    create("Below shipped", parent_id=shipped, status="blocked")
+    client.tool(TODO_UPDATE, {"id": shipped, "status": "completed"})
+    dropped, last = create("Dropped", status="cancelled"), create("Last one", status="blocked")
+    before = client.tool(TODO_LIST, {})["tasks"]
+
+    def rows(state):
+        return {control["item"] for control in controls(state, "To-do")}
+
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    # The filter does not drop the text of a to-do that it hides.
+    press(office, "To-do", "Shipped")
+    write(office, "Title", "Shipped today")
+    press(office, "Hide completed")
+    state = shown(office, "unsaved text", lambda state: "Save or discard" in state["notice"])
+    assert controls(state, "Hide completed") and "Shipped" in rows(state)
+    press(office, "Discard")
+    press(office, "Hide completed")
+    state = shown(office, "hidden to-dos", lambda state: controls(state, "Show completed"))
+    state = shown(office, "rows without completed to-dos", lambda state: "Shipped" not in rows(state))
+    assert "Below shipped" not in rows(state) and {"Dropped", "Last one"} <= rows(state)
+    assert not controls(state, "Title"), "the hidden to-do is no longer selected"
+    # The filter stays after a click on a row and after the window closes.
+    press(office, "To-do", "Last one")
+    shown(office, "form with the filter", lambda state: controls(state, "Title") and controls(state, "Show completed"))
+    close(office)
+    state = open_prop(office, WHITEBOARD, "Whiteboard")
+    assert controls(state, "Show completed") and "Shipped" not in rows(state)
+    office.screenshot("props-filter.png")
+    assert client.tool(TODO_LIST, {})["tasks"] == before
+    # A to-do that the user completes goes away, but its form stays.
+    press(office, "Mark", "Last one")
+    state = shown(office, "completed to-do", lambda state: "Last one" not in rows(state))
+    assert controls(state, "Title")
+    press(office, "Show completed")
+    shown(office, "all to-dos", lambda state: {"Shipped", "Below shipped", "Dropped", "Last one"} <= rows(state))
+    for id in (shipped, dropped, last):
+        client.tool(TODO_DELETE, {"id": id, "recursive": True})
+    shown(office, "deleted to-dos", lambda state: not {"Shipped", "Dropped", "Last one"} & rows(state))
     close(office)
 
 
@@ -379,6 +426,7 @@ def main():
                 for id in ids:
                     office.settled(id)
                 test_whiteboard(office, ids[0], clients[0])
+                test_filter(office, clients[0])
                 test_rack(office, clients)
                 test_printer(office, clients, folder)
                 test_danger(office, ids, clients)
