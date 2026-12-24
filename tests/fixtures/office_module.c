@@ -221,6 +221,7 @@ static void write_props(FILE *output) {
     json_object_object_add(json, "open", json_object_new_string(office_props_is_open() ? office_prop_name(props.kind) : ""));
     json_object_object_add(json, "notice", json_object_new_string(office_window_notice()));
     json_object_object_add(json, "detail", json_object_new_string(props.detail ? props.detail : ""));
+    json_object_object_add(json, "facts", json_object_new_string(props.facts ? props.facts : ""));
     json_object_object_add(json, "scroll", json_object_new_int(props.scroll));
     json_object_object_add(json, "image", json_object_new_int(props.image_width));
     unsigned char *pixels = NULL;

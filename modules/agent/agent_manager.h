@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 51u
+#define AGENT_MANAGER_STATE_VERSION 52u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -291,6 +291,8 @@ const char *agent_namespaces_background_action(Agent_Namespaces *, uint32_t ns, 
  * temporary files outside the project when they are gone from the disk. Returns false if add does, or if a record is not readable. */
 bool agent_namespaces_files(const Agent_Namespaces *, uint32_t ns, uint32_t agent,
                             bool (*add)(void *context, const char *path), void *context);
+/* Unix time in seconds at which the agent last presented this file, or zero. */
+int64_t agent_namespaces_file_time(const Agent_Namespaces *, uint32_t ns, uint32_t agent, const char *path);
 /* Remove a path from agent_namespaces_files until the agent presents it again. The file on the disk
  * and the conversation do not change. Returns NULL or an error. */
 const char *agent_namespaces_detach_file(Agent_Namespaces *, uint32_t ns, uint32_t agent, const char *path);

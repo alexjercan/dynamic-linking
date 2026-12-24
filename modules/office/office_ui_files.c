@@ -2,12 +2,14 @@
 
 #include "../agent/chat_file.h"
 #include "office_theme.h"
+#include "office_tool.h"
 
 #include <inttypes.h>
 #include <string.h>
 
 #define LIST_PERCENT 52
-#define OWNER_COLUMNS 10
+#define OWNER_COLUMNS 8
+#define FACTS_CAP 128
 #define DETACH "\u00d7 Detach"
 #define REFRESH_SECONDS 0.5
 #define OPEN_ERROR "Could not open the file in its default application."
@@ -15,6 +17,7 @@
 
 typedef struct {
     uint32_t agent;
+    int64_t presented;  // Unix time in seconds, or zero.
     char path[PATH_MAX];
 } Row;
 
@@ -26,6 +29,7 @@ static struct {
     int scroll;
     Editor viewer;
     const Chat_File *shown;
+    char facts[FACTS_CAP];
 } printer;
 
 void office_files_open(void) {
@@ -53,6 +57,39 @@ int office_files_scroll(void) {
 
 int office_files_image_width(void) {
     return printer.shown != NULL && printer.shown->texture.id ? printer.shown->width : 0;
+}
+
+const char *office_files_facts(void) {
+    return printer.shown != NULL ? printer.facts : NULL;
+}
+
+static const char *const kind_names[OFFICE_FILE_KIND_COUNT] = {
+    [OFFICE_FILE_OTHER] = "File", [OFFICE_FILE_WEB] = "Web page", [OFFICE_FILE_IMAGE] = "Image", [OFFICE_FILE_VIDEO] = "Video",
+    [OFFICE_FILE_AUDIO] = "Sound", [OFFICE_FILE_TEXT] = "Text", [OFFICE_FILE_PDF] = "PDF", [OFFICE_FILE_DATA] = "Data",
+    [OFFICE_FILE_CODE] = "Code", [OFFICE_FILE_ARCHIVE] = "Archive",
+};
+
+static Office_File_Kind file_kind(const char *path) {
+    static const struct { Office_File_Kind kind; const char *extensions; } known[] = {
+        {OFFICE_FILE_WEB, ".html;.htm;.xhtml"},
+        {OFFICE_FILE_IMAGE, ".svg;.ico;.avif"},
+        {OFFICE_FILE_AUDIO, ".wav;.mp3;.ogg;.flac;.m4a;.opus"},
+        {OFFICE_FILE_PDF, ".pdf"},
+        {OFFICE_FILE_DATA, ".json;.jsonl;.csv;.tsv;.toml;.yaml;.yml;.xml;.ini;.db;.sqlite;.xlsx;.ods"},
+        {OFFICE_FILE_ARCHIVE, ".zip;.tar;.gz;.tgz;.xz;.bz2;.zst;.7z;.rar;.xpi"},
+    };
+    const char *name = chat_file_name(path);
+    for (size_t i = 0; i < sizeof known / sizeof *known; ++i)
+        if (IsFileExtension(name, known[i].extensions)) return known[i].kind;
+    switch (chat_file_type(path)) {
+    case FILE_IMAGE: return OFFICE_FILE_IMAGE;
+    case FILE_VIDEO: return OFFICE_FILE_VIDEO;
+    case FILE_SOURCE: return OFFICE_FILE_CODE;
+    case FILE_TEXT:
+    case FILE_MARKDOWN: return OFFICE_FILE_TEXT;
+    case FILE_OTHER: break;
+    }
+    return OFFICE_FILE_OTHER;
 }
 
 typedef struct {
@@ -93,6 +130,10 @@ static void refresh(const Office_Window *window) {
         aids_array_init(&files, sizeof(Row));
         if (!agent_namespaces_files(window->spaces, window->folder, agent->id, add_path, &(Target){&files, agent->id}))
             office_window_say(TextFormat("Could not read the files of %s.", agent->name));
+        for (size_t f = 0; f < files.count; ++f) {
+            Row *row = (Row *)files.items + f;
+            row->presented = agent_namespaces_file_time(window->spaces, window->folder, agent->id, row->path);
+        }
         if (!add_newest(&files)) office_window_say(ALLOCATION_ERROR);
         aids_array_free(&files);
     }
@@ -122,7 +163,7 @@ static void draw_preview(const Office_Window *window, const Chat_File *file, Rec
     office_window_text(window, problem != NULL ? problem : "", (Rectangle){area.x, area.y, area.width, window->ui->editing.line_height}, office_theme()->muted);
 }
 
-static void draw_file(const Office_Window *window, const char *path, Rectangle area) {
+static void draw_file(const Office_Window *window, const char *path, int64_t presented, Rectangle area) {
     Office_UI *ui = window->ui;
     chat_file_request(path);
     const Chat_File *file = chat_file_find(path);
@@ -143,6 +184,11 @@ static void draw_file(const Office_Window *window, const char *path, Rectangle a
         office_window_text(window, size, (Rectangle){area.x, area.y, right - area.x, button}, office_theme()->muted);
     }
     float y = area.y + button + OFFICE_WINDOW_GAP;
+    char at[OFFICE_WINDOW_TIME_CAP];
+    office_window_time(at, presented, true);
+    snprintf(printer.facts, sizeof printer.facts, "%s%s%s", kind_names[file_kind(path)], *at ? ", presented " : "", at);
+    office_window_text(window, printer.facts, (Rectangle){area.x, y, area.width, line}, office_theme()->muted);
+    y += line + OFFICE_WINDOW_GAP;
     int height = office_ui_wrapped_height(ui, path, (int)area.width);
     if (height > 2 * line) height = 2 * line;
     BeginScissorMode((int)area.x, (int)y, (int)area.width, height);
@@ -177,10 +223,17 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
         Rectangle row = office_window_row(&list, i), button = office_window_cut_button(window, &row, DETACH);
         office_window_draw_row(window, row, i == selected);
         const char *name = chat_file_name(rows[i].path);
-        Rectangle owner = {row.x + row.width - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
+        int icon = office_ui_icon_size(window->ui);
+        window->file_icon(file_kind(rows[i].path), (Rectangle){row.x + cell, row.y + (int)(row.height - icon) / 2, icon, icon});
+        float left_edge = row.x + 2 * cell + icon;
+        Rectangle at = {row.x + row.width - (OFFICE_WINDOW_TIME_COLUMNS + 1) * cell, row.y, OFFICE_WINDOW_TIME_COLUMNS * cell, row.height};
+        Rectangle owner = {at.x - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
-        office_window_text(window, name, (Rectangle){row.x + cell, row.y, owner.x - row.x - 2 * cell, row.height}, color);
+        office_window_text(window, name, (Rectangle){left_edge, row.y, owner.x - left_edge - cell, row.height}, color);
         office_window_text(window, owner_name(window, rows[i].agent), owner, i == selected ? color : office_theme()->muted);
+        char presented[OFFICE_WINDOW_TIME_CAP];
+        office_window_time(presented, rows[i].presented, false);
+        office_window_text(window, presented, at, i == selected ? color : office_theme()->muted);
         if (office_window_row_button(window, DETACH, name, button)) detach = i;
         if (office_window_clicked(window, "File", name, row)) selected = i;
     }
@@ -196,5 +249,5 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
         printer.viewer = (Editor){0};
     }
     float x = left.x + left.width + 2 * OFFICE_WINDOW_GAP;
-    draw_file(window, printer.path, (Rectangle){x, body.y, body.x + body.width - x, body.height});
+    draw_file(window, printer.path, rows[selected].presented, (Rectangle){x, body.y, body.x + body.width - x, body.height});
 }

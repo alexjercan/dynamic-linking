@@ -595,13 +595,8 @@ static bool is_row(const Entry *entry) {
     return entry->kind >= ENTRY_CALL;
 }
 
-/* Pixel art keeps whole pixels. */
-static int icon_size(const Office_UI *ui) {
-    return OFFICE_ICON_SIZE * max_int(ui->editing.line_height / OFFICE_ICON_SIZE, 1);
-}
-
 static int row_height(const Office_UI *ui) {
-    return max_int(ui->editing.line_height, icon_size(ui)) + 2 * ui->border + 2 * CARD_GAP;
+    return max_int(ui->editing.line_height, office_ui_icon_size(ui)) + 2 * ui->border + 2 * CARD_GAP;
 }
 
 static int bar_height(const Office_UI *ui) {
@@ -1011,7 +1006,7 @@ typedef struct {
 /* A card with one line: caret, icon, label, target, facts, and state. Returns true for a click. */
 static bool draw_row(const Office_UI *ui, const Row *row, Rectangle view, int y, bool enabled) {
     const Office_Theme *theme = office_theme();
-    int cell = ui->editing.cell_width, line = ui->editing.line_height, height = row_height(ui), icon = icon_size(ui), cy = y + height / 2;
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, height = row_height(ui), icon = office_ui_icon_size(ui), cy = y + height / 2;
     Rectangle area = {view.x + row->indent * cell, y, view.width - row->indent * cell, height};
     Rectangle visible = GetCollisionRec(area, view);
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), visible);
@@ -1090,7 +1085,7 @@ static void open_file(const Entry *entry, size_t i) {
 /* The face, the name, the state, the place in the team, and the model of an agent. */
 static void draw_agent(const Office_UI *ui, const Office_Tool_Item *item, Rectangle area) {
     const Office_Theme *theme = office_theme();
-    int cell = ui->editing.cell_width, line = ui->editing.line_height, pad = ui->border + CARD_GAP, size = portrait_size(ui), icon = icon_size(ui);
+    int cell = ui->editing.cell_width, line = ui->editing.line_height, pad = ui->border + CARD_GAP, size = portrait_size(ui), icon = office_ui_icon_size(ui);
     office_ui_box(ui, area, item->self ? theme->border_active : theme->tool_border, theme->tool);
     int x = (int)area.x + pad, y = (int)area.y + pad, middle = (int)(area.y + area.height / 2);
     if (!chat.style.portrait(item->title, (Rectangle){x, middle - size / 2, size, size}))
@@ -1207,7 +1202,7 @@ static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, i
     DrawRectangle((int)area.x + b, y + height - b, (int)area.width - 2 * b, max_int(b / 2, 1), colors->border);
     int x = (int)area.x + pad, right = (int)(area.x + area.width) - pad, cy = y + height / 2;
     if (style->work) {
-        int size = portrait_size(ui), icon = icon_size(ui);
+        int size = portrait_size(ui), icon = office_ui_icon_size(ui);
         if (!style->portrait(entry->tool.target, (Rectangle){x, y + b, size, size}))
             style->icon(OFFICE_ICON_MEMO, (Rectangle){x + (size - icon) / 2, cy - icon / 2, icon, icon});
         x += size + cell;

@@ -785,6 +785,73 @@ def hourglass(sand, turned=False):
     return c
 
 
+def file_icons():
+    """The icons of the files at the printer, in the order of Office_File_Kind in office_ui_window.h."""
+    size = 16
+    icons = [Canvas(size, size) for _ in range(10)]
+    other, web, image, video, audio, text, pdf, data, code, archive = icons
+    for page in (other, text, pdf):
+        page.rect(3, 1, 10, 14, WHITE)
+        page.rect(10, 1, 3, 3, (0, 0, 0, 0))
+        page.rect(10, 1, 1, 3, STEEL)
+        page.rect(10, 3, 3, 1, STEEL)
+    for y, width in ((5, 6), (7, 6), (9, 4), (11, 6)):
+        text.rect(5, y, width, 1, BLUE)
+    pdf.rect(1, 6, 14, 7, RED)
+    for x, rows in ((3, ("###", "# #", "###", "#  ", "#  ")), (7, ("## ", "# #", "# #", "# #", "## ")), (11, ("###", "#  ", "## ", "#  ", "#  "))):
+        for y, row in enumerate(rows):
+            for step, pixel in enumerate(row):
+                if pixel == "#":
+                    pdf.dot(x + step, 7 + y, WHITE)
+    web.rect(1, 2, 14, 12, WHITE)
+    web.rect(1, 2, 14, 3, BLUE)
+    for x, color in ((2, RED), (4, YELLOW), (6, GREEN_LIGHT)):
+        web.dot(x, 3, color)
+    web.ellipse(4, 6, 8, 7, BLUE_LIGHT)
+    web.rect(4, 9, 8, 1, BLUE)
+    web.rect(7, 6, 2, 7, BLUE)
+    image.rect(1, 2, 14, 12, WHITE)
+    image.rect(2, 3, 12, 10, BLUE_LIGHT)
+    image.rect(10, 4, 3, 3, YELLOW)
+    for step in range(5):
+        image.rect(5 - step, 7 + step, 2 + 2 * step, 1, GREEN)
+    image.rect(9, 9, 3, 1, GREEN_DARK)
+    image.rect(8, 10, 6, 1, GREEN_DARK)
+    image.rect(2, 11, 12, 2, GREEN_DARK)
+    image.rect(1, 2, 1, 12, WHITE)
+    video.rect(1, 2, 14, 12, STEEL)
+    video.rect(4, 3, 8, 10, DARKER)
+    for y in (3, 6, 9, 12):
+        for x in (2, 13):
+            video.dot(x, y, DARKER)
+    for step, height in enumerate((7, 5, 3, 1)):
+        video.rect(6 + step, 5 + step, 1, height, WHITE)
+    audio.rect(5, 2, 8, 3, CYAN)
+    audio.rect(5, 2, 1, 10, CYAN)
+    audio.rect(12, 2, 1, 9, CYAN)
+    audio.ellipse(2, 10, 4, 4, CYAN)
+    audio.ellipse(9, 9, 4, 4, CYAN)
+    data.rect(1, 2, 14, 12, WHITE)
+    data.rect(1, 2, 14, 3, GREEN)
+    for y in (7, 10):
+        data.rect(1, y, 14, 1, STEEL)
+    for x in (5, 10):
+        data.rect(x, 5, 1, 9, STEEL)
+    code.rounded(1, 2, 14, 12, DARKER)
+    for step, inset in enumerate((2, 1, 0, 1, 2)):
+        code.rect(3 + inset, 6 + step, 2, 1, YELLOW)
+        code.rect(11 - inset, 6 + step, 2, 1, YELLOW)
+        code.dot(8 - (step > 2) + (step < 2), 6 + step, WHITE)
+    archive.rect(1, 3, 6, 3, WOOD)
+    archive.rect(1, 5, 14, 9, SAND)
+    for step in range(4):
+        archive.rect(8 + step % 2, 5 + step, 1, 1, DARK)
+    archive.rect(8, 9, 2, 3, STEEL_LIGHT)
+    for icon in icons:
+        icon.outline()
+    return sheet(icons)
+
+
 def tool_icons():
     """The icons of the tool calls, in the order of Office_Icon in office_tool.h."""
     size = 16
@@ -887,6 +954,7 @@ def assets():
         "coffee_table.png": coffee_table(),
         "box.png": box(),
         "tool_icons.png": tool_icons(),
+        "file_icons.png": file_icons(),
         "badges.png": sheet([badge("?"), badge("!"), *(speech(dots) for dots in (1, 2, 3)),
                              hourglass((1, 2, 3, 4)), hourglass((2, 3, 4, 5, 8, 9)), hourglass((4, 7, 8, 9)), hourglass((), turned=True)]),
     }

@@ -15,7 +15,7 @@ bool office_props_is_open(void);
 /* Free everything. Call before the graphics window closes. */
 void office_props_unload(void);
 /* Handle the input and draw. */
-void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim);
+void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim, Office_File_Icon file_icon);
 
 /* What the last frame showed, for tests. */
 typedef struct {
@@ -23,6 +23,7 @@ typedef struct {
     const char *detail;     // The output of the selected job, the text of the selected file, or the replies of a meeting. Can be NULL.
     int scroll;             // The first visible row of the text of the file.
     int image_width;        // Of the visible image, or zero.
+    const char *facts;      // The kind and time of the selected file, or the times of the selected job. Can be NULL.
 } Office_Props_Info;
 Office_Props_Info office_props_info(void);
 

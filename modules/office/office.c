@@ -78,6 +78,7 @@ typedef enum {
     TEXTURE_BADGES,
     TEXTURE_BOX,
     TEXTURE_TOOL_ICONS,
+    TEXTURE_FILE_ICONS,
     TEXTURE_PROPS,
     TEXTURE_EMPLOYEES = TEXTURE_PROPS + OFFICE_PROP_KIND_COUNT,
     TEXTURE_COUNT = TEXTURE_EMPLOYEES + EMPLOYEE_COUNT,
@@ -135,6 +136,7 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_BADGES] = {OFFICE_ASSETS "badges.png", 32, 32, BADGE_COUNT},
     [TEXTURE_BOX] = {OFFICE_ASSETS "box.png", 32, 32, 1},
     [TEXTURE_TOOL_ICONS] = {OFFICE_ASSETS "tool_icons.png", OFFICE_ICON_SIZE, OFFICE_ICON_SIZE, OFFICE_ICON_COUNT},
+    [TEXTURE_FILE_ICONS] = {OFFICE_ASSETS "file_icons.png", OFFICE_ICON_SIZE, OFFICE_ICON_SIZE, OFFICE_FILE_KIND_COUNT},
     [TEXTURE_PROPS + OFFICE_DESK] = {OFFICE_ASSETS "desk.png", 96, 64, 3},
     [TEXTURE_PROPS + OFFICE_WHITEBOARD] = {OFFICE_ASSETS "whiteboard.png", 128, 64, 1},
     [TEXTURE_PROPS + OFFICE_SERVER_RACK] = {OFFICE_ASSETS "server_rack.png", 64, 64, 4},
@@ -487,9 +489,17 @@ static void draw_portrait(uint32_t avatar, Rectangle area) {
     DrawTexturePro(textures[TEXTURE_EMPLOYEES + avatar - 1], source, area, (Vector2){0}, 0, WHITE);
 }
 
+static void draw_icon(int texture, int frame, Rectangle area) {
+    Rectangle source = {frame * OFFICE_ICON_SIZE, 0, OFFICE_ICON_SIZE, OFFICE_ICON_SIZE};
+    DrawTexturePro(textures[texture], source, area, (Vector2){0}, 0, WHITE);
+}
+
 static void draw_tool_icon(Office_Icon icon, Rectangle area) {
-    Rectangle source = {icon * OFFICE_ICON_SIZE, 0, OFFICE_ICON_SIZE, OFFICE_ICON_SIZE};
-    DrawTexturePro(textures[TEXTURE_TOOL_ICONS], source, area, (Vector2){0}, 0, WHITE);
+    draw_icon(TEXTURE_TOOL_ICONS, icon, area);
+}
+
+static void draw_file_icon(Office_File_Kind kind, Rectangle area) {
+    draw_icon(TEXTURE_FILE_ICONS, kind, area);
 }
 
 static const Office_Monitor_Host monitor_host = {OFFICE_RESOURCES, draw_portrait, draw_tool_icon};
@@ -720,7 +730,7 @@ static void update_office(float delta_seconds) {
     office_monitor_update(ui, state->spaces, &state->sim);
     office_clock_update(ui, state->spaces);
     office_coffee_tick(state->spaces, agent_namespaces_at(state->spaces, 0));
-    office_props_update(ui, state->spaces, &state->sim);
+    office_props_update(ui, state->spaces, &state->sim, draw_file_icon);
     gather();
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
     if (office_folder_is_open()) choose_folder(ui);  // Last, because it can replace the state.

@@ -5,11 +5,13 @@
 #include "office_theme.h"
 #include "office_tooltip.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define LIST_PERCENT 52
-#define OWNER_COLUMNS 10
+#define OWNER_COLUMNS 8
 #define DOT_SIZE 6
+#define TIMES_CAP 96
 #define STOP "Stop"
 #define DELETE "\u00d7 Delete"
 #define CUT_START "(The start of the output is not available.)\n"
@@ -30,6 +32,7 @@ static struct {
     Aids_String_Builder output;
     uint32_t output_agent, output_job;
     uint64_t revision;
+    char times[TIMES_CAP];
 } rack;
 
 void office_jobs_open(void) {
@@ -44,6 +47,10 @@ void office_jobs_close(void) {
 
 const char *office_jobs_output(void) {
     return rack.output_job ? builder_text(&rack.output) : NULL;
+}
+
+const char *office_jobs_times(void) {
+    return rack.output_job ? rack.times : NULL;
 }
 
 /* Active jobs first. The jobs of one agent are newest first. */
@@ -88,6 +95,15 @@ static const char *describe(const Row *row) {
         : TextFormat("#%u %s", row->view.id, progress(&row->view));
 }
 
+/* The start, and the end of a finished job. */
+static const char *times(const Background_Job_View *view) {
+    char start[OFFICE_WINDOW_TIME_CAP], end[OFFICE_WINDOW_TIME_CAP];
+    office_window_time(start, view->started_at, true);
+    if (!*start || office_job_active(view->state)) return *start ? TextFormat("Started %s", start) : "Not started";
+    office_window_time(end, view->ended_at, true);
+    return TextFormat("Started %s, ended %s", start, end);
+}
+
 static bool read_output(const Row *row) {
     if (rack.output_agent == row->agent->id && rack.output_job == row->view.id && rack.revision == row->view.output_revision) return true;
     if (rack.output_agent != row->agent->id || rack.output_job != row->view.id) {
@@ -106,7 +122,9 @@ static void draw_details(const Office_Window *window, const Row *row, Rectangle 
     Office_UI *ui = window->ui;
     int line = ui->editing.line_height, width = (int)area.width;
     office_window_text(window, TextFormat("%s, job %s", row->agent->name, describe(row)), (Rectangle){area.x, area.y, area.width, line}, office_theme()->heading);
-    float y = area.y + line, bottom = area.y + area.height;
+    snprintf(rack.times, sizeof rack.times, "%s", times(&row->view));
+    office_window_text(window, rack.times, (Rectangle){area.x, area.y + line, area.width, line}, office_theme()->muted);
+    float y = area.y + 2 * line, bottom = area.y + area.height;
     // A long command cannot hide the output.
     int height = office_ui_wrapped_height(ui, row->view.command, width), limit = (int)(area.height / 3);
     if (height > limit) height = limit / line * line;
@@ -151,11 +169,15 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
         bool running = office_job_active(job->view.state);
         office_window_draw_row(window, row, i == selected);
         DrawRectangle((int)row.x + cell / 2, (int)(row.y + (row.height - DOT_SIZE) / 2), DOT_SIZE, DOT_SIZE, job_color(&job->view));
+        Rectangle at = {row.x + row.width - (OFFICE_WINDOW_TIME_COLUMNS + 1) * cell, row.y, OFFICE_WINDOW_TIME_COLUMNS * cell, row.height};
         Rectangle owner = {row.x + 2 * cell, row.y, OWNER_COLUMNS * cell, row.height};
-        Rectangle text = {owner.x + owner.width + cell, row.y, row.x + row.width - owner.x - owner.width - 2 * cell, row.height};
+        Rectangle text = {owner.x + owner.width + cell, row.y, at.x - owner.x - owner.width - 2 * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
         office_window_text(window, job->agent->name, owner, i == selected ? color : office_theme()->muted);
         office_window_text(window, TextFormat("%s  %s", progress(&job->view), job->view.command), text, color);
+        char start[OFFICE_WINDOW_TIME_CAP];
+        office_window_time(start, job->view.started_at, false);
+        office_window_text(window, start, at, i == selected ? color : office_theme()->muted);
         // A job that already stops has no button.
         if ((!running || job->view.state == BACKGROUND_RUNNING) &&
             office_window_row_button(window, running ? STOP : DELETE, job->view.command, button)) act_on = job;

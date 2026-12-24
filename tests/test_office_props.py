@@ -24,6 +24,7 @@ from test_workspace import CONFIGS
 
 WHITEBOARD, RACK, PRINTER = POINTS["whiteboard"], POINTS["server rack"], (704, 80)
 PRESENTED, DAY = "presentedFiles", 24 * 60 * 60
+TIME = r"[A-Z][a-z]{2} \d\d, \d\d:\d\d"  # Such as "Dec 24, 14:32".
 DETACH, DELETE, STOP = "\u00d7 Detach", "\u00d7 Delete", "Stop"
 
 
@@ -222,11 +223,14 @@ def test_rack(office, clients):
     bob.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", "print('bob was here'); raise SystemExit(3)"]})
     # The active job is first and selected. Its output is live.
     shown(office, "live output", lambda state: len(controls(state, "Job")) == 2 and "late" in state["detail"])
+    assert re.fullmatch(f"Started {TIME}", props(office)["facts"]), props(office)
     office.screenshot("props-rack.png")
     finished = shown(office, "finished job", lambda state: controls(state, DELETE))
     assert len(controls(finished, STOP)) == 1
     tap(office, "Down")
-    shown(office, "job of the other agent", lambda state: "bob was here" in state["detail"] and "late" not in state["detail"])
+    state = shown(office, "job of the other agent", lambda state: "bob was here" in state["detail"] and "late" not in state["detail"])
+    assert re.fullmatch(f"Started {TIME}, ended {TIME}", state["facts"]), state
+    office.screenshot("props-rack-ended.png")
     press(office, DELETE)
     until(lambda: not bob.tool(BACKGROUND_LIST, {})["jobs"], "deleted job")
     press(office, STOP)
@@ -275,6 +279,27 @@ def drag_preview(office):
     shown(office, "jump to the end", lambda state: state["scroll"] == last)
     office.xdo("click", WHEEL_UP)
     shown(office, "wheel", lambda state: 0 < state["scroll"] < last)
+
+
+def file_kinds(office, ada, folder):
+    """The side panel names the type of the file and the time when the agent presented it."""
+    kinds = {"page.html": "Web page", "drawing.svg": "Image", "clip.mp4": "Video", "bell.wav": "Sound", "notes.txt": "Text",
+             "paper.pdf": "PDF", "table.csv": "Data", "tool.py": "Code", "source.zip": "Archive", "blob.bin": "File"}
+    files = [folder / name for name in kinds]
+    for path in files:
+        path.write_text("Example\n")
+    before = int(time.time()) // 60 * 60
+    ada.tool(ATTACH_FILES, {"paths": [str(path) for path in files]})
+    for name, kind in kinds.items():
+        press(office, "File", name)
+        state = shown(office, f"type of {name}", lambda state: state["facts"].startswith(f"{kind}, presented "))
+        assert re.fullmatch(f"{kind}, presented {TIME}", state["facts"]), state
+        shown_at = time.strptime(f"{time.localtime().tm_year} {state['facts'].split('presented ')[1]}", "%Y %b %d, %H:%M")
+        assert before <= time.mktime(shown_at) <= time.time(), state
+    office.screenshot("props-printer-kinds.png")
+    for path in files:
+        path.unlink()
+    shown(office, "list without the examples", lambda state: not set(kinds) & {control["item"] for control in controls(state, "File")})
 
 
 def test_printer(office, clients, folder):
@@ -335,6 +360,7 @@ def test_printer(office, clients, folder):
     shown(office, "temporary file again", lambda state: state["detail"] == "Found")
     press(office, DETACH, "lost.txt")
     shown(office, "detached temporary file", lambda state: not controls(state, "File", "lost.txt"))
+    file_kinds(office, ada, folder)
     close(office)
 
 

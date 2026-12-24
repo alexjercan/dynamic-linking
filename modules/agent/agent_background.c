@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define RUN_LIMIT 4
 #define OUTPUT_CAP (16 * 1024)
@@ -37,6 +38,8 @@ struct Background_Job {
     Outcome outcome;
     int code;
     int64_t started, ended, deadline;
+    int64_t started_at; // Unix time in seconds.
+    int64_t ended_at;   // Unix time in seconds.
     int64_t settled; // Finished, and the agent knows it. Zero before that.
     bool closed, exited, notified, truncated, hidden;
     char stop_error[128];
@@ -87,6 +90,7 @@ static void poll_job(Background_Job *job, int64_t now) {
         if (exited > 0) {
             job->exited = true;
             job->ended = now;
+            job->ended_at = time(NULL);
             if (job->outcome == RUNNING) {
                 job->code = code;
                 job->outcome = code < 0 ? TERMINATED : EXITED;
@@ -99,6 +103,7 @@ static void poll_job(Background_Job *job, int64_t now) {
             if (error == ECHILD) {
                 job->exited = true;
                 job->ended = now;
+                job->ended_at = time(NULL);
                 job->outcome = FAILED;
             } else if (!job->stop_error[0]) request_stop(job, FAILED);
         } else if (job->outcome == RUNNING && now >= job->deadline) {
@@ -197,12 +202,14 @@ const char *background_start(Background_Pool *pool, const char *cwd, char *const
     }
     job->id = ++pool->last_id;
     job->started = platform_monotonic_ms();
+    job->started_at = time(NULL);
     job->deadline = job->started + (int64_t)timeout * MS_PER_SECOND;
     job->process = platform_process_start((Platform_Launch){.argv = argv, .directory = cwd,
                                           .input = PLATFORM_STDIN_NULL, .error = PLATFORM_STDERR_MERGE});
     if (!job->process) {
         snprintf(job->error, sizeof job->error, "Could not start process: %s", strerror(errno));
         job->started = -1;
+        job->started_at = 0;
         job->outcome = FAILED;
         job->notified = true; // Start itself reports the error and the ID.
     }
@@ -308,7 +315,7 @@ Background_Job_View background_job_view(const Background_Job *job, int64_t now) 
     }
     int64_t elapsed = job->started < 0 ? -1 : (job->exited ? job->ended : now) - job->started;
     return (Background_Job_View){.id = job->id, .state = state, .command = (const char *)job->full_command.items.items,
-        .error = job->stop_error[0] ? job->stop_error : job->error, .duration_ms = elapsed,
+        .error = job->stop_error[0] ? job->stop_error : job->error, .started_at = job->started_at, .ended_at = job->ended_at, .duration_ms = elapsed,
         .exit_code = job->code, .has_exit_code = !job->process && job->outcome == EXITED, .truncated = job->truncated,
         .output_revision = job->output_revision};
 }

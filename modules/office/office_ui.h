@@ -46,5 +46,7 @@ int office_ui_cut_height(Office_UI *ui, const char *text, int width, int rows);
 void office_ui_draw_cut(Office_UI *ui, const char *text, int x, int y, int width, int rows, Color color);
 int office_ui_button_width(const Office_UI *ui, const char *label);
 int office_ui_button_height(const Office_UI *ui);
+/* The size of a 16-pixel icon next to text. Pixel art keeps whole pixels. */
+int office_ui_icon_size(const Office_UI *ui);
 
 #endif

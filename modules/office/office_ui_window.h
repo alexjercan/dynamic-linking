@@ -11,12 +11,20 @@
 #define OFFICE_WINDOW_CONTROLS 128
 #define OFFICE_WINDOW_ITEM_CAP 48
 
+/* The frames of file_icons.png. */
+typedef enum {
+    OFFICE_FILE_OTHER, OFFICE_FILE_WEB, OFFICE_FILE_IMAGE, OFFICE_FILE_VIDEO, OFFICE_FILE_AUDIO, OFFICE_FILE_TEXT,
+    OFFICE_FILE_PDF, OFFICE_FILE_DATA, OFFICE_FILE_CODE, OFFICE_FILE_ARCHIVE, OFFICE_FILE_KIND_COUNT,
+} Office_File_Kind;
+typedef void (*Office_File_Icon)(Office_File_Kind kind, Rectangle area);
+
 typedef struct {
     Office_UI *ui;
     Agent_Namespaces *spaces;
     const Office_Sim *sim;
     uint32_t folder;
     bool accept;  // This frame takes input.
+    Office_File_Icon file_icon;
 } Office_Window;
 
 typedef enum { OFFICE_BUTTON_PLAIN, OFFICE_BUTTON_PRIMARY, OFFICE_BUTTON_DANGER, OFFICE_BUTTON_DANGER_SOLID } Office_Button_Kind;
@@ -52,6 +60,11 @@ bool office_window_row_button(const Office_Window *window, const char *label, co
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label);
 /* One line in the middle of the height, cut to the width. */
 void office_window_text(const Office_Window *window, const char *text, Rectangle area, Color color);
+/* Local time of Unix seconds. The short text is the time of today or the date of another day. The full text has both.
+ * Empty if seconds is zero. */
+#define OFFICE_WINDOW_TIME_CAP 32
+#define OFFICE_WINDOW_TIME_COLUMNS 6  // Of the short text.
+void office_window_time(char out[OFFICE_WINDOW_TIME_CAP], int64_t seconds, bool full);
 /* One of several choices. Returns true for a click. */
 bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen);
 

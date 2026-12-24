@@ -69,19 +69,23 @@ Office_Props_Info office_props_info(void) {
     Office_Props_Info info = {.kind = props.kind};
     if (!props.open) return info;
     if (props.kind == OFFICE_COFFEE_TABLE) info.detail = office_coffee_text();
-    if (props.kind == OFFICE_SERVER_RACK) info.detail = office_jobs_output();
+    if (props.kind == OFFICE_SERVER_RACK) {
+        info.detail = office_jobs_output();
+        info.facts = office_jobs_times();
+    }
     if (props.kind == OFFICE_PRINTER) {
         info.detail = office_files_text();
         info.scroll = office_files_scroll();
         info.image_width = office_files_image_width();
+        info.facts = office_files_facts();
     }
     return info;
 }
 
-void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim) {
+void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_Sim *sim, Office_File_Icon file_icon) {
     if (!props.open) return;
     const int gap = OFFICE_WINDOW_GAP, line = ui->editing.line_height;
-    Office_Window window = {ui, spaces, sim, props.folder, props.accept};
+    Office_Window window = {ui, spaces, sim, props.folder, props.accept, file_icon};
     office_window_begin();
     // Escape answers an open question of the whiteboard first.
     bool closed = window.accept && ui_key_pressed(KEY_ESCAPE) &&

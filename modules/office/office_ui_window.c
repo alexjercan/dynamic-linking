@@ -5,11 +5,15 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define HOVER_LIGHT 0.12f
 #define EDGE_SHADE -0.35f
 #define SCROLL_BAR_WIDTH 3
 #define WHEEL_LINES 3
+#define SHORT_TIME "%H:%M"
+#define SHORT_DATE "%b %d"
+#define FULL_TIME "%b %d, %H:%M"
 
 static Office_Window_Info info;
 static char notice[AGENT_STATUS_CAP];
@@ -110,6 +114,15 @@ Rectangle office_window_from_right(const Office_Window *window, float *right, fl
 
 static void sunken_box(const Office_UI *ui, Rectangle area, bool active) {
     office_ui_box(ui, area, active ? office_theme()->border_active : office_theme()->border, office_theme()->input);
+}
+
+void office_window_time(char out[OFFICE_WINDOW_TIME_CAP], int64_t seconds, bool full) {
+    time_t at = (time_t)seconds, now = time(NULL);
+    struct tm when, today;
+    out[0] = '\0';
+    if (seconds <= 0 || !localtime_r(&at, &when) || !localtime_r(&now, &today)) return;
+    bool same_day = when.tm_year == today.tm_year && when.tm_yday == today.tm_yday;
+    strftime(out, OFFICE_WINDOW_TIME_CAP, full ? FULL_TIME : same_day ? SHORT_TIME : SHORT_DATE, &when);
 }
 
 bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen) {

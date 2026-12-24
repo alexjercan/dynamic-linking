@@ -389,7 +389,12 @@ tools at once.
 **Printer.** The files that the agents presented with `attach_files` or
 `preview_file`, by desk and newest first. The list comes from the conversations,
 so `/new`, `/clear`, and firing an agent remove its files from the list. The
-files stay on the disk. The window shows images and the first 64 KB of text.
+files stay on the disk. An icon before each name shows the type of the file: web
+page, image, video, sound, text, PDF, data, code, archive, or other. The row
+shows when the agent last presented the file: the time for today, or else the
+date. The panel on the right shows the type and the full date and time.
+
+The window shows images and the first 64 KB of text.
 Scroll the text with the mouse wheel, or drag its scrollbar.
 **Open** uses the default application, also for videos. **Detach** removes a
 file from the list of its agent, also after a restart. It does not delete the
@@ -403,7 +408,9 @@ can make it again.
 
 **Server rack.** The background jobs of all agents, active ones first, with
 their live output. The time of a job looks like `12.3s`, `5m 00s`, or `1h 05m`.
-A job that did not start shows no time. **Stop** ends a job. **Delete** removes
+A job that did not start shows no time. The row also shows when the job started:
+the time for today, or else the date. The panel on the right shows the full date
+and time of the start and the end. **Stop** ends a job. **Delete** removes
 a finished job from the list of its agent. A finished job leaves the list one
 hour after its agent received the result.
 

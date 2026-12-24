@@ -1,6 +1,7 @@
 #include "office_ui.h"
 
 #include "office_theme.h"
+#include "office_tool.h"
 
 #define TEXT_SIZE 16
 #define TEXT_SIZE_STEP 4 // More for each step of the room scale.
@@ -176,6 +177,11 @@ void office_ui_draw_cut(Office_UI *context, const char *text, int x, int y, int 
 
 int office_ui_button_width(const Office_UI *context, const char *label) {
     return (office_ui_columns(label) + 2) * context->editing.cell_width;
+}
+
+int office_ui_icon_size(const Office_UI *context) {
+    int steps = context->editing.line_height / OFFICE_ICON_SIZE;
+    return OFFICE_ICON_SIZE * (steps > 1 ? steps : 1);
 }
 
 int office_ui_button_height(const Office_UI *context) {

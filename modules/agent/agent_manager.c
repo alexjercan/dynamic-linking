@@ -3132,6 +3132,12 @@ bool agent_namespaces_files(const Agent_Namespaces *spaces, uint32_t ns, uint32_
     return a && presented_files(a, add_attached, &(Attached_Files){.agent = a, .add = add, .context = context});
 }
 
+int64_t agent_namespaces_file_time(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *path) {
+    const Agent *a = namespace_agent(spaces, ns, id);
+    Json *at;
+    return a && json_object_object_get_ex(a->presented, path, &at) ? json_object_get_int64(at) : 0;
+}
+
 const char *agent_namespaces_detach_file(Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *path) {
     Agent *a = namespace_agent(spaces, ns, id);
     if (!a) return UNKNOWN_AGENT;

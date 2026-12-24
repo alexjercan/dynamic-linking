@@ -44,6 +44,8 @@ typedef struct {
     uint32_t id;
     Background_State state;
     const char *command, *error;
+    int64_t started_at;  // Unix time in seconds, or zero when the process did not start.
+    int64_t ended_at;    // Unix time in seconds, or zero before the process ends.
     int64_t duration_ms; // -1 when the process did not start.
     int exit_code;
     bool has_exit_code, truncated;

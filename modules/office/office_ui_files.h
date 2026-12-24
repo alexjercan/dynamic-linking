@@ -16,5 +16,6 @@ const char *office_files_text(void);
 /* The first visible row of the text. */
 int office_files_scroll(void);
 int office_files_image_width(void);
+const char *office_files_facts(void);
 
 #endif
