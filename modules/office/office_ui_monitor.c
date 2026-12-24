@@ -395,7 +395,7 @@ static bool reports_to(const Office_Sim *sim, uint32_t agent, uint32_t root) {
     return false;
 }
 
-/* The bosses that do not make a loop. Zero means nobody. */
+/* The bosses that do not make a loop. Zero means the user. */
 static size_t parent_choices(const Office_Sim *sim, uint32_t *choices) {
     size_t count = 0;
     choices[count++] = 0;
@@ -407,7 +407,7 @@ static size_t parent_choices(const Office_Sim *sim, uint32_t *choices) {
 }
 
 static const char *parent_label(const Office_Sim *sim, uint32_t id) {
-    if (!id) return "Nobody (Boss)";
+    if (!id) return "You (Boss)";
     const Office_Worker *worker = office_sim_worker(sim, id);
     return worker ? worker->info.name : "Someone who left. Select again.";
 }

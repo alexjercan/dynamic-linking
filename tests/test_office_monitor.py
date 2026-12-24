@@ -183,7 +183,7 @@ def test_settings(office):
     assert {"Reports to", "Model", "Thinking", "Preset", "Skill", "Fire..."} <= names
     press(office, "Reports to")
     choices = shown(office, "bosses", lambda state: any(control["name"] == "Choice" for control in state["controls"]))
-    assert [control["item"] for control in choices["controls"]] == ["Nobody (Boss)"], "everybody else is below Ada"
+    assert [control["item"] for control in choices["controls"]] == ["You (Boss)"], "everybody else is below Ada"
     office.xdo("key", "Escape")
     # The first Escape closed only the menu.
     # Clicks and typing do nothing on the locked rows.

@@ -173,6 +173,9 @@ def test_tooltips(office, boss, helper, client):
     tooltip(office, POINTS["desk 8"], "Desk 8", "Free")
     worker = office.at(helper, "lounge")
     tooltip(office, (worker["x"] + 16, worker["y"] + 16), "Helper", "Idle", "Reports to Boss", CONFIGS["pi"]["model"].decode())
+    worker = office.at(boss, "lounge")
+    tooltip(office, (worker["x"] + 16, worker["y"] + 16), "Boss", "Idle", "Reports to you")
+    office.screenshot("tooltip-boss.png")
     tooltip(office, POINTS["desk 1"], "Desk 1: Boss", "Idle", "No to-dos")
 
     task = client.tool(TODO_CREATE, {"title": "Paint the wall " + "very " * 25 + "carefully"})

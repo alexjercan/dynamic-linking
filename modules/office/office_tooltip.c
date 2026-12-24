@@ -75,7 +75,7 @@ void office_tooltip_agent(Office_Tooltip *tooltip, const Agent_Namespaces *space
     line(tooltip, office_theme()->heading, "%s", agent->name);
     state_lines(tooltip, spaces, folder, agent);
     if (boss != NULL) line(tooltip, office_theme()->text, "Reports to %s", boss->info.name);
-    else line(tooltip, office_theme()->text, "Reports to nobody");
+    else line(tooltip, office_theme()->text, "Reports to you");
     line(tooltip, office_theme()->muted, "%s, %s, %s", agent->provider, agent->model, agent->thinking);
 }
 
