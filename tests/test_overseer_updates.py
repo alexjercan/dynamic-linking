@@ -3,7 +3,9 @@
 import json
 import time
 
-from test_chat import CANCEL, CREATE, DISMISS_QUESTION, GET, PROMPT, chat_window, launches, prepare_chat_workspace, request, until
+from test_chat import (
+    CANCEL, CREATE, DISMISS_QUESTION, GET, PROMPT, chat_window, launches, prepare_chat_workspace, prompt, request, until,
+)
 from test_mcp import ASK_USER, BACKGROUND_START, CREATE_AGENT, DELETE_AGENT, EDIT_AGENT, PI, Mcp
 from test_overseer import NAME, overseer, ready
 from test_overseer_mcp import OPEN_PROJECT, agent, wait_state
@@ -47,8 +49,7 @@ def main():
         with start(work, display, "overseer-updates", state_home):
             id = request(build, CREATE, name=b"Worker", **CONFIGS["pi"]).id
             until(lambda: request(build, GET, id, namespace_id=1).status == b"Ready", "worker starts")
-            work_prompt(build, id, b"Before Clanker exists")
-            until(lambda: b"pi turn 1" in request(build, GET, id, namespace_id=1).transcript, "early turn")
+            prompt(build, id, b"Before Clanker exists", b"pi turn 1")
             records.mkdir()  # For the fake CLI records.
             assert overseer(build, CREATE, name=NAME, initial_prompt=INSTRUCTIONS.encode(), **CONFIGS["pi"]).ok
             ready(build)

@@ -102,8 +102,8 @@ office-assets:
 	python3 modules/office/gen_assets.py
 	python3 modules/office/gen_sfx.py
 
-test-linux: test-chat-editor
-	@set -e; for test in $(LINUX_TESTS); do python3 tests/$$test.py; done
+test-linux: test-chat-editor build/test-office
+	python3 tests/run_linux_tests.py $(LINUX_TESTS:%=tests/%.py)
 
 test-chat-editor: build/test-chat-editor
 	python3 -c 'import subprocess, tempfile; \

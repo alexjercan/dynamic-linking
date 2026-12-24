@@ -106,6 +106,14 @@ Run the Linux regressions locally without installing agent CLIs:
 nix develop .#ci --command env TMPDIR=/tmp make test-linux
 ```
 
+The runner starts one job per two available CPUs, with a minimum of one and
+a maximum of four. Set `TEST_JOBS` to choose a job count. Use `TEST_JOBS=1`
+for a serial run:
+
+```fish
+nix develop .#ci --command env TMPDIR=/tmp make test-linux TEST_JOBS=1
+```
+
 ## Smoke tests
 
 These tests open the app in Xvfb from a working directory with no app resources:
