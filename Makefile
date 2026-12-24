@@ -49,8 +49,8 @@ EXTENSION_ZIPS = $(EXTENSION_BROWSERS:%=build/clanker-review-%.zip)
 
 STATUS_MODULE = modules/status/status.c
 CHAT_MODULE = modules/agent/chat.c
-CHAT_SRC = $(AGENT_SRC) modules/agent/voice_capture.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/chat_editor.c modules/agent/chat_input.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
-CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/chat_editor.h modules/agent/chat_input.h modules/agent/chat_settings.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
+CHAT_SRC = $(AGENT_SRC) modules/agent/voice_capture.c modules/agent/voice_transcribe.c modules/agent/connection_probe.c modules/agent/model_catalog.c modules/agent/agent_options.c modules/agent/chat_transcript.c modules/agent/chat_editor.c modules/agent/chat_input.c modules/agent/chat_settings.c modules/agent/chat_markdown.c modules/agent/chat_tool.c modules/agent/chat_file.c modules/agent/chat_video.c
+CHAT_HDR = $(AGENT_HDR) modules/agent/chat.h modules/agent/voice_capture.h modules/agent/voice_recorder.h modules/agent/voice_transcribe.h modules/agent/connections.h modules/agent/model_catalog.h modules/agent/agent_options.h modules/agent/chat_transcript.h modules/agent/chat_editor.h modules/agent/chat_input.h modules/agent/chat_settings.h modules/agent/chat_markdown.h modules/agent/chat_tool.h modules/agent/chat_file.h modules/agent/chat_video.h
 CHAT_WATCH = $(CHAT_SRC) $(CHAT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h
 CHAT_COMMON_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(MARKDOWN_CFLAGS) $(FILE_CFLAGS) $(VIDEO_CFLAGS)
 CHAT_COMMON_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) $(VIDEO_LIBS) -lm

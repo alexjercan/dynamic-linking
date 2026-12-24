@@ -475,34 +475,34 @@ static void test_auto_compact_threshold(void) {
     assert(strcmp(agent_editor.compact_threshold, "250K") == 0);
     close_editor();
     uint32_t value;
-    assert(read_compact_threshold("", &value) && value == 0);
-    assert(read_compact_threshold("0", &value) && value == 0);
-    assert(read_compact_threshold(" 250K ", &value) && value == 250000);
-    assert(read_compact_threshold("250000", &value) && value == 250000);
-    assert(read_compact_threshold("1m", &value) && value == 1000000);
-    assert(read_compact_threshold("1000M", &value) && value == AGENT_AUTO_COMPACT_MAX);
-    assert(!read_compact_threshold("1001M", &value));
-    assert(!read_compact_threshold("-500", &value));
-    assert(!read_compact_threshold("K", &value));
-    assert(!read_compact_threshold("25000000000", &value));
-    assert(!read_compact_threshold("250K tokens", &value));
+    assert(agent_threshold_read("", &value) && value == 0);
+    assert(agent_threshold_read("0", &value) && value == 0);
+    assert(agent_threshold_read(" 250K ", &value) && value == 250000);
+    assert(agent_threshold_read("250000", &value) && value == 250000);
+    assert(agent_threshold_read("1m", &value) && value == 1000000);
+    assert(agent_threshold_read("1000M", &value) && value == AGENT_AUTO_COMPACT_MAX);
+    assert(!agent_threshold_read("1001M", &value));
+    assert(!agent_threshold_read("-500", &value));
+    assert(!agent_threshold_read("K", &value));
+    assert(!agent_threshold_read("25000000000", &value));
+    assert(!agent_threshold_read("250K tokens", &value));
 
     char label[80];
     Agent_Summary agent = {.provider = AGENT_PROVIDER_CLAUDE, .context_used = 300000,
                            .context_capacity = 1000000, .compact_threshold = 250000};
-    assert(format_context(label, sizeof label, &agent) == 120);
+    assert(agent_context_text(label, sizeof label, &agent) == 120);
     assert(strcmp(label, "300K / 250K (120%)") == 0);
     agent.context_capacity = 0;
-    assert(format_context(label, sizeof label, &agent) == 0);
+    assert(agent_context_text(label, sizeof label, &agent) == 0);
     assert(strcmp(label, "n/a / 250K") == 0);
     agent.context_capacity = 1000000;
     agent.compact_threshold = 0;
-    assert(format_context(label, sizeof label, &agent) == 30);
+    assert(agent_context_text(label, sizeof label, &agent) == 30);
     assert(strcmp(label, "300K / 1M (30%)") == 0);
     memcpy(agent.provider, AGENT_PROVIDER_PI, sizeof AGENT_PROVIDER_PI);
     agent.context_used = 1234567;
     agent.context_capacity = 1500000;
-    assert(format_context(label, sizeof label, &agent) == 82);
+    assert(agent_context_text(label, sizeof label, &agent) == 82);
     assert(strcmp(label, "~1.23M / 1.5M (82%)") == 0);
 }
 
@@ -619,7 +619,7 @@ static void test_model_settings(void) {
     assert(!strcmp(model_option(2).label, "Custom Codex"));
     select_harness(MODEL_HARNESS_COPILOT);
     assert(!strcmp(model_option(0).id, "auto"));
-    assert(!strcmp(harnesses[MODEL_HARNESS_COPILOT].levels[agent_editor.thinking], AGENT_THINKING_DEFAULT));
+    assert(!strcmp(agent_harnesses[MODEL_HARNESS_COPILOT].levels[agent_editor.thinking], AGENT_THINKING_DEFAULT));
     assert(!model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", ""));
     assert(model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
     assert(model_catalog_change(&settings.models, MODEL_HARNESS_PI, "missing-provider", ""));
@@ -837,7 +837,7 @@ static void test_compact_tool_group(void) {
     assert(transcript_rows.count == 3 && rows[2].kind == TRANSCRIPT_TEXT);
     assert(rows[1].group.count == 2 && rows[1].group.state == AGENT_TOOL_RUNNING && rows[1].height == height);
     const char *latest = queued_calls + rows[1].group.latest;
-    Chat_Message call = next_message(&latest);
+    Chat_Message call = chat_next_message(&latest);
     assert(call.tool_serial == 2 && call.tool_state == AGENT_TOOL_COMPLETE);
 
     toggle_group(rows[1].group.serial, rows[1].byte);
@@ -896,7 +896,7 @@ static void test_markdown_transcript(void) {
     assert(transcript_rows.count == 2 && rows[1].y == assistant_y);
     assert(has_glyph(&transcript_glyphs, 'c', MARKDOWN_CODE));
     const char *p = next;
-    Chat_Message message = next_message(&p);
+    Chat_Message message = chat_next_message(&p);
     Rectangle button = message_copy_button(20);
     assert(button.x > bubble_text_right());
     mouse = (Vector2){button.x + 2, button.y + 2};
@@ -972,10 +972,10 @@ static void test_peer_transcript(void) {
     tool_override = 0;
     all_tools_open = false;
     const char *cursor = text;
-    Chat_Message legacy = next_message(&cursor);
+    Chat_Message legacy = chat_next_message(&cursor);
     assert(!legacy.peer && !legacy.tool_serial && strstr((const char *)legacy.text.str, "Legacy envelope"));
     size_t incoming_byte = (size_t)(cursor - text);
-    Chat_Message incoming = next_message(&cursor);
+    Chat_Message incoming = chat_next_message(&cursor);
     assert(incoming.peer && !incoming.peer_out && incoming.tool_state == AGENT_TOOL_COMPLETE);
     struct json_object *payload = parse_transcript_payload(incoming.text);
     Peer_Display peer = peer_display(payload);
@@ -989,9 +989,9 @@ static void test_peer_transcript(void) {
     mouse_pressed = false;
     copied_message.until = 0;
     json_object_put(payload);
-    assert(next_message(&cursor).tool_serial == 6);
+    assert(chat_next_message(&cursor).tool_serial == 6);
     size_t outgoing_byte = (size_t)(cursor - text);
-    Chat_Message outgoing = next_message(&cursor);
+    Chat_Message outgoing = chat_next_message(&cursor);
     assert(outgoing.peer_out && outgoing.tool_serial == 7 && outgoing.tool_state == AGENT_TOOL_RUNNING);
     assert(chat_tool_icon(aids_string_slice_from_cstr("mcp__clanker__list_agents")) == TOOL_MCP);
     assert(chat_tool_icon(aids_string_slice_from_cstr("attach_files")) == TOOL_MCP);
@@ -1037,7 +1037,7 @@ static void test_btw_transcript(void) {
     assert(rows[0].kind == TRANSCRIPT_GROUP && rows[0].group.count == 1 && rows[2].group.count == 1);
     assert(rows[1].kind == TRANSCRIPT_BTW && rows[1].height == ui(TOOL_ROW_HEIGHT) && !rows[1].markdown_rows);
     const char *cursor = text + rows[3].byte;
-    Chat_Message running = next_message(&cursor);
+    Chat_Message running = chat_next_message(&cursor);
     assert(running.btw && !running.peer && running.tool_serial == 4 && running.tool_state == AGENT_TOOL_RUNNING);
     toggle_tool_details(2);
     assert(measure_transcript(text, 0, 300) && transcript_rows.count == 4);
@@ -1331,9 +1331,9 @@ int main(int argc, char **argv) {
     view.agents[0].id = 19;
     view.agents[0].busy = AGENT_ACTIVE;
     assert(selected_agent() == &view.agents[0]);
-    Chat_Message message = next_message(&cursor);
+    Chat_Message message = chat_next_message(&cursor);
     assert(!message.user && message.text.len == strlen("earlier reply"));
-    message = next_message(&cursor);
+    message = chat_next_message(&cursor);
     assert(message.user && message.text.len == strlen("one\ncaf\xc3\xa9"));
     chat_width = 200;
     Rectangle button = message_copy_button(20);
@@ -1354,7 +1354,7 @@ int main(int argc, char **argv) {
     int one_row = layout_tool_details(detail, false, 0, 0, 200, false);
     chat_width = 100;
     assert(layout_tool_details(detail, false, 0, 0, 200, false) > one_row);
-    message = next_message(&cursor);
+    message = chat_next_message(&cursor);
     assert(message.tool_serial == 1 && message.tool_state == AGENT_TOOL_FAILED);
     assert(message.tool_name.len == strlen("Read") && chat_tool_icon(message.tool_name) == TOOL_READ);
     assert(chat_tool_icon(aids_string_slice_from_cstr("functions.bash")) == TOOL_SHELL);
@@ -1373,7 +1373,7 @@ int main(int argc, char **argv) {
     tool_override = 0;
     assert(layout_tool_row(message, message.text, &info, 0, 0, 200, false, true, true) > collapsed);
     all_tools_open = false;
-    message = next_message(&cursor);
+    message = chat_next_message(&cursor);
     assert(!message.user && !message.tool_serial && message.text.len == strlen("streaming") && !*cursor);
     button = message_copy_button(20);
     mouse.x = button.x + 2;
@@ -1385,10 +1385,10 @@ int main(int argc, char **argv) {
     mouse_pressed = false;
 
     cursor = AGENT_TRANSCRIPT_QUEUED "waiting" AGENT_TRANSCRIPT_USER "prompt" AGENT_TRANSCRIPT_ASSISTANT;
-    Chat_Message pending = next_message(&cursor);
+    Chat_Message pending = chat_next_message(&cursor);
     assert(pending.queued && !pending.user && pending.text.len == strlen("waiting"));
-    assert(next_message(&cursor).user);
-    assert(next_message(&cursor).text.len == 0 && !*cursor);
+    assert(chat_next_message(&cursor).user);
+    assert(chat_next_message(&cursor).text.len == 0 && !*cursor);
     strcpy(view.status, AGENT_STATUS_WORKING);
     assert(!chat_status());
     strcpy(view.status, AGENT_STATUS_REDIRECTING);

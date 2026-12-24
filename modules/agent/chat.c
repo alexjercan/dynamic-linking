@@ -2,6 +2,7 @@
 
 #include "../../src/module.h"
 #include "../../src/ui.h"
+#include "agent_options.h"
 #include "agent_background.h"
 #include "agent_manager.h"
 #include "agent_protocol.h"
@@ -13,6 +14,7 @@
 #include "chat_file.h"
 #include "chat_markdown.h"
 #include "chat_tool.h"
+#include "chat_transcript.h"
 #include "chat_video.h"
 #include "platform.h"
 #include "voice_capture.h"
@@ -117,9 +119,6 @@ enum {
 #define SKILL_ROW_HEIGHT 26
 #define SKILLS_HEADER_HEIGHT 34
 #define SKILL_RESULT_HEIGHT 42
-#define COMPACT_THRESHOLD_TEXT_CAP 16
-#define TOKENS_PER_K 1000u
-#define TOKENS_PER_M 1000000u
 #define SETTINGS_WIDTH 640
 #define SETTINGS_BUTTON_HEIGHT 39
 #define SETTINGS_GAP 8
@@ -224,7 +223,7 @@ static struct {
     size_t harness, model, thinking, menu_cursor, template_choice;
     enum { NO_MENU, HARNESS_MENU, MODEL_MENU, TEMPLATE_MENU } menu;
     char name[AGENT_NAME_CAP];
-    char compact_threshold[COMPACT_THRESHOLD_TEXT_CAP];
+    char compact_threshold[AGENT_THRESHOLD_TEXT_CAP];
     char existing_model[AGENT_MODEL_CAP];
     char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
     char preset_name[AGENT_NAME_CAP];
@@ -397,46 +396,22 @@ static void draw_text(const char *text, int x, int y, Color color) {
 }
 
 #define COUNT_OF(array) (sizeof (array) / sizeof (array)[0])
-#define HARNESS(id, label, provider, levels) \
-    {id, label, provider, {levels}, COUNT_OF(((const char *[]){levels}))}
-
 typedef struct {
     const char *id, *label;
 } Model_Option;
 
-static const struct {
-    const char *id, *label, *model_provider;
-    const char *levels[AGENT_THINKING_LEVEL_LIMIT];
-    size_t level_count;
-} harnesses[MODEL_HARNESS_COUNT] = {
-    [MODEL_HARNESS_PI] = HARNESS(AGENT_PROVIDER_PI, "Pi", NULL, AGENT_PI_THINKING_LEVELS),
-    [MODEL_HARNESS_CLAUDE] = HARNESS(AGENT_PROVIDER_CLAUDE, "Claude Code", AGENT_MODEL_PROVIDER_CLAUDE,
-                                    AGENT_CLAUDE_THINKING_LEVELS),
-    [MODEL_HARNESS_AGY] = HARNESS(AGENT_PROVIDER_AGY, "AGY", AGENT_MODEL_PROVIDER_AGY, AGENT_AGY_THINKING_LEVELS),
-    [MODEL_HARNESS_CODEX] = HARNESS(AGENT_PROVIDER_CODEX, "Codex", AGENT_MODEL_PROVIDER_CODEX, AGENT_CODEX_THINKING_LEVELS),
-    [MODEL_HARNESS_COPILOT] = HARNESS(AGENT_PROVIDER_COPILOT, "GitHub Copilot", AGENT_MODEL_PROVIDER_COPILOT,
-                                     AGENT_COPILOT_THINKING_LEVELS),
-};
-
-static const char *harness_unavailable[COUNT_OF(harnesses)];
-static size_t available_harnesses[COUNT_OF(harnesses)], available_harness_count;
+static const char *harness_unavailable[MODEL_HARNESS_COUNT];
+static size_t available_harnesses[MODEL_HARNESS_COUNT], available_harness_count;
 
 typedef struct {
     Aids_String_Slice provider;
     const char *model;
 } Model_Info;
 
-static size_t harness_index(const char *id) {
-    for (size_t i = 0; i < COUNT_OF(harnesses); ++i) {
-        if (strcmp(harnesses[i].id, id) == 0) return i;
-    }
-    return COUNT_OF(harnesses);
-}
-
 static void check_harnesses(void) {
     available_harness_count = 0;
-    for (size_t i = 0; i < COUNT_OF(harnesses); ++i) {
-        harness_unavailable[i] = agent_protocol_unavailable(harnesses[i].id, chat_resources);
+    for (size_t i = 0; i < MODEL_HARNESS_COUNT; ++i) {
+        harness_unavailable[i] = agent_protocol_unavailable(agent_harnesses[i].id, chat_resources);
         if (!harness_unavailable[i]) available_harnesses[available_harness_count++] = i;
     }
 }
@@ -448,9 +423,9 @@ static Model_Info model_info(const Agent_Summary *agent) {
             aids_string_slice_from_parts((const unsigned char *)agent->model,
                                          (size_t)(slash - agent->model)), slash + 1};
     } else {
-        size_t h = harness_index(agent->provider);
-        if (h < COUNT_OF(harnesses)) return (Model_Info){
-            aids_string_slice_from_cstr(harnesses[h].model_provider), agent->model};
+        size_t h = agent_harness_index(agent->provider);
+        if (h < MODEL_HARNESS_COUNT) return (Model_Info){
+            aids_string_slice_from_cstr(agent_harnesses[h].model_provider), agent->model};
     }
     return (Model_Info){aids_string_slice_from_cstr("n/a"), agent->model};
 }
@@ -875,80 +850,6 @@ static Text_Layout composer_layout, question_input_layout;
 static void free_composer_layouts(void) {
     editor_free_layout(&composer_layout);
     editor_free_layout(&question_input_layout);
-}
-
-typedef struct {
-    Aids_String_Slice text, tool_name, preview;
-    uint64_t tool_serial;
-    Agent_Tool_State tool_state;
-    bool user, queued, files, inline_preview, peer, peer_out, btw, background;
-} Chat_Message;
-
-static Chat_Message next_message(const char **cursor) {
-    const char *start = *cursor;
-    Chat_Message result = {0};
-    bool is_tool = strncmp(start, AGENT_TRANSCRIPT_TOOL, sizeof AGENT_TRANSCRIPT_TOOL - 1) == 0;
-    result.user = strncmp(start, AGENT_TRANSCRIPT_USER, sizeof AGENT_TRANSCRIPT_USER - 1) == 0;
-    result.queued = strncmp(start, AGENT_TRANSCRIPT_QUEUED, sizeof AGENT_TRANSCRIPT_QUEUED - 1) == 0;
-    result.inline_preview = strncmp(start, AGENT_TRANSCRIPT_PREVIEW, sizeof AGENT_TRANSCRIPT_PREVIEW - 1) == 0;
-    result.files = result.inline_preview || strncmp(start, AGENT_TRANSCRIPT_ATTACH, sizeof AGENT_TRANSCRIPT_ATTACH - 1) == 0;
-    result.peer_out = strncmp(start, AGENT_TRANSCRIPT_PEER_OUT, sizeof AGENT_TRANSCRIPT_PEER_OUT - 1) == 0;
-    result.peer = result.peer_out || strncmp(start, AGENT_TRANSCRIPT_PEER_IN, sizeof AGENT_TRANSCRIPT_PEER_IN - 1) == 0;
-    result.btw = strncmp(start, AGENT_TRANSCRIPT_BTW, sizeof AGENT_TRANSCRIPT_BTW - 1) == 0;
-    if (is_tool) start += sizeof AGENT_TRANSCRIPT_TOOL - 1;
-    else if (result.btw) start += sizeof AGENT_TRANSCRIPT_BTW - 1;
-    else if (result.peer) start += result.peer_out ? sizeof AGENT_TRANSCRIPT_PEER_OUT - 1 : sizeof AGENT_TRANSCRIPT_PEER_IN - 1;
-    else if (result.files) start += result.inline_preview ? sizeof AGENT_TRANSCRIPT_PREVIEW - 1 : sizeof AGENT_TRANSCRIPT_ATTACH - 1;
-    else if (result.user) start += sizeof AGENT_TRANSCRIPT_USER - 1;
-    else if (result.queued) start += sizeof AGENT_TRANSCRIPT_QUEUED - 1;
-    else if (strncmp(start, AGENT_TRANSCRIPT_BACKGROUND, sizeof AGENT_TRANSCRIPT_BACKGROUND - 1) == 0) {
-        start += sizeof AGENT_TRANSCRIPT_BACKGROUND - 1;
-    } else if (strncmp(start, AGENT_TRANSCRIPT_PEER, sizeof AGENT_TRANSCRIPT_PEER - 1) == 0) {
-        start += sizeof AGENT_TRANSCRIPT_PEER - 1;
-    } else if (strncmp(start, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0) {
-        start += sizeof AGENT_TRANSCRIPT_ASSISTANT - 1;
-    } else if (*start == AGENT_RECORD_SEPARATOR) ++start;
-    const char *end = strchr(start, AGENT_RECORD_SEPARATOR);
-    if (!end) end = start + strlen(start);
-    *cursor = end;
-    if (result.peer || result.btw) {
-        char *state;
-        uint64_t serial = strtoull(start, &state, 10);
-        if (!serial || end - state < 3 || state[0] != ' ' || state[2] != '\n' ||
-            state[1] < '0' || state[1] > '0' + AGENT_TOOL_UNFINISHED) return result;
-        result.tool_serial = serial;
-        result.tool_state = (Agent_Tool_State)(state[1] - '0');
-        start = state + 3;
-    } else if (is_tool) {
-        char *heading;
-        uint64_t serial = strtoull(start, &heading, 10);
-        const char *nl = memchr(heading, '\n', (size_t)(end - heading));
-        if (!serial || *heading != ' ' || !nl) return result;
-        ++heading;
-        const char *preview = nl + 1;
-        const char *details = memchr(preview, '\n', (size_t)(end - preview));
-        if (!details) return result;
-        static const char *const labels[] = {
-            [AGENT_TOOL_RUNNING] = AGENT_TOOL_RUNNING_LABEL, [AGENT_TOOL_COMPLETE] = AGENT_TOOL_DONE_LABEL,
-            [AGENT_TOOL_FAILED] = AGENT_TOOL_FAILED_LABEL, [AGENT_TOOL_UNFINISHED] = AGENT_TOOL_UNFINISHED_LABEL,
-        };
-        result.tool_serial = serial;
-        result.tool_state = AGENT_TOOL_UNFINISHED;
-        result.tool_name = aids_string_slice_from_parts((const unsigned char *)heading, (size_t)(nl - heading));
-        for (size_t i = 0; i < COUNT_OF(labels); ++i) {
-            size_t len = strlen(labels[i]);
-            if (result.tool_name.len < len || memcmp(nl - len, labels[i], len) != 0) continue;
-            result.tool_name.len -= len;
-            result.tool_state = (Agent_Tool_State)i;
-            break;
-        }
-        result.background = result.tool_name.len == sizeof BACKGROUND_TOOL_NAME - 1 &&
-                            memcmp(result.tool_name.str, BACKGROUND_TOOL_NAME, result.tool_name.len) == 0;
-        result.preview = aids_string_slice_from_parts((const unsigned char *)preview, (size_t)(details - preview));
-        start = details + 1;
-    }
-    result.text = aids_string_slice_from_parts((const unsigned char *)start, (size_t)(end - start));
-    return result;
 }
 
 typedef struct {
@@ -2092,7 +1993,7 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     if (active) {
         size_t active_byte = group->latest_running == SIZE_MAX ? group->latest : group->latest_running;
         const char *latest = transcript_text + active_byte;
-        Chat_Message call = next_message(&latest);
+        Chat_Message call = chat_next_message(&latest);
         if (call.peer) {
             draw_tool_icon(TOOL_MAIL, x + TOOL_ICON_SLOT * 3 / 2, cy);
             draw_peer_route(peer_display(row->payload), target_x, cy, target_right - target_x);
@@ -2245,7 +2146,7 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
         }
         // A queue preview is not a delivered message and does not close a live group.
         const char *next = *cursor;
-        Chat_Message following = next_message(&next);
+        Chat_Message following = chat_next_message(&next);
         trailing = !**cursor || following.queued;
         byte = (size_t)(*cursor - text);
         bool next_live = view.live_size != 0 && byte >= view.history_end;
@@ -2259,7 +2160,7 @@ static bool measure_tool_group(const char *text, const char **cursor, Chat_Messa
                   unfinished || running ? AGENT_TOOL_UNFINISHED : AGENT_TOOL_COMPLETE;
     if (group.state == AGENT_TOOL_RUNNING) {
         const char *active = text + (group.latest_running == SIZE_MAX ? group.latest : group.latest_running);
-        Chat_Message call = next_message(&active);
+        Chat_Message call = chat_next_message(&active);
         if (call.peer) head.payload = parse_transcript_payload(call.text);
     }
     head.group = group;
@@ -2298,7 +2199,7 @@ static bool measure_transcript(const char *text, int top, int bottom) {
     for (const char *p = text + byte; *p;) {
         Transcript_Row row = {.byte = (size_t)(p - text), .y = transcript_height,
                               .glyph_at = transcript_glyphs.count, .tool_at = transcript_tool_text.items.count};
-        Chat_Message message = next_message(&p);
+        Chat_Message message = chat_next_message(&p);
         row.end = (size_t)(p - text);
         if (message.background) {
             row.kind = TRANSCRIPT_BACKGROUND;
@@ -2491,7 +2392,7 @@ static void draw_transcript(int top, int bottom) {
             continue;
         }
         const char *p = text + row->byte;
-        Chat_Message message = next_message(&p);
+        Chat_Message message = chat_next_message(&p);
         if (row->kind == TRANSCRIPT_TOOL || row->kind == TRANSCRIPT_BACKGROUND) {
             bool first_tool = message.background || i == row->call.header + 1;
             bool last_tool = message.background || i + 1 == transcript_rows.count || rows[i + 1].kind != TRANSCRIPT_TOOL;
@@ -2520,9 +2421,9 @@ static const char *opening_status(void) {
     static char text[AGENT_STATUS_CAP];
     if (!view.opening_queued) return NULL;
     const Agent_Summary *agent = selected_agent();
-    size_t harness = harness_index(agent->provider);
+    size_t harness = agent_harness_index(agent->provider);
     snprintf(text, sizeof text, OPENING_STATUS_FORMAT,
-             harness < COUNT_OF(harnesses) ? harnesses[harness].label : agent->provider);
+             harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider);
     return text;
 }
 
@@ -2812,14 +2713,6 @@ static bool draw_dictation_button(Rectangle box, bool enabled) {
     return pressed;
 }
 
-static size_t thinking_index(size_t h, const char *level) {
-    if (h >= COUNT_OF(harnesses)) return AGENT_THINKING_LEVEL_LIMIT;
-    for (size_t i = 0; i < harnesses[h].level_count; ++i) {
-        if (strcmp(harnesses[h].levels[i], level) == 0) return i;
-    }
-    return AGENT_THINKING_LEVEL_LIMIT;
-}
-
 static const char *folder_name(const char *path) {
     const char *name = platform_path_name(path);
     return *name ? name : path;
@@ -2875,9 +2768,9 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.id = agent ? agent->id : 0;
     agent_editor.namespace_id = namespace_id;
     agent_editor.menu = NO_MENU;
-    agent_editor.harness = harness_index(AGENT_PROVIDER_CODEX);
+    agent_editor.harness = agent_harness_index(AGENT_PROVIDER_CODEX);
     if (harness_unavailable[agent_editor.harness]) {
-        agent_editor.harness = available_harness_count ? available_harnesses[0] : COUNT_OF(harnesses);
+        agent_editor.harness = available_harness_count ? available_harnesses[0] : MODEL_HARNESS_COUNT;
     }
     agent_editor.model = 0;
     agent_editor.existing_model[0] = '\0';
@@ -2890,23 +2783,19 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.preset_name_edit = (Editor){0};
     uint32_t threshold = agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT;
     if (threshold) {
-        uint32_t unit = threshold % TOKENS_PER_M == 0 ? TOKENS_PER_M :
-                        threshold % TOKENS_PER_K == 0 ? TOKENS_PER_K : 1;
-        const char *suffix = unit == TOKENS_PER_M ? "M" : unit == TOKENS_PER_K ? "K" : "";
-        snprintf(agent_editor.compact_threshold, sizeof agent_editor.compact_threshold,
-                 "%" PRIu32 "%s", threshold / unit, suffix);
+        agent_threshold_text(agent_editor.compact_threshold, sizeof agent_editor.compact_threshold, threshold);
         agent_editor.threshold_edit.caret = agent_editor.threshold_edit.anchor = strlen(agent_editor.compact_threshold);
     }
-    agent_editor.thinking = thinking_index(agent_editor.harness, agent_editor.harness == MODEL_HARNESS_COPILOT ?
+    agent_editor.thinking = agent_thinking_index(agent_editor.harness, agent_editor.harness == MODEL_HARNESS_COPILOT ?
                                            AGENT_THINKING_DEFAULT : AGENT_THINKING_MEDIUM);
     if (agent) {
-        size_t h = harness_index(agent->provider);
+        size_t h = agent_harness_index(agent->provider);
         agent_editor.harness = agent_editor.existing_harness = h;
-        agent_editor.thinking = thinking_index(h, agent->thinking);
+        agent_editor.thinking = agent_thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
         const char *instructions = agent_namespaces_initial_prompt(manager, namespace_id, agent->id);
         memcpy(agent_editor.initial_prompt, instructions, strlen(instructions) + 1);
-        if (h < COUNT_OF(harnesses)) {
+        if (h < MODEL_HARNESS_COUNT) {
             const Model_List *list = &settings.models.lists[h];
             size_t i = 0;
             while (i < list->count && strcmp(agent->model, list->items[i].id)) ++i;
@@ -2938,7 +2827,7 @@ static void close_editor(void) {
 
 static size_t model_count(void) {
     size_t h = agent_editor.harness;
-    if (h >= COUNT_OF(harnesses)) return 0;
+    if (h >= MODEL_HARNESS_COUNT) return 0;
     return settings.models.lists[h].count + (h == agent_editor.existing_harness && agent_editor.existing_model[0]);
 }
 
@@ -2954,16 +2843,16 @@ static Model_Option model_option(size_t i) {
 
 static void select_harness(size_t h) {
     size_t old = agent_editor.harness;
-    if (old == h || h >= COUNT_OF(harnesses)) return;
-    const char *level = old < COUNT_OF(harnesses) && agent_editor.thinking < harnesses[old].level_count ?
-                        harnesses[old].levels[agent_editor.thinking] : AGENT_THINKING_MEDIUM;
+    if (old == h || h >= MODEL_HARNESS_COUNT) return;
+    const char *level = old < MODEL_HARNESS_COUNT && agent_editor.thinking < agent_harnesses[old].level_count ?
+                        agent_harnesses[old].levels[agent_editor.thinking] : AGENT_THINKING_MEDIUM;
     agent_editor.harness = h;
     notice = NULL; // An older message must not hide the harness warning.
     agent_editor.model = 0;
     if (h == MODEL_HARNESS_COPILOT) level = AGENT_THINKING_DEFAULT;
-    agent_editor.thinking = thinking_index(h, level);
-    if (agent_editor.thinking >= harnesses[h].level_count) {
-        agent_editor.thinking = thinking_index(h, AGENT_THINKING_MEDIUM);
+    agent_editor.thinking = agent_thinking_index(h, level);
+    if (agent_editor.thinking >= agent_harnesses[h].level_count) {
+        agent_editor.thinking = agent_thinking_index(h, AGENT_THINKING_MEDIUM);
     }
 }
 
@@ -2971,26 +2860,6 @@ static void select_harness(size_t h) {
 
 static const char *harness_change_warning(void) {
     return agent_editor.id && agent_editor.harness != agent_editor.existing_harness ? HARNESS_CHANGE_WARNING : NULL;
-}
-
-static bool read_compact_threshold(const char *text, uint32_t *threshold) {
-    Aids_String_Slice value = aids_string_slice_from_cstr(text);
-    aids_string_slice_trim(&value);
-    *threshold = 0;
-    if (!value.len) return true;
-    uint32_t unit = 1;
-    unsigned char suffix = value.str[value.len - 1];
-    if (suffix == 'K' || suffix == 'k') unit = TOKENS_PER_K;
-    if (suffix == 'M' || suffix == 'm') unit = TOKENS_PER_M;
-    if (unit != 1 && !--value.len) return false;
-    uint32_t tokens = 0, max = AGENT_AUTO_COMPACT_MAX / unit;
-    for (size_t i = 0; i < value.len; ++i) {
-        unsigned digit = value.str[i] - (unsigned)'0';
-        if (digit > 9 || tokens > (max - digit) / 10) return false;
-        tokens = tokens * 10 + digit;
-    }
-    *threshold = tokens * unit;
-    return true;
 }
 
 static void focus_agent_field(Editor *field) {
@@ -3010,9 +2879,9 @@ static void submit_editor(void) {
     if (!name.len) {
         notice = "Enter a name.";
         focus_agent_field(&agent_editor.name_edit);
-    } else if (h >= COUNT_OF(harnesses) || !model || t >= harnesses[h].level_count) {
+    } else if (h >= MODEL_HARNESS_COUNT || !model || t >= agent_harnesses[h].level_count) {
         notice = "Select a harness, model, and thinking level.";
-    } else if (!read_compact_threshold(agent_editor.compact_threshold, &threshold)) {
+    } else if (!agent_threshold_read(agent_editor.compact_threshold, &threshold)) {
         notice = "Enter a token count such as 250K, or leave it blank.";
         focus_agent_field(&agent_editor.threshold_edit);
     } else if (queue_action(agent_editor.id ? AGENT_EDIT : AGENT_CREATE, agent_editor.id)) {
@@ -3023,9 +2892,9 @@ static void submit_editor(void) {
         queued.skills = &agent_editor.skills;
         memcpy(queued.name, name.str, name.len);
 
-        snprintf(queued.provider, sizeof queued.provider, "%s", harnesses[h].id);
+        snprintf(queued.provider, sizeof queued.provider, "%s", agent_harnesses[h].id);
         snprintf(queued.model, sizeof queued.model, "%s", model);
-        snprintf(queued.thinking, sizeof queued.thinking, "%s", harnesses[h].levels[t]);
+        snprintf(queued.thinking, sizeof queued.thinking, "%s", agent_harnesses[h].levels[t]);
     }
 }
 
@@ -3041,20 +2910,6 @@ static bool select_box(Rectangle box, const char *text, bool enabled, bool open)
     DrawLine(arrow_x - 4, cy - 2 * direction, arrow_x, cy + 2 * direction, color);
     DrawLine(arrow_x, cy + 2 * direction, arrow_x + 4, cy - 2 * direction, color);
     return click(hover);
-}
-
-static const char *thinking_label(const char *level) {
-    static const struct { const char *id, *label; } levels[] = {
-        {AGENT_THINKING_DEFAULT, "Default"},
-        {AGENT_THINKING_OFF, "Off"}, {AGENT_THINKING_MINIMAL, "Minimal"},
-        {AGENT_THINKING_LOW, "Low"}, {AGENT_THINKING_MEDIUM, "Medium"},
-        {AGENT_THINKING_HIGH, "High"}, {AGENT_THINKING_XHIGH, "XHigh"},
-        {AGENT_THINKING_MAX, "Max"},
-    };
-    for (size_t i = 0; i < COUNT_OF(levels); ++i) {
-        if (strcmp(level, levels[i].id) == 0) return levels[i].label;
-    }
-    return level;
 }
 
 typedef struct {
@@ -3169,7 +3024,7 @@ static void draw_dropdown(Rectangle select, bool handle_input, int bottom) {
         Rectangle row = {popup.x + 1, y + (i - first) * row_height + 1, popup.width - 2, row_height - 1};
         bool hover = control_hover(row, handle_input);
         if (hover || i == cursor) DrawRectangleRec(row, hover ? clanker_gruber.hover : clanker_gruber.selected);
-        const char *name = harness ? harnesses[available_harnesses[i]].label :
+        const char *name = harness ? agent_harnesses[available_harnesses[i]].label :
             templates ? ((size_t)i == template_count ? "Custom" : template_label(presets, (size_t)i)) : model_option(i).label;
         fitted_label(name, (int)row.x + 10,
                      (int)(row.y + row.height / 2), (int)row.width - 20, LABEL_SIZE,
@@ -3530,9 +3385,9 @@ static void draw_editor(int bottom, bool accept_input) {
         if (click(auto_hover)) agent_editor.auto_claim_todos = !agent_editor.auto_claim_todos;
     }
     size_t h = agent_editor.harness;
-    const char *unavailable = h < COUNT_OF(harnesses) ? harness_unavailable[h] :
+    const char *unavailable = h < MODEL_HARNESS_COUNT ? harness_unavailable[h] :
                               "No harness CLI available. See Settings.";
-    const char *harness_label = h < COUNT_OF(harnesses) ? harnesses[h].label : "No harness available";
+    const char *harness_label = h < MODEL_HARNESS_COUNT ? agent_harnesses[h].label : "No harness available";
     if (select_box(harness, harness_label, controls && available_harness_count,
                    agent_editor.menu == HARNESS_MENU)) {
         agent_editor.menu = HARNESS_MENU;
@@ -3548,8 +3403,8 @@ static void draw_editor(int bottom, bool accept_input) {
         agent_editor.menu = MODEL_MENU;
         agent_editor.menu_cursor = agent_editor.model < model_count() ? agent_editor.model : 0;
     }
-    if (h < COUNT_OF(harnesses)) {
-        int count = (int)harnesses[h].level_count, gap = 4, space = inner + gap;
+    if (h < MODEL_HARNESS_COUNT) {
+        int count = (int)agent_harnesses[h].level_count, gap = 4, space = inner + gap;
         for (int i = 0; i < count; ++i) {
             Rectangle box = {left + i * space / count, effort_y,
                              (i + 1) * space / count - i * space / count - gap, segment};
@@ -3558,7 +3413,7 @@ static void draw_editor(int bottom, bool accept_input) {
             bool active = agent_editor.thinking == (size_t)i;
             DrawRectangleRec(box, active ? clanker_gruber.selected : hover ? clanker_gruber.hover : clanker_gruber.surface);
             if (active) DrawRectangleLinesEx(box, 1, clanker_gruber.accent);
-            const char *text = thinking_label(harnesses[h].levels[i]);
+            const char *text = agent_thinking_label(agent_harnesses[h].levels[i]);
             label(text, (int)(box.x + (box.width - text_width(text, SMALL_TEXT_SIZE)) / 2), effort_y + segment / 2,
                   SMALL_TEXT_SIZE, active ? clanker_gruber.accent : clanker_gruber.text);
         }
@@ -3899,7 +3754,7 @@ static int layout_models_page(int x, int y, int width, Rectangle area, bool draw
     };
     int tab_x = x;
     for (size_t i = 0; i < COUNT_OF(tabs); ++i) {
-        const char *name = harnesses[tabs[i]].label;
+        const char *name = agent_harnesses[tabs[i]].label;
         int tab_width = text_width(name, LABEL_SIZE);
         Rectangle tab = {tab_x, tabs_y, tab_width, TAB_HEIGHT};
         bool active = settings_view.models.harness == tabs[i];
@@ -3983,7 +3838,7 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
     };
     int top = y;
     for (size_t i = 0; i < COUNT_OF(providers); ++i) {
-        size_t harness = harness_index(providers[i].id);
+        size_t harness = agent_harness_index(providers[i].id);
         Settings_Health health = chat_settings_provider_health(&settings, providers[i].id,
                                                               harness_unavailable[harness], providers[i].account);
         y += layout_health_card(providers[i].name, health, providers[i].account,
@@ -4875,46 +4730,9 @@ static void draw_burger(Rectangle toggle, bool interactive) {
     }
 }
 
-static void format_tokens(char *out, size_t cap, uint64_t tokens) {
-    if (tokens < 1000) {
-        snprintf(out, cap, "%" PRIu64, tokens);
-        return;
-    }
-    bool millions = tokens >= 1000000;
-    snprintf(out, cap, "%.*f", millions ? 2 : 1, (double)tokens / (millions ? 1000000 : 1000));
-    size_t end = strlen(out);
-    while (end && out[end - 1] == '0') --end;
-    if (end && out[end - 1] == '.') --end;
-    if (end + 1 < cap) {
-        out[end++] = millions ? 'M' : 'K';
-        out[end] = '\0';
-    }
-}
-
-static double format_context(char *out, size_t size, const Agent_Summary *agent) {
-    uint64_t limit = agent->compact_threshold ? agent->compact_threshold : agent->context_capacity;
-    if (!limit) {
-        snprintf(out, size, "n/a");
-        return 0;
-    }
-    char total[24];
-    format_tokens(total, sizeof total, limit);
-    if (!agent->context_capacity || agent->context_used == AGENT_CONTEXT_UNKNOWN) {
-        snprintf(out, size, "n/a / %s", total);
-        return 0;
-    }
-    double percent = 100.0 * agent->context_used / limit;
-    if (percent < 100) percent = (int)(percent + 0.5);
-    char used[24];
-    format_tokens(used, sizeof used, agent->context_used);
-    const char *estimate = strcmp(agent->provider, AGENT_PROVIDER_PI) == 0 ? "~" : "";
-    snprintf(out, size, "%s%s / %s (%.0f%%)", estimate, used, total, percent);
-    return percent;
-}
-
 static void draw_context(int cy, const Agent_Summary *agent) {
     char context[80];
-    double percent = format_context(context, sizeof context, agent);
+    double percent = agent_context_text(context, sizeof context, agent);
     float fill = percent >= 100 ? 1.0f : (float)(percent / 100);
     Color color = percent >= 90 ? error_color : percent >= 70 ? clanker_gruber.accent : clanker_gruber.muted;
     int left = chat_margin, right = left + chat_width;
