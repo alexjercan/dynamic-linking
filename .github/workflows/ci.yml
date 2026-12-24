@@ -1,4 +1,4 @@
-name: Clanker CI
+name: Clanker and Office CI
 
 on:
   push:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux x86-64 app and AppImage
+    name: Linux x86-64 apps and AppImages
     # The AppImage launcher uses unprivileged user namespaces.
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -27,16 +27,19 @@ jobs:
       - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
       - name: Run offline Linux regressions
         run: nix develop .#ci --command env TMPDIR=/tmp make test-linux
-      - name: Build and smoke-test the Nix app
+      - name: Build and smoke-test the Nix apps
         run: |
           nix build .#clanker
           nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_clanker_app.py result/bin/clanker
-      - name: Build and smoke-test the AppImage
+          nix build .#office
+          nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py result/bin/office
+      - name: Build and smoke-test the AppImages
         run: |
-          make clanker-appimage
+          make clanker-appimage office-appimage
           nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
-      - name: Archive the tested AppImage
-        run: tar -C build -cf build/clanker-linux-x86_64.tar Clanker.AppImage
+          nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_office_app.py build/Office.AppImage
+      - name: Archive the tested AppImages
+        run: tar -C build -cf build/linux-x86_64.tar Clanker.AppImage Office.AppImage
       - name: Package the review extensions
         run: |
           # A tag like v0.1.0-preview.14 becomes 0.1.0.14. Browsers accept only dot-separated numbers.
@@ -53,8 +56,8 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: clanker-linux-x86_64
-          path: build/clanker-linux-x86_64.tar
+          name: linux-x86_64
+          path: build/linux-x86_64.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -72,7 +75,7 @@ jobs:
         run: nix develop .#windows --command env -u DISPLAY -u WAYLAND_DISPLAY TMPDIR=/tmp python3 tests/test_windows_platform.py
 
   windows:
-    name: Windows x86-64 app
+    name: Windows x86-64 apps
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -100,20 +103,21 @@ jobs:
           curl --fail --location --retry 3 https://codeload.github.com/nodejs/llhttp/tar.gz/refs/tags/release/v9.4.4 -o build/windows-deps/llhttp.tar.gz
           printf '%s  %s\n' 5600adb1498f82a9c719b8eb19310021737388e0d92362a6d47be532710d3c96 build/windows-deps/llhttp.tar.gz | sha256sum --check
           tar -xf build/windows-deps/llhttp.tar.gz -C build/windows-deps/llhttp --strip-components=1
-      - name: Build and package clanker.exe
+      - name: Build and package clanker.exe and office.exe
         run: |
-          make -j2 CC=gcc clanker-windows
-          python projects/clanker/package-windows.py --prefix "$MINGW_PREFIX"
+          make -j2 CC=gcc clanker-windows office-windows
+          python projects/package-windows.py clanker --prefix "$MINGW_PREFIX"
+          python projects/package-windows.py office --prefix "$MINGW_PREFIX"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: clanker-windows-x86_64
-          path: build/Clanker-Windows-x86_64.zip
+          name: windows-x86_64
+          path: build/*-Windows-x86_64.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
   windows-smoke:
-    name: Packaged clanker.exe smoke test
+    name: Packaged Windows apps smoke test
     needs: [windows, windows-backends]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -124,10 +128,12 @@ jobs:
       - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: clanker-windows-x86_64
+          name: windows-x86_64
           path: build/windows-artifact
-      - name: Launch the downloaded ZIP under Wine
-        run: nix develop .#windows --command env TMPDIR=/tmp python3 tests/test_windows_app.py build/windows-artifact/Clanker-Windows-x86_64.zip
+      - name: Launch the downloaded ZIPs under Wine
+        run: |
+          nix develop .#windows --command env TMPDIR=/tmp python3 tests/test_windows_app.py build/windows-artifact/Clanker-Windows-x86_64.zip
+          nix develop .#windows --command env TMPDIR=/tmp python3 tests/test_windows_app.py build/windows-artifact/Office-Windows-x86_64.zip
 
   release:
     name: Publish preview downloads
@@ -141,10 +147,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: clanker-linux-x86_64
+          name: linux-x86_64
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: clanker-windows-x86_64
+          name: windows-x86_64
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: clanker-review-extensions
@@ -167,14 +173,15 @@ jobs:
             exit 1
           fi
           mv "${signed[0]}" Clanker-Review-Firefox.xpi
-      - name: Publish this tag with both tested packages
+      - name: Publish this tag with all tested packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tar -xf clanker-linux-x86_64.tar
+          tar -xf linux-x86_64.tar
           mv Clanker.AppImage Clanker-Linux-x86_64.AppImage
+          mv Office.AppImage Office-Linux-x86_64.AppImage
           mv clanker-review-chromium.zip Clanker-Review-Chromium.zip
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "Clanker $GITHUB_REF_NAME" \
-            --notes 'Standalone x86-64 preview. On Windows, extract the ZIP and open Clanker/bin/clanker.exe. This build passed a packaged launch test under Wine; real Windows harnesses and dictation are not verified. Agent CLIs are separate downloads. Clanker-Review-Chromium.zip and Clanker-Review-Firefox.xpi are the browser review extensions for Linux; see clanker/browser-extension.md.' \
-            Clanker-Linux-x86_64.AppImage Clanker-Windows-x86_64.zip Clanker-Review-Chromium.zip Clanker-Review-Firefox.xpi
+            --title "Clanker and Office $GITHUB_REF_NAME" \
+            --notes 'Standalone x86-64 previews of Clanker and Office. On Windows, extract the ZIP and open Clanker/bin/clanker.exe or Office/bin/office.exe. Both passed a packaged launch test under Wine; real Windows harnesses and dictation are not verified. Agent CLIs are separate downloads. Clanker-Review-Chromium.zip and Clanker-Review-Firefox.xpi are the browser review extensions for Linux; see clanker/browser-extension.md.' \
+            Clanker-Linux-x86_64.AppImage Office-Linux-x86_64.AppImage Clanker-Windows-x86_64.zip Office-Windows-x86_64.zip Clanker-Review-Chromium.zip Clanker-Review-Firefox.xpi

@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "office_ui_chat.h"
 #include "office_cues.h"
 

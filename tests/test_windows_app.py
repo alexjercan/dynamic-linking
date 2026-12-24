@@ -1,4 +1,4 @@
-"""Open a packaged clanker.exe in a fresh Wine prefix and check workspace startup."""
+"""Open a packaged clanker.exe or office.exe in a fresh Wine prefix and check that it opens a folder."""
 
 import argparse
 import json
@@ -10,8 +10,16 @@ import tempfile
 import time
 import zipfile
 
+# The arguments, the file with the opened folders, and the window title of each app.
+APPS = {
+    "Clanker": ([], "clanker/namespaces.json", "^Clanker$"),
+    "Office": (["."], "clanker-office/recent.json", "^workspace - Office$"),
+}
+
 
 def test_app(archive):
+    name = archive.name.split("-")[0]
+    arguments, saved, title = APPS[name]
     with tempfile.TemporaryDirectory(prefix="clanker-windows-app-") as temporary:
         work = Path(temporary)
         install = work / "install tést"
@@ -19,7 +27,7 @@ def test_app(archive):
         workspace.mkdir()
         with zipfile.ZipFile(archive) as package:
             package.extractall(install)
-        executable = install / "Clanker/bin/clanker.exe"
+        executable = install / name / "bin" / f"{name.lower()}.exe"
         prefix = work / "wine"
         with subprocess.Popen(
             ["Xvfb", "-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
@@ -37,24 +45,24 @@ def test_app(archive):
                 env.pop("WAYLAND_DISPLAY", None)
                 log = work / "app.log"
                 with log.open("wb") as output, subprocess.Popen(
-                    ["wine", str(executable)], cwd=workspace, env=env,
+                    ["wine", str(executable), *arguments], cwd=workspace, env=env,
                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 ) as app:
                     try:
                         deadline = time.monotonic() + 50
                         while time.monotonic() < deadline:
-                            assert app.poll() is None, "Clanker exited before opening a workspace"
-                            catalogs = list((prefix / "drive_c/users").glob("*/AppData/Local/clanker/namespaces.json"))
+                            assert app.poll() is None, f"{name} exited before opening a workspace"
+                            catalogs = list((prefix / "drive_c/users").glob(f"*/AppData/Local/{saved}"))
                             if catalogs:
                                 catalog = json.dumps(json.loads(catalogs[0].read_text()))
                                 assert workspace.name in catalog, catalog
-                                window = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"],
+                                window = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", title],
                                                         env=env, capture_output=True, timeout=5)
                                 if window.returncode == 0:
                                     break
                             time.sleep(0.1)
                         else:
-                            raise AssertionError("Clanker did not open a window and create a workspace catalog")
+                            raise AssertionError(f"{name} did not open a window and save the workspace")
                     except AssertionError as error:
                         error.add_note(log.read_text(errors="replace"))
                         raise
@@ -67,7 +75,7 @@ def test_app(archive):
                 if xvfb.poll() is None:
                     xvfb.terminate()
                 xvfb.wait(timeout=5)
-    print("PASS: packaged clanker.exe opens outside its install directory under Wine")
+    print(f"PASS: packaged {name.lower()}.exe opens outside its install directory under Wine")
 
 
 def main():

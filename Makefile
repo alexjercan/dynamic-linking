@@ -59,7 +59,6 @@ WINDOWS_LLHTTP_OBJ = $(addprefix build/windows/llhttp-,api.o http.o llhttp.o)
 WINDOWS_PLATFORM_SRC = modules/agent/platform_process_windows.c modules/agent/platform_file_windows.c modules/agent/platform_socket_windows.c
 WINDOWS_CHAT_SRC = $(filter-out $(AGENT_PLATFORM_SRC),$(CHAT_SRC)) $(WINDOWS_PLATFORM_SRC) modules/agent/voice_recorder_windows.c
 WINDOWS_BIN = build/windows/bin
-WINDOWS_SHARE = build/windows/share/clanker
 
 OFFICE_MODULE = modules/office/office.c
 # The office runs the agent manager and the text parts of the chat window.
@@ -70,6 +69,7 @@ OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/sfx/*.wav asset
 OFFICE_CONTENT = $(wildcard assets/office/skills/*/SKILL.md assets/office/prompts/*.md)
 OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(FILE_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(FILE_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
+WINDOWS_OFFICE_SRC = $(filter-out $(AGENT_PLATFORM_SRC),$(OFFICE_SRC)) $(WINDOWS_PLATFORM_SRC) modules/agent/voice_recorder_windows.c
 # The agents of the office work in this folder.
 OFFICE_FOLDER ?= $(CURDIR)
 
@@ -91,12 +91,16 @@ CHAT_EDITOR_OBJ = build/obj/tests/fixtures/chat_editor.o $(filter-out build/obj/
 TEST_OFFICE_OBJ = build/obj/tests/fixtures/office.o $(CHAT_SUPPORT_OBJ)
 TEST_VOICE_OBJ = build/obj/tests/fixtures/voice.o $(CHAT_SUPPORT_OBJ)
 WINDOWS_CHAT_OBJ = $(patsubst %.c,build/windows/obj/%.o,$(CHAT_MODULE) $(WINDOWS_CHAT_SRC))
+WINDOWS_OFFICE_OBJ = $(patsubst %.c,build/windows/obj/%.o,$(OFFICE_MODULE) $(WINDOWS_OFFICE_SRC))
 WINDOWS_CFLAGS = $(CHAT_COMMON_CFLAGS) -DCLANKER_BUILD_DLL -I$(WINDOWS_LLHTTP_DIR)/include -pthread
+WINDOWS_MAIN_OBJ = $(patsubst %,build/windows/obj/projects/%/main.o,clanker office)
+WINDOWS_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(MARKDOWN_LIBS) $(FILE_LIBS) \
+    -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -lwinmm -lm -pthread
 LINK_FLAGS = $(CFLAGS) $(LDFLAGS)
 DEPFILES = $(sort $(patsubst %.o,%.d,$(CHAT_OBJ) $(OFFICE_OBJ) $(BROWSER_HOST_OBJ) \
-    $(CHAT_EDITOR_OBJ) $(TEST_OFFICE_OBJ) $(TEST_VOICE_OBJ) $(WINDOWS_CHAT_OBJ) $(WINDOWS_LLHTTP_OBJ) \
+    $(CHAT_EDITOR_OBJ) $(TEST_OFFICE_OBJ) $(TEST_VOICE_OBJ) $(WINDOWS_CHAT_OBJ) $(WINDOWS_OFFICE_OBJ) $(WINDOWS_LLHTTP_OBJ) \
     build/obj/src/main.o build/obj/projects/clanker/main.o build/obj/projects/office/main.o \
-    build/windows/obj/projects/clanker/main.o $(patsubst %.c,build/obj/%.o,$(RELOAD_SOURCE))))
+    $(WINDOWS_MAIN_OBJ) $(patsubst %.c,build/obj/%.o,$(RELOAD_SOURCE))))
 
 LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_toast test_office_monitor test_office_tools test_office_results test_office_theme test_office_light test_office_settings test_office_sfx test_office_cues test_office_props test_office_coffee test_office_directory test_office_browser test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_stop_agent test_voice_send test_file_preview test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
@@ -142,6 +146,12 @@ define install_browser_review
 	install -Dm755 $(BROWSER_HOST) '$(DESTDIR)$(PREFIX)/share/$(1)/$(BROWSER_HOST)'
 	@set -e; for browser in $(EXTENSION_BROWSERS); do \
 	    install -Dm644 -t '$(DESTDIR)$(PREFIX)/share/$(1)/build/extensions/'"$$browser" build/extensions/"$$browser"/*; done
+endef
+
+# The resources of a Windows app. The arguments are the name of its share folder and its own files.
+define install_windows_share
+	@set -e; for file in assets/Iosevka-Term.ttf assets/Iosevka-LICENSE.md $(PI_EXTENSION) $(AGY_POLICY_WINDOWS) $(2); do \
+	    install -Dm644 "$$file" build/windows/share/$(1)/"$$file"; done
 endef
 
 extensions: $(EXTENSIONS)
@@ -232,8 +242,8 @@ build/obj/%.o: %.c $$(OBJECT_CONFIG) Makefile
 
 WINDOWS_OBJECT_FLAGS = $(WINDOWS_CFLAGS)
 WINDOWS_OBJECT_CONFIG = build/windows/obj/module.flags
-build/windows/obj/projects/clanker/main.o: private WINDOWS_OBJECT_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS)
-build/windows/obj/projects/clanker/main.o: private WINDOWS_OBJECT_CONFIG = build/windows/obj/app.flags
+$(WINDOWS_MAIN_OBJ): private WINDOWS_OBJECT_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS)
+$(WINDOWS_MAIN_OBJ): private WINDOWS_OBJECT_CONFIG = build/windows/obj/app.flags
 
 build/windows/obj/%.o: %.c $$(WINDOWS_OBJECT_CONFIG) Makefile
 	mkdir -p $(@D)
@@ -243,10 +253,16 @@ $(WINDOWS_LLHTTP_OBJ): build/windows/llhttp-%.o: $(WINDOWS_LLHTTP_DIR)/src/%.c b
 	mkdir -p $(@D)
 	$(CC) -std=c17 -O2 -I$(WINDOWS_LLHTTP_DIR)/include -MMD -MP -c $< -o $@
 
-$(WINDOWS_BIN)/agents.dll: $(WINDOWS_CHAT_OBJ) $(WINDOWS_LLHTTP_OBJ) build/windows/obj/link.flags Makefile
+$(WINDOWS_BIN)/agents.dll: $(WINDOWS_CHAT_OBJ)
+$(WINDOWS_BIN)/agents.dll: private WINDOWS_LIBS += $(VIDEO_LIBS)
+$(WINDOWS_BIN)/office.dll: $(WINDOWS_OFFICE_OBJ)
+$(WINDOWS_BIN)/agents.dll $(WINDOWS_BIN)/office.dll: $(WINDOWS_BIN)/%.dll: $(WINDOWS_LLHTTP_OBJ) build/windows/obj/link.flags Makefile
 	mkdir -p $(@D)
-	$(CC) $(LINK_FLAGS) -shared -Wl,--out-implib,build/windows/libagents.dll.a \
-	    $(filter %.o,$^) -o $@ $(CHAT_COMMON_LIBS) -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -lwinmm -pthread
+	$(CC) $(LINK_FLAGS) -shared -Wl,--out-implib,build/windows/lib$*.dll.a $(filter %.o,$^) -o $@ $(WINDOWS_LIBS)
+
+build/windows/app-res.o: projects/windows.rc projects/windows.manifest
+	mkdir -p $(@D)
+	$(WINDOWS_RC) $< $@
 
 build/linker: build/obj/src/main.o build/obj/link.flags Makefile
 	$(CC) $(LINK_FLAGS) $< -o $@ $(RAYLIB_LIBS) -ldl

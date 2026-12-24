@@ -27,15 +27,7 @@ install-clanker: clanker
 	@set -e; for file in $(AGENT_CONTENT); do install -Dm644 "$$file" '$(DESTDIR)$(PREFIX)/share/clanker/'"$$file"; done
 
 clanker-windows: $(WINDOWS_BIN)/clanker.exe
-	install -Dm644 assets/Iosevka-Term.ttf $(WINDOWS_SHARE)/assets/Iosevka-Term.ttf
-	install -Dm644 assets/Iosevka-LICENSE.md $(WINDOWS_SHARE)/assets/Iosevka-LICENSE.md
-	install -Dm644 $(PI_EXTENSION) $(WINDOWS_SHARE)/$(PI_EXTENSION)
-	install -Dm644 -t $(WINDOWS_SHARE)/$(AGY_POLICY_WINDOWS_DIR) $(AGY_POLICY_WINDOWS)
-	@set -e; for file in $(AGENT_CONTENT); do install -Dm644 "$$file" $(WINDOWS_SHARE)/"$$file"; done
+	$(call install_windows_share,clanker,$(AGENT_CONTENT))
 
-build/windows/clanker-res.o: projects/clanker/windows.rc projects/clanker/windows.manifest
-	mkdir -p build/windows
-	$(WINDOWS_RC) $< $@
-
-$(WINDOWS_BIN)/clanker.exe: build/windows/obj/projects/clanker/main.o $(WINDOWS_BIN)/agents.dll build/windows/clanker-res.o build/windows/obj/link.flags Makefile projects/clanker/project.mk
-	$(CC) $(LINK_FLAGS) -mwindows $< build/windows/clanker-res.o -o $@ -Lbuild/windows -lagents $(RAYLIB_LIBS)
+$(WINDOWS_BIN)/clanker.exe: build/windows/obj/projects/clanker/main.o $(WINDOWS_BIN)/agents.dll build/windows/app-res.o build/windows/obj/link.flags Makefile projects/clanker/project.mk
+	$(CC) $(LINK_FLAGS) -mwindows $(filter %.o,$^) -o $@ -Lbuild/windows -lagents $(RAYLIB_LIBS)

@@ -71,7 +71,7 @@
           };
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           ci = clankerShell (headlessGraphics // {
-            nativeBuildInputs = clankerTools ++ [pkgs.python3 pkgs.xorg-server];
+            nativeBuildInputs = clankerTools ++ [pkgs.python3 pkgs.xorg-server pkgs.imagemagick pkgs.shared-mime-info];
             buildInputs = clankerLibraries;
           });
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {

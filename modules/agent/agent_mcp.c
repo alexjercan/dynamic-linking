@@ -637,7 +637,7 @@ static bool valid_message(const char *text) {
 }
 
 /* An error with a position. The reply copies the text, and calls run one after the other. */
-__attribute__((format(printf, 1, 2))) static const char *argument_error(const char *format, ...) {
+AIDS_PRINTF_FORMAT(1, 2) static const char *argument_error(const char *format, ...) {
     static char text[ARGUMENT_ERROR_CAP];
     va_list args;
     va_start(args, format);

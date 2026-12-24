@@ -1,6 +1,5 @@
 #include "../../modules/office/office.h"
 #include "../../modules/office/office_map.h"
-#include "../../modules/agent/platform.h"
 #include "../../src/ui.h"
 
 #include <raylib.h>
@@ -21,7 +20,9 @@ int main(int argc, char **argv) {
     }
     const char *requested = argc == 2 ? argv[1] : ".";
     char folder[PATH_CAP], resources[PATH_CAP];
-    if (!DirectoryExists(requested) || !platform_path_resolve(requested, folder, sizeof folder)) {
+    // The current folder has no path if it was deleted.
+    const char *current = DirectoryExists(requested) && ChangeDirectory(requested) == 0 ? GetWorkingDirectory() : NULL;
+    if (!current || (size_t)snprintf(folder, sizeof folder, "%s", current) >= sizeof folder) {
         fprintf(stderr, "Office: Could not open the folder %s\n", requested);
         return EXIT_FAILURE;
     }

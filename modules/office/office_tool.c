@@ -2,6 +2,7 @@
 
 #include "../agent/agent_background.h"
 #include "../agent/agent_mcp.h"
+#include "../agent/platform.h"
 #include "office_map.h"
 
 #include <ctype.h>
@@ -135,8 +136,8 @@ static const char *file_path(Json *record, size_t *count) {
 }
 
 static const char *base_name(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return slash != NULL && slash[1] ? slash + 1 : path;
+    const char *name = platform_path_name(path);
+    return name[0] ? name : path;
 }
 
 static void describe_file(Office_Tool *tool, Json *record) {

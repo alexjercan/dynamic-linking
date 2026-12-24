@@ -1,4 +1,4 @@
-"""Package the Windows executable, resources, and transitive MSYS2 DLLs."""
+"""Package a Windows app: its executable, resources, and transitive MSYS2 DLLs."""
 
 import argparse
 from pathlib import Path
@@ -13,6 +13,8 @@ SYSTEM_DLLS = frozenset("""
     setupapi shcore shell32 shlwapi ucrtbase user32 userenv usp10 uxtheme
     version winhttp winmm wldap32 ws2_32 wsock32 xmllite
 """.split())
+# The library of each app. Its folder in the archive has the capitalized name of the app.
+LIBRARIES = {"clanker": "agents.dll", "office": "office.dll"}
 DLL_NAME = re.compile(r"DLL Name:\s*(\S+)")
 
 
@@ -20,9 +22,10 @@ def system_dll(name):
     return name.removesuffix(".dll") in SYSTEM_DLLS or name.startswith(("api-ms-win-", "ext-ms-win-"))
 
 
-def package(app, prefix, output, objdump):
+def package(product, app, prefix, output, objdump):
+    folder, share = product.capitalize(), app / "share" / product
     binary = app / "bin"
-    needed = {name: binary / name for name in ("clanker.exe", "agents.dll")}
+    needed = {name: binary / name for name in (f"{product}.exe", LIBRARIES[product])}
     installed = {path.name.lower(): path for path in (prefix / "bin").glob("*.dll")}
     pending = list(needed.values())
     while pending:
@@ -37,32 +40,34 @@ def package(app, prefix, output, objdump):
             needed[name] = installed[name]
             pending.append(installed[name])
 
-    resources = [path for path in (app / "share").rglob("*") if path.is_file()]
+    resources = [path for path in share.rglob("*") if path.is_file()]
     for relative in ("assets/Iosevka-Term.ttf", "assets/Iosevka-LICENSE.md", "modules/agent/agent-mcp.ts",
                      "modules/agent/agy-policy/windows/.agents/hooks.json",
                      "modules/agent/agy-policy/windows/.agents/deny.json"):
-        if not (app / "share/clanker" / relative).is_file():
+        if not (share / relative).is_file():
             raise SystemExit(f"Missing app resource {relative}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, path in sorted(needed.items()):
-            archive.write(path, f"Clanker/bin/{name}")
+            archive.write(path, f"{folder}/bin/{name}")
         for path in sorted(resources):
-            archive.write(path, f"Clanker/{path.relative_to(app).as_posix()}")
+            archive.write(path, f"{folder}/{path.relative_to(app).as_posix()}")
         licenses = prefix / "share/licenses"
         for path in sorted(licenses.rglob("*")):
             if path.is_file():
-                archive.write(path, f"Clanker/licenses/{path.relative_to(licenses).as_posix()}")
+                archive.write(path, f"{folder}/licenses/{path.relative_to(licenses).as_posix()}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", choices=LIBRARIES)
     parser.add_argument("--app", type=Path, default=Path("build/windows"))
     parser.add_argument("--prefix", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=Path("build/Clanker-Windows-x86_64.zip"))
+    parser.add_argument("--output", type=Path, help="default: build/<Name>-Windows-x86_64.zip")
     parser.add_argument("--objdump", default="objdump")
     args = parser.parse_args()
-    package(args.app, args.prefix, args.output, args.objdump)
+    output = args.output or Path(f"build/{args.name.capitalize()}-Windows-x86_64.zip")
+    package(args.name, args.app, args.prefix, output, args.objdump)
 
 
 if __name__ == "__main__":

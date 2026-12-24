@@ -1,4 +1,5 @@
 #include "office_theme.h"
+#include "../../vendor/aids.h"
 
 #include <json-c/json.h>
 #include <stdarg.h>
@@ -29,7 +30,7 @@ static Office_Theme themes[OFFICE_THEME_LIMIT];
 static size_t theme_count, selected;
 static char error[512];
 
-__attribute__((format(printf, 1, 2)))
+AIDS_PRINTF_FORMAT(1, 2)
 static bool fail(const char *format, ...) {
     va_list args;
     va_start(args, format);

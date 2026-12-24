@@ -78,6 +78,16 @@ def run(command, cwd, env, title, log="app.log"):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=10)
+            # The program can be a child of the launcher of an AppImage. Its window must be gone too.
+            until(lambda: not group_alive(process.pid), "end of the program")
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def state_folder(env, folder):
@@ -85,16 +95,28 @@ def state_folder(env, folder):
     return Path(env["XDG_STATE_HOME"]) / "clanker-office" / sha256(str(folder).encode()).hexdigest()
 
 
+def library(app):
+    """An AppImage has no library next to it."""
+    return app.parent.parent / "lib/office.so"
+
+
 def test_arguments(app, work, env):
     for arguments, message in ((["missing"], "Could not open the folder missing"), (["one", "two"], "Usage: ")):
         result = subprocess.run([app, *arguments], cwd=work, env=env, capture_output=True, text=True, timeout=10)
         assert result.returncode == 1 and message in result.stderr, result
+    if not library(app).exists():
+        return  # An AppImage always has its resources.
+    gone = work.parent / "gone"
+    gone.mkdir()
+    result = subprocess.run(["sh", "-c", 'rmdir "$1" && exec "$2"', "sh", gone, app], cwd=gone, env=env,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1 and "Could not open the folder ." in result.stderr, result
     # Keep the library in place so the executable can reach its resource check.
     alone = work.parent / "alone"
     (alone / "bin").mkdir(parents=True)
     (alone / "lib").mkdir()
     shutil.copy(app, alone / "bin/office")
-    shutil.copy(app.parent.parent / "lib/office.so", alone / "lib/office.so")
+    shutil.copy(library(app), alone / "lib/office.so")
     result = subprocess.run([alone / "bin/office", work], cwd=alone, env=env,
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 1 and "Could not locate the installed resources" in result.stderr, result
@@ -111,9 +133,11 @@ def test_folder(app, work, env, sleeper):
         office.expect("OFFICE: Clicked tile 23,15: Floor 0", start)
         office.click((sleeper["x"] + 16, sleeper["y"] + 16))
         office.expect("OFFICE: Clicked agent 1", start)
-        office.xdo("type", "--delay", "20", "Standalone hello")
-        office.key("Return")
-        until(lambda: "Standalone hello" in prompts(), "prompt at the CLI")
+        # An AppImage has its own /nix, so it cannot start a CLI that needs the /nix of the system.
+        if library(app).exists():
+            office.xdo("type", "--delay", "20", "Standalone hello")
+            office.key("Return")
+            until(lambda: "Standalone hello" in prompts(), "prompt at the CLI")
         office.screenshot("app-room.png")
         # Escape closes the bubble, not the program.
         office.key("Escape")
@@ -234,7 +258,7 @@ def test_loader():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", nargs="?", type=Path, help="path to an installed bin/office")
+    parser.add_argument("executable", nargs="?", type=Path, help="path to an installed bin/office or an AppImage")
     args = parser.parse_args()
     if args.executable is not None:
         test_app(args.executable.absolute())

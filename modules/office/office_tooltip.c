@@ -4,6 +4,7 @@
 #include "../agent/platform.h"
 #include "office_theme.h"
 #include "office_ui_coffee.h"
+#include "../../vendor/aids.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -32,7 +33,7 @@ static Color state_color(const Agent_Summary *agent) {
            agent->starting || agent->busy || agent->background_active ? office_theme()->accent_border : office_theme()->muted;
 }
 
-__attribute__((format(printf, 3, 4)))
+AIDS_PRINTF_FORMAT(3, 4)
 static void line(Office_Tooltip *tooltip, Color color, const char *format, ...) {
     if (tooltip->count == OFFICE_TOOLTIP_LINES) return;
     va_list args;

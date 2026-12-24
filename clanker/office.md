@@ -17,7 +17,7 @@ The standalone program links against `office.so` and loads resources from
 `../share/office` relative to the executable. Use `make install-office` to
 install it under `PREFIX`. Use `nix build .#office` to build the Nix package
 or `make office-appimage` to build `build/Office.AppImage`.
-See [packaging](packaging.md) for the install layout.
+See [packaging](packaging.md) for the install layout and the Windows ZIP.
 
 Without a folder, for example from an application launcher, the program first
 shows the [building directory](#building-directory). It never opens an office on

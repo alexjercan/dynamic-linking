@@ -64,30 +64,43 @@ use the regular Nix package if your harness CLIs are installed through Nix.
 
 ## Windows preview
 
-Extract `Clanker-Windows-x86_64.zip` and open `Clanker/bin/clanker.exe`.
-Keep the rest of the extracted folder in place. The archive contains `agents.dll`,
-Raylib, the other runtime DLLs, the font, and the Pi MCP extension. Windows
-stores workspace metadata under `%LOCALAPPDATA%\clanker`.
+Extract `Clanker-Windows-x86_64.zip` and open `Clanker/bin/clanker.exe`, or
+extract `Office-Windows-x86_64.zip` and open `Office/bin/office.exe`. Keep the
+rest of the extracted folder in place. Each archive contains the library of its
+app (`agents.dll` or `office.dll`), Raylib, the other runtime DLLs, the font,
+and the Pi MCP extension. The Office archive also has the Office art, themes,
+prompts, and skills. Windows stores workspace metadata under
+`%LOCALAPPDATA%\clanker` and `%LOCALAPPDATA%\clanker-office`. Browser review is
+not available on Windows.
 
 Install and sign in to a harness separately. Put native harness executables on
 `PATH`. For Codex, use a native `codex.exe` with app-server support. If it is
 not on `PATH`, set `CLANKER_CODEX_ENTRY` to its absolute path. For npm-installed
-Pi, put `node.exe` on `PATH` and set `CLANKER_PI_ENTRY`
-to the absolute path of `@earendil-works/pi-coding-agent/dist/bundle/cli.js`
-under your global npm modules directory. Clanker runs that entry point directly
-with Node; it does not execute `.cmd` shims. Restart Clanker after changing the
-environment. Real Windows harness sessions and microphone capture are not yet
-verified. The Windows ZIP does not include a recorder.
+Pi, put `node.exe` on `PATH` and set `CLANKER_PI_ENTRY` to the absolute path of
+`@earendil-works/pi-coding-agent/dist/bundle/cli.js` under your global npm
+modules directory. Clanker runs that entry point directly with Node; it does not
+execute `.cmd` shims. The Office uses the same variables. Restart the app after
+changing the environment. Real Windows harness sessions and microphone capture
+are not yet verified. The Windows ZIPs do not include a recorder.
+
+CI builds both archives with MSYS2 UCRT64. In that shell, with the packages and
+the llhttp sources from the workflow:
+
+```sh
+make -j2 CC=gcc clanker-windows office-windows
+python projects/package-windows.py clanker --prefix "$MINGW_PREFIX"
+python projects/package-windows.py office --prefix "$MINGW_PREFIX"
+```
 
 ## GitHub Actions
 
-[Clanker CI](../.github/workflows/ci.yml) runs on branch pushes, pull requests,
-and manual runs. Linux tests the Nix app and AppImage. Windows builds the ZIP
-with MSYS2 UCRT64; Wine tests the platform code and launches the actual packaged
-app from a separate workspace. Both x86-64 packages are available as artifacts.
-Extract the Linux artifact's tar archive to retain the AppImage's executable
-permission. A pushed `v*-preview.*` tag publishes both tested packages as a
-GitHub prerelease only after all checks pass.
+[Clanker and Office CI](../.github/workflows/ci.yml) runs on branch pushes, pull
+requests, and manual runs. Linux tests the Nix package and the AppImage of both
+apps. Windows builds both ZIPs with MSYS2 UCRT64; Wine tests the platform code
+and launches each packaged app from a separate workspace. All x86-64 packages
+are available as artifacts. Extract the Linux artifact's tar archive to retain
+the executable permission of the AppImages. A pushed `v*-preview.*` tag
+publishes both apps as one GitHub prerelease only after all checks pass.
 
 The prerelease also has the [Clanker Review extension](browser-extension.md):
 `Clanker-Review-Chromium.zip` and `Clanker-Review-Firefox.xpi`. The extension
@@ -135,11 +148,19 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_clanker_app.py res
 nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_clanker_app.py build/Clanker.AppImage
 ```
 
-Build the Office package and test the installed executable:
+Build the Office package and test the installed executable and the AppImage:
 
 ```fish
 nix build .#office
+make office-appimage
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py result/bin/office
+nix develop .#ci --command env TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1 python3 tests/test_office_app.py build/Office.AppImage
+```
+
+Test a Windows archive under Wine. The name of the archive selects the app:
+
+```fish
+nix develop .#windows --command env TMPDIR=/tmp python3 tests/test_windows_app.py build/Office-Windows-x86_64.zip
 ```
 
 When writing or updating installed-app smoke tests:
