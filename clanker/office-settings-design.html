@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en" data-theme="warm-amber">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Office Settings</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --screen: #17110a;
+    --panel: #22190f;
+    --input: #100b06;
+    --border: #634824;
+    --text: #ffebc2;
+    --muted: #c4a575;
+    --heading: #fcd34d;
+    --accent: #fbbf24;
+    --selected: #3f2b11;
+    --ok: #8be2ac;
+    --warn: #ffad79;
+    --danger: #fecaca;
+    --on-accent: #1c1306;
+    --case: #baaa8c;
+    --case-light: #ded0b3;
+    --case-shadow: #6a5a43;
+    --clock-art: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAn0lEQVR42mNgGAWjYBQMRaCkYPIfG6abxWkFLVgxzRxCyGKaOgSbxV++vMGKsTmEqpajW2hi5gHG+BxCkSOQHYDL14RCg2wHEGM5Nt9TzRED6gBig56QA8h2xKBzAK7UjssByOppGgIXPDwwMF2jgGbZccAdQC1H0LwcGPDSEFfuoIrlxFRGxNSKVK8R6VodD4oGyaBokg2aRukooAUAAFffTacforPuAAAAAElFTkSuQmCC");
+    --plant-art: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAABACAYAAAB7jnWuAAABRElEQVR42u2XOwrCQBCGcwbxACJW1jlDilQWFpYWlh7BIgfxOOIxvEpkhYHNsrPuzOxDkxn4CSGw/8fOg0nTaGhoaGj8e2w37VjVvL8fxyoQYA4qCuGaF4cAgNvz/JsA5mmrKIAvPUlBbAMX4JtYEO51FgMAs/21nygWAPsWBeEzdjVfAJ+5OcwHURWAUnzi67cBOMbkLsBqQGJMbsEY81ANiEexOwckAOIJSK10kDvAooswZMoFsEHIi0YRAKo5FwCFwAA4025eANwUkMxzFCELgNqG1OpnbUTYOmY0HNqPQhMw+WZsg9gA2VbwEAgAVPs3LAKA5dQFyJJ7c8BrOIkk2gek5iIIBaheAzbE49JNDjXvMUrSngqgAMsGWK92nRTAnMEyBqUAAJHNUwNEQWAAHLEAMAiOWOYhEK6SrGZVTBcRbyLOXERCV4RhAAAAAElFTkSuQmCC");
+    --window-art: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABJ0lEQVR42u2auw3CQAxAMwpiBoZhAEahZg5qRqCioKCiYgRElYIOBCIS+d3X+dz5PckSQgE7D/uITlcUAAAAAABflovVK+ew3nxZ3rMOowQEIKAuYHsaNsbOg4AhBDRbTJWAvjnLXoDrgpOlAN9VFwFCAmLGLfkRkMqT3N+gVLclKSD0SQ8BjACPwghAgJQANkTYEHGLze7QGyrWAAT8bvZ5Wbde+wowybR9n7iA/e3hFKaCTZ/rymMT4FpTV56kBHR10yQCXH4RU9HJd4CPgLFGwHZN83oRAaaWDC24yvMvKjbfYAJiRiBEQGi+SQX4FhwrgBFgBBgBRmBWIyApYBYdoGo/oDpEpEFAS8LnjeP5qipqEhCAAOUCNJwQ9ToxCgAAAACQP2+iHlPEPkgyRQAAAABJRU5ErkJggg==");
+  }
+  [data-theme="phosphor-green"] {
+    --screen: #0c1711;
+    --panel: #112118;
+    --input: #08110c;
+    --border: #315940;
+    --text: #c8f7d6;
+    --muted: #99c4a7;
+    --heading: #fde047;
+    --accent: #4ade80;
+    --selected: #1a3d29;
+    --ok: #9af4c0;
+    --warn: #ffcc87;
+    --danger: #fecaca;
+    --on-accent: #0d2215;
+    --case: #b6ad98;
+    --case-light: #ddd4be;
+    --case-shadow: #60594c;
+  }
+  [data-theme="retro-90s"] {
+    color-scheme: light;
+    --screen: #e7e1d3;
+    --panel: #f4efe4;
+    --input: #fffdf8;
+    --border: #8b8373;
+    --text: #1f242b;
+    --muted: #5c574d;
+    --heading: #1e3a5f;
+    --accent: #254b9e;
+    --selected: #dbeafe;
+    --ok: #146038;
+    --warn: #854010;
+    --danger: #991b1b;
+    --on-accent: #fff;
+    --case: #c3b9a2;
+    --case-light: #e9e1d0;
+    --case-shadow: #746956;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    min-height: 100vh;
+    margin: 0;
+    padding: clamp(14px, 4vw, 56px) clamp(10px, 4vw, 48px);
+    background-color: #24201d;
+    background-image: radial-gradient(ellipse at 50% 7%, #503b2b66, transparent 62%),
+                      radial-gradient(circle, #c3a48425 1px, transparent 1px);
+    background-size: auto, 13px 13px;
+    color: var(--text);
+    font: 14px/1.5 "Iosevka Term", "DejaVu Sans Mono", monospace;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  h1, h2, h3, p { margin: 0; }
+  h1, h2 { font-family: system-ui, sans-serif; letter-spacing: -.035em; }
+  h1 { font-size: clamp(25px, 4vw, 36px); line-height: 1.15; color: var(--heading); }
+  h2 { font-size: 30px; line-height: 1.15; }
+  h3 { font-size: 15px; line-height: 1.4; }
+  .muted, .hint { color: var(--muted); }
+  .hint { font-size: 12px; }
+  .monitor {
+    max-width: 1160px;
+    margin: auto;
+    padding: clamp(8px, 1.5vw, 18px) clamp(8px, 1.5vw, 18px) 0;
+    border: 2px solid #211b15;
+    background: var(--case);
+    border-radius: 20px 20px 15px 15px;
+    box-shadow: inset 3px 4px var(--case-light), inset -4px -4px var(--case-shadow),
+                0 23px 65px #0008, 0 5px 0 #463b2d;
+  }
+  .bezel {
+    padding: clamp(5px, 1vw, 12px);
+    border-radius: 11px;
+    background: #302925;
+    box-shadow: inset 2px 3px 0 #130f0d, inset -2px -2px 0 #7b6a54;
+  }
+  .screen {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--screen);
+    position: relative;
+  }
+  .screen::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(0deg, #0000000c 0 1px, transparent 1px 5px);
+  }
+  .titlebar, .page-head, .card-head, .setting-line, .bottom, .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .titlebar {
+    padding: 17px clamp(13px, 3vw, 26px);
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .clock {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    background: var(--clock-art) center / 100% no-repeat;
+    image-rendering: pixelated;
+  }
+  .close { width: 34px; min-height: 34px; padding: 0; }
+  .layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+  .rail {
+    display: flex;
+    flex-direction: column;
+    padding: 23px 14px 14px;
+    border-right: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel) 64%, var(--screen));
+  }
+  .nav-group + .nav-group { margin-top: 21px; }
+  .scope {
+    display: block;
+    margin: 0 0 7px 8px;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: bold;
+    letter-spacing: .11em;
+    text-transform: uppercase;
+  }
+  .tab {
+    width: 100%;
+    padding: 9px 10px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+  }
+  .tab:hover { border-color: var(--border); }
+  .tab[aria-selected="true"] {
+    border-color: var(--border);
+    box-shadow: inset 3px 0 var(--accent);
+    background: var(--selected);
+    color: var(--heading);
+    font-weight: bold;
+  }
+  .icon {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--accent);
+  }
+  .scene {
+    overflow: hidden;
+    min-height: 112px;
+    margin: auto 0 0;
+    border: 1px solid var(--border);
+    position: relative;
+    background:
+      linear-gradient(transparent 74%, var(--border) 74% 75%, var(--input) 75%),
+      repeating-linear-gradient(90deg, transparent 0 32px, var(--border) 32px 33px),
+      var(--panel);
+  }
+  .scene::before, .scene::after {
+    content: "";
+    position: absolute;
+    image-rendering: pixelated;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: contain;
+  }
+  .scene::before { width: 64px; height: 64px; left: 20px; top: 12px; background-image: var(--window-art); }
+  .scene::after { width: 32px; height: 64px; bottom: 11px; right: 24px; background-image: var(--plant-art); }
+  .work { min-height: 560px; padding: clamp(15px, 3vw, 28px); }
+  .page-head { align-items: end; margin-bottom: 20px; }
+  .page-head p { margin-top: 6px; }
+  .button {
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--panel);
+    padding: 8px 11px;
+  }
+  .button:hover { border-color: var(--accent); background: var(--selected); }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: bold; }
+  .primary:hover { background: color-mix(in srgb, var(--accent) 87%, var(--text)); }
+  button:disabled { cursor: wait; opacity: .7; }
+  .providers, .health, .theme-options { display: grid; gap: 11px; }
+  .providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card {
+    min-width: 0;
+    padding: 13px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--panel);
+  }
+  .provider { min-height: 118px; }
+  .provider .card-head { align-items: start; }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--ok);
+  }
+  .status::before { content: ""; width: 6px; height: 6px; background: currentColor; }
+  .status.warning { color: var(--warn); }
+  .quota { margin-top: 12px; }
+  .quota-value { color: var(--heading); }
+  .meter {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 7px;
+    margin: 4px 0;
+    border: 0;
+    background: var(--input);
+  }
+  .meter::-webkit-progress-bar { background: var(--input); }
+  .meter::-webkit-progress-value { background: var(--accent); }
+  .meter::-moz-progress-bar { background: var(--accent); }
+  .provider p { margin-top: 10px; }
+  .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 11px 0 16px; }
+  .theme-pick {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px;
+    padding: 11px;
+    cursor: pointer;
+  }
+  .theme-pick:has(:checked) { border-color: var(--accent); background: var(--selected); }
+  .theme-pick input { margin: 3px 0 0; accent-color: var(--accent); }
+  .swatches { display: flex; grid-column: 1 / -1; margin-top: 3px; }
+  .swatches i { flex: 1; height: 15px; border: 1px solid var(--border); background: var(--swatch); }
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+  }
+  .switch input { width: 19px; height: 19px; margin: 0; accent-color: var(--accent); }
+  .health { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 12px; }
+  .health h3 { margin-bottom: 4px; }
+  .form { display: grid; gap: 11px; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+  .field { display: grid; gap: 5px; }
+  .field input, .field select {
+    min-width: 0;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--input);
+  }
+  .actions { justify-content: flex-end; flex-wrap: wrap; }
+  .feedback { flex: 1; min-height: 1.5em; color: var(--ok); font-size: 12px; }
+  .feedback.error { color: var(--danger); }
+  .model-list { margin: 0; padding: 0; list-style: none; }
+  .model-list li { padding: 9px 0; border-top: 1px solid var(--border); }
+  .model-list li > div { min-width: 0; overflow-wrap: anywhere; }
+  .model-list li .button { flex: none; }
+  .models { margin-bottom: 12px; }
+  .models > label { margin-bottom: 11px; }
+  .bottom {
+    min-height: 42px;
+    padding: 0 10px;
+    color: #382f22;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  .prototype { display: flex; align-items: center; gap: 8px; }
+  .prototype::before { content: ""; width: 10px; height: 6px; background: #526526; border: 1px solid #3c4924; }
+  .vents { width: 55px; height: 10px; background: repeating-linear-gradient(90deg, #524632 0 3px, transparent 3px 7px); }
+  #reopen { display: block; margin: 20vh auto 0; }
+  @media (max-width: 850px) {
+    .layout { grid-template-columns: 172px minmax(0, 1fr); }
+    .rail { padding-left: 9px; padding-right: 9px; }
+    .page-head { align-items: start; }
+  }
+  @media (min-width: 681px) and (max-height: 750px) {
+    body { padding-block: 10px; }
+    .monitor { display: flex; flex-direction: column; max-height: calc(100dvh - 20px); }
+    .bezel, .screen { display: flex; flex-direction: column; min-height: 0; }
+    .titlebar, .bottom { flex: none; }
+    .layout { min-height: 0; }
+    .work, .rail { min-height: 0; overflow: auto; }
+    .scene { display: none; }
+  }
+  @media (max-width: 680px) {
+    .layout { display: block; }
+    .brand { gap: 8px; }
+    .clock { width: 34px; height: 34px; }
+    .rail { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 9px; border: 0; border-bottom: 1px solid var(--border); }
+    .nav-group { display: contents; }
+    .scope, .scene { display: none; }
+    .tab { width: auto; padding: 6px; gap: 5px; }
+    .icon { display: none; }
+    .work { min-height: 0; }
+  }
+  @media (max-width: 480px) {
+    .rail { gap: 4px; }
+    .tab { font-size: 12px; }
+    .providers, .fields, .theme-options { grid-template-columns: 1fr; }
+    .page-head { gap: 8px; }
+    .page-head .button { padding: 5px 7px; }
+    .health { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+  <main class="monitor" id="settings" aria-labelledby="window-title">
+    <div class="bezel">
+      <div class="screen">
+        <header class="titlebar">
+          <div class="brand"><span class="clock" aria-hidden="true"></span><h1 id="window-title">Office Settings</h1></div>
+          <button type="button" class="button close" id="close" aria-label="Close settings">X</button>
+        </header>
+        <div class="layout">
+          <nav class="rail" role="tablist" aria-label="Settings pages" aria-orientation="vertical">
+            <div class="nav-group" role="presentation">
+              <span class="scope" aria-hidden="true">This office</span>
+              <button type="button" class="tab" id="office-tab" role="tab" aria-selected="false" aria-controls="office" tabindex="-1"><span class="icon" aria-hidden="true">O</span>Office</button>
+            </div>
+            <div class="nav-group" role="presentation">
+              <span class="scope" aria-hidden="true">Shared with Clanker</span>
+              <button type="button" class="tab" id="accounts-tab" role="tab" aria-selected="true" aria-controls="accounts"><span class="icon" aria-hidden="true">A</span>Accounts</button>
+              <button type="button" class="tab" id="dictation-tab" role="tab" aria-selected="false" aria-controls="dictation" tabindex="-1"><span class="icon" aria-hidden="true">D</span>Dictation</button>
+              <button type="button" class="tab" id="models-tab" role="tab" aria-selected="false" aria-controls="models" tabindex="-1"><span class="icon" aria-hidden="true">M</span>Models</button>
+            </div>
+            <div class="scene" aria-hidden="true"></div>
+          </nav>
+          <div class="work">
+            <section id="office" role="tabpanel" aria-labelledby="office-tab" hidden>
+              <header class="page-head"><div><h2>Office</h2><p class="muted">Theme and sounds for this office.</p></div></header>
+              <h3 id="theme-title">Color theme</h3>
+              <div class="theme-options" role="radiogroup" aria-labelledby="theme-title">
+                <label class="theme-pick card"><span>Warm Amber CRT</span><input type="radio" name="theme" value="warm-amber" checked>
+                  <span class="swatches" aria-hidden="true"><i style="--swatch:#17110a"></i><i style="--swatch:#634824"></i><i style="--swatch:#fbbf24"></i><i style="--swatch:#ffebc2"></i></span>
+                </label>
+                <label class="theme-pick card"><span>Phosphor Green CRT</span><input type="radio" name="theme" value="phosphor-green">
+                  <span class="swatches" aria-hidden="true"><i style="--swatch:#0c1711"></i><i style="--swatch:#315940"></i><i style="--swatch:#4ade80"></i><i style="--swatch:#c8f7d6"></i></span>
+                </label>
+                <label class="theme-pick card"><span>90s Cozy Pixel OS</span><input type="radio" name="theme" value="retro-90s">
+                  <span class="swatches" aria-hidden="true"><i style="--swatch:#e7e1d3"></i><i style="--swatch:#8b8373"></i><i style="--swatch:#254b9e"></i><i style="--swatch:#fffdf8"></i></span>
+                </label>
+              </div>
+              <div class="card setting-line">
+                <div><h3 id="sounds-title">Office sounds</h3><p class="hint">Room sounds and alerts.</p></div>
+                <label class="switch"><input id="sounds" type="checkbox" role="switch" aria-labelledby="sounds-title" checked><span id="sound-state">On</span></label>
+              </div>
+            </section>
+            <section id="accounts" role="tabpanel" aria-labelledby="accounts-tab">
+              <header class="page-head">
+                <div><h2>Accounts</h2><p class="muted">Sign-in and usage limits shared with Clanker.</p></div>
+                <button type="button" class="button" id="refresh">Refresh</button>
+              </header>
+              <div class="providers" id="providers"></div>
+              <p class="hint" id="account-feedback" role="status" style="margin-top:12px">To sign in, open the provider CLI.</p>
+            </section>
+            <section id="dictation" role="tabpanel" aria-labelledby="dictation-tab" hidden>
+              <header class="page-head"><div><h2>Dictation</h2><p class="muted">Speech-to-text settings shared with Clanker.</p></div></header>
+              <div class="health">
+                <div class="card"><h3>Recorder</h3><span class="status">PipeWire available</span></div>
+                <div class="card"><h3>Microphone</h3><span class="status">Input detected</span></div>
+              </div>
+              <form class="card form" id="dictation-form" novalidate>
+                <label class="field">Endpoint URL<input id="endpoint" type="url" value="http://127.0.0.1:10301/inference" aria-describedby="endpoint-help"></label>
+                <p class="hint" id="endpoint-help">Clear the URL to turn off dictation.</p>
+                <div class="fields">
+                  <label class="field">Model <input id="speech-model" placeholder="Optional"></label>
+                  <label class="field">API key variable <input id="key-variable" placeholder="Optional"></label>
+                </div>
+                <p class="hint">Enter the environment variable name.</p>
+                <div class="actions"><span id="dictation-feedback" class="feedback" role="status"></span><button class="button primary">Save</button></div>
+              </form>
+            </section>
+            <section id="models" role="tabpanel" aria-labelledby="models-tab" hidden>
+              <header class="page-head"><div><h2>Models</h2><p class="muted">Model choices shared with Clanker.</p></div></header>
+              <div class="card models">
+                <label class="field">Harness
+                  <select id="harness">
+                    <option value="codex">Codex</option><option value="claude">Claude Code</option>
+                    <option value="agy">AGY</option><option value="pi">Pi</option><option value="copilot">GitHub Copilot</option>
+                  </select>
+                </label>
+                <ul class="model-list" id="model-list"></ul>
+                <p class="hint" id="empty-models" hidden>No models for this harness.</p>
+              </div>
+              <form class="card form" id="model-form" novalidate>
+                <div class="fields">
+                  <label class="field">Model ID<input id="model-id" required placeholder="Model ID from the harness"></label>
+                  <label class="field">Display name<input id="model-label" placeholder="Optional"></label>
+                </div>
+                <div class="actions"><span id="model-feedback" class="feedback" role="status"></span><button class="button primary">Add model</button></div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="bottom"><span class="prototype">Prototype / Sample data</span><span class="vents" aria-hidden="true"></span></footer>
+  </main>
+  <button type="button" class="button" id="reopen" hidden>Open settings</button>
+
+  <template id="provider-template">
+    <article class="card provider">
+      <div class="card-head"><h3></h3><span class="status"></span></div>
+      <p class="hint"></p>
+      <div class="quotas"></div>
+    </article>
+  </template>
+  <template id="quota-template">
+    <div class="quota">
+      <div class="setting-line"><span class="quota-label"></span><strong class="quota-value"></strong></div>
+      <progress class="meter" max="100"></progress>
+      <span class="hint reset"></span>
+    </div>
+  </template>
+  <template id="model-template">
+    <li class="setting-line"><div><strong></strong><div class="hint"></div></div><button type="button" class="button">Remove</button></li>
+  </template>
+
+<script>
+"use strict";
+
+const byId = id => document.getElementById(id);
+const prototypeLabel = "in this preview";
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+const settings = byId("settings");
+const close = byId("close");
+const reopen = byId("reopen");
+const compact = matchMedia("(max-width: 680px)");
+
+function orientTabs() {
+  document.querySelector('[role="tablist"]').setAttribute("aria-orientation", compact.matches ? "horizontal" : "vertical");
+}
+
+compact.addEventListener("change", orientTabs);
+orientTabs();
+
+function selectTab(selected) {
+  for (const tab of tabs) {
+    const active = tab === selected;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    byId(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+
+for (const tab of tabs) {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", event => {
+    const step = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[event.key];
+    let index = tabs.indexOf(tab);
+    if (step) index = (index + step + tabs.length) % tabs.length;
+    else if (event.key === "Home") index = 0;
+    else if (event.key === "End") index = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    selectTab(tabs[index]);
+    tabs[index].focus();
+  });
+}
+
+function setOpen(open) {
+  settings.hidden = !open;
+  reopen.hidden = open;
+  if (open) tabs.find(tab => tab.tabIndex === 0).focus();
+  else reopen.focus();
+}
+
+close.addEventListener("click", () => setOpen(false));
+reopen.addEventListener("click", () => setOpen(true));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !settings.hidden) setOpen(false);
+});
+
+for (const radio of document.querySelectorAll('input[name="theme"]')) {
+  radio.addEventListener("change", () => { document.documentElement.dataset.theme = radio.value; });
+}
+
+byId("sounds").addEventListener("change", event => {
+  byId("sound-state").textContent = event.currentTarget.checked ? "On" : "Off";
+});
+
+const sampleAccounts = [
+  {name: "Codex", status: "Signed in", limits: [
+    {label: "5-hour limit", used: 36, reset: "Today at 4:30 PM"},
+    {label: "Weekly limit", used: 18, reset: "Monday at 9:00 AM"},
+  ]},
+  {name: "Claude Code", status: "Signed in", limits: [
+    {label: "5-hour limit", used: 69, reset: "Today at 5:15 PM"},
+    {label: "Weekly limit", used: 45, reset: "Friday at 9:00 AM"},
+  ]},
+  {name: "AGY", status: "Signed out", warning: true, note: "Sign in through the AGY CLI to see Gemini limits."},
+  {name: "Pi", status: "Ready", note: "No usage limits reported."},
+  {name: "GitHub Copilot", status: "Signed in", limits: [
+    {label: "Monthly allowance", used: 24, reset: "January 1 at 12:00 AM"},
+  ]},
+];
+
+for (const account of sampleAccounts) {
+  const card = byId("provider-template").content.cloneNode(true);
+  card.querySelector("h3").textContent = account.name;
+  const status = card.querySelector(".status");
+  status.textContent = account.status;
+  status.classList.toggle("warning", Boolean(account.warning));
+  const note = card.querySelector("p");
+  note.textContent = account.note ?? "";
+  note.hidden = !account.note;
+  for (const {label, used, reset} of account.limits ?? []) {
+    const row = byId("quota-template").content.cloneNode(true);
+    row.querySelector(".quota-label").textContent = label;
+    row.querySelector(".quota-value").textContent = `${used}% used`;
+    const meter = row.querySelector("progress");
+    meter.value = used;
+    meter.setAttribute("aria-label", `${account.name} ${label}`);
+    row.querySelector(".reset").textContent = `Resets ${reset}`;
+    card.querySelector(".quotas").append(row);
+  }
+  byId("providers").append(card);
+}
+
+byId("refresh").addEventListener("click", event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  byId("account-feedback").textContent = "Refreshing sample accounts...";
+  setTimeout(() => {
+    button.disabled = false;
+    byId("account-feedback").textContent = "Sample accounts refreshed. To sign in, open the provider CLI.";
+  }, 350);
+});
+
+function setFeedback(id, message, error = false) {
+  const element = byId(id);
+  element.textContent = message;
+  element.classList.toggle("error", error);
+}
+
+function validEndpoint(value) {
+  if (!value) return true;
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+byId("dictation-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const endpoint = byId("endpoint");
+  const key = byId("key-variable");
+  for (const field of [endpoint, key]) field.removeAttribute("aria-invalid");
+  const url = endpoint.value.trim();
+  const variable = key.value.trim();
+  const invalid = !validEndpoint(url) ? [endpoint, "Enter an HTTP or HTTPS endpoint."] :
+    variable && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable) ? [key, "Enter an environment variable name."] : null;
+  if (invalid) {
+    const [field, message] = invalid;
+    field.setAttribute("aria-invalid", "true");
+    field.focus();
+    setFeedback("dictation-feedback", message, true);
+    return;
+  }
+  setFeedback("dictation-feedback", url ? `Saved ${prototypeLabel}.` : `Dictation off ${prototypeLabel}.`);
+});
+
+const catalog = {
+  codex: [{id: "gpt-6.2-sol", label: "GPT 6.2 Sol"}],
+  claude: [{id: "sonnet", label: "Sonnet"}],
+  agy: [{id: "gemini-4-neon", label: "Gemini 4 Neon"}],
+  pi: [{id: "gemma/gemma-4-12B-it-qat", label: "Gemma 4 12B (llama.cpp)"}],
+  copilot: [{id: "auto", label: "Copilot Auto"}],
+};
+
+const harness = byId("harness");
+const modelId = byId("model-id");
+const modelLabel = byId("model-label");
+
+function renderModels() {
+  const entries = catalog[harness.value];
+  const list = byId("model-list");
+  list.replaceChildren();
+  byId("empty-models").hidden = entries.length !== 0;
+  for (const entry of entries) {
+    const row = byId("model-template").content.cloneNode(true);
+    row.querySelector("strong").textContent = entry.label || entry.id;
+    row.querySelector(".hint").textContent = entry.label ? entry.id : "";
+    const remove = row.querySelector("button");
+    remove.setAttribute("aria-label", `Remove ${entry.label || entry.id}`);
+    remove.addEventListener("click", () => {
+      entries.splice(entries.indexOf(entry), 1);
+      renderModels();
+      harness.focus();
+      setFeedback("model-feedback", `Model removed ${prototypeLabel}.`);
+    });
+    list.append(row);
+  }
+}
+
+harness.addEventListener("change", () => {
+  setFeedback("model-feedback", "");
+  renderModels();
+});
+
+byId("model-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const id = modelId.value.trim();
+  const entries = catalog[harness.value];
+  const message = !id ? "Enter a model ID." :
+    entries.some(entry => entry.id === id) ? "This model is already listed." :
+    harness.value === "pi" && !/^[^/]+\/.+$/.test(id) ? "Pi uses provider/model IDs." : "";
+  if (message) {
+    modelId.focus();
+    setFeedback("model-feedback", message, true);
+    return;
+  }
+  entries.push({id, label: modelLabel.value.trim()});
+  event.currentTarget.reset();
+  renderModels();
+  setFeedback("model-feedback", `Model added ${prototypeLabel}.`);
+});
+
+renderModels();
+</script>
+</body>
+</html>
