@@ -1,0 +1,37 @@
+#ifndef OFFICE_UI_H
+#define OFFICE_UI_H
+
+#include "../../src/ui.h"
+#include "../agent/chat_editor.h"
+#include "office_map.h"
+
+/* Text and controls that all windows of the Office share. */
+
+#define OFFICE_UI_PAD 8
+#define OFFICE_UI_MARGIN 8 // Smallest distance to the edge of the window.
+#define OFFICE_UI_BORDER 2 // Border width at 1x.
+
+typedef struct {
+    Editor_Context editing;  // Has the size of a text cell. The text fields use it.
+    Font font;
+    float scale;             // Text size compared with 1x.
+    int border;
+} Office_UI;
+
+/* Call once at the start of each frame. Returns NULL if the font could not load. */
+Office_UI *office_ui_begin(Office_View view, float delta_seconds);
+void office_ui_unload(void);
+
+void office_ui_panel(const Office_UI *ui, Rectangle area, Color border);
+/* Draw one line and cut it with "..." after a number of columns. */
+void office_ui_text(const Office_UI *ui, const char *text, int x, int y, int columns, Color color);
+int office_ui_columns(const char *text);
+/* The height of text in rows of a width in pixels. */
+int office_ui_wrapped_height(Office_UI *ui, const char *text, int width);
+void office_ui_draw_wrapped(Office_UI *ui, const char *text, int x, int y, int width, Color color);
+int office_ui_button_width(const Office_UI *ui, const char *label);
+int office_ui_button_height(const Office_UI *ui);
+/* Returns true when the button is clicked. */
+bool office_ui_button(const Office_UI *ui, const char *label, Rectangle area, bool enabled);
+
+#endif

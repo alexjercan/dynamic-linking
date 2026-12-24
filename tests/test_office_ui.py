@@ -1,0 +1,231 @@
+"""The Office tooltips and the chat bubble, with fake CLIs of all five harnesses and real input."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import re
+
+from test_chat import GET, PROMPT, request, until
+from test_mcp import ASK_USER, BACKGROUND_START, TODO_CREATE, TODO_UPDATE, Mcp
+from test_office_sim import HARNESSES, HOLD, MODULE, hire, office_window
+from test_reload import publish, wait_for
+from test_workspace import CONFIGS
+
+WIDTH, HEIGHT = 960, 512
+SPOKEN = re.compile(rb"\x1e(?:You|Agent|Queued): [^\x1e]*[^\x1e\s]")
+WHEEL_UP, WHEEL_DOWN = "4", "5"
+# Points in the window at 1x.
+POINTS = {"desk 1": (80, 180), "desk 8": (560, 340), "whiteboard": (320, 32), "server rack": (896, 80)}
+
+
+def windows(office):
+    return json.loads((office.build / "office-sim.json").read_text())
+
+
+def shown(office, label, **fields):
+    def check():
+        state = windows(office)
+        return state if all(state[key] == value for key, value in fields.items()) else None
+    try:
+        return until(check, label)
+    except AssertionError as error:
+        state = windows(office)
+        error.add_note(str({key: value for key, value in state.items() if key != "workers"}))
+        raise
+
+
+def inside(area):
+    x, y, width, height = area
+    assert x >= 0 and y >= 0 and x + width <= WIDTH and y + height <= HEIGHT, area
+
+
+def move(office, point):
+    office.xdo("mousemove", "--window", office.window, *map(str, point))
+
+
+def click(office, button="1"):
+    office.xdo("mousedown", button, "sleep", "0.05", "mouseup", button)
+
+
+def tooltip(office, point, *texts):
+    move(office, point)
+
+    def check():
+        state = windows(office)
+        return state if state["tooltip"] and all(any(text in line for line in state["tooltip"]) for text in texts) else None
+    try:
+        state = until(check, f"tooltip with {texts}")
+    except AssertionError as error:
+        error.add_note(str(windows(office)["tooltip"]))
+        raise
+    inside(state["tooltip_area"])
+    return state["tooltip"]
+
+
+def open_bubble(office, id):
+    worker = office.at(id, "lounge")
+    office.hover(worker)
+    click(office)
+    state = shown(office, f"bubble of {id}", bubble=id)
+    inside(state["bubble_area"])
+    return state
+
+
+def write(office, text):
+    office.xdo("type", "--delay", "15", text)
+
+
+def send(office, text):
+    write(office, text)
+    office.xdo("key", "Return")
+
+
+def reply_to(office, id, text):
+    """Wait for the end of the turn that has this prompt."""
+    def check():
+        reply = request(office.build, GET, id)
+        _, prompt, answer = reply.transcript.rpartition(b"You: " + text)
+        return reply if prompt and b"Agent: " in answer and not reply.agent(id).busy else None
+    return until(check, f"reply to {text}")
+
+
+def test_chat(office, id, name, client):
+    """The same conversation works with each harness."""
+    build = office.build
+    state = open_bubble(office, id)
+    assert state["messages"] == 0
+    send(office, "Hello office")
+    reply = reply_to(office, id, b"Hello office")
+    assert f"{name} turn 1".encode() in reply.transcript.lower()
+    shown(office, "two messages", messages=2, notice=None)
+
+    # The bubble hides tool calls. The fake Codex reports a tool only for this prompt.
+    if name == "codex":
+        assert request(build, PROMPT, id, prompt=b"Track a to-do").ok
+        until(lambda: not request(build, GET, id).agent(id).busy, "tool turn")
+    assert request(build, PROMPT, id, prompt=HOLD).ok
+    client.tool(TODO_CREATE, {"title": f"Task of {name}"})
+    until(lambda: b"Tool: " in request(build, GET, id).transcript, "tool record")
+    client.tool(ASK_USER, {"questions": [
+        {"question": "Which wall?", "options": ["North", "South"], "allowFreeform": False},
+        {"question": "Which **color** do you want for it?", "options": ["Red"], "allowFreeform": True}]})
+    until(lambda: windows(office)["question"], "question in the bubble")
+    until(lambda: not request(build, GET, id).agent(id).busy, "end of the turn")
+    inside(windows(office)["bubble_area"])
+    office.screenshot(f"question-{name}.png")
+    # South with the keyboard, then a typed answer.
+    office.xdo("key", "Down", "key", "space", "key", "Return")
+    office.xdo("key", "Down")
+    send(office, "Dark blue")
+    shown(office, "answered question", question=0)
+    reply = until(lambda: (r := request(build, GET, id)).agent(id).busy == 0 and b"Typed answer: Dark blue" in r.transcript and r,
+                  "answer in the conversation")
+    assert b"Selected: South" in reply.transcript and b"Selected: Red" not in reply.transcript
+    count = len(SPOKEN.findall(reply.transcript))
+    shown(office, f"{count} spoken messages", messages=count)
+
+    # Scroll back, and keep the place while the agent writes.
+    for i in range(3):
+        assert request(build, PROMPT, id, prompt=f"Line {i}\n\n".encode() + b"- item\n" * 8).ok
+        until(lambda: not request(build, GET, id).agent(id).busy, "long reply")
+    office.at(id, "lounge")  # The bubble moves with the employee.
+    state = until(lambda: (s := windows(office))["scroll_limit"] and s, "long conversation")
+    x, y, width, height = state["bubble_area"]
+    move(office, (x + width // 2, y + height // 3))
+    office.screenshot(f"chat-{name}.png")
+    for _ in range(4):
+        click(office, WHEEL_UP)
+    state = until(lambda: (s := windows(office))["scroll"] and s, "scrolled back")
+    assert not state["tooltip"], "The bubble covers the room"
+    for _ in range(80):
+        if windows(office)["scroll"] == 0:
+            break
+        click(office, WHEEL_DOWN)
+    shown(office, "newest message", scroll=0)
+    office.xdo("key", "Escape")
+    shown(office, "closed bubble", bubble=0)
+
+
+def test_harnesses():
+    with office_window() as open_office, open_office() as office:
+        agents = {}
+        for index, (name, config) in enumerate(HARNESSES.items()):
+            id = hire(office.build, name.encode(), config)  # Only an agent without a parent can ask the user.
+            agents[id] = name, Mcp(office.build, index, name)
+        for id, (name, client) in agents.items():
+            test_chat(office, id, name, client)
+
+
+def test_tooltips(office, boss, helper, client):
+    build = office.build
+    board, rack = POINTS["whiteboard"], POINTS["server rack"]
+    tooltip(office, board, "The board is empty")
+    tooltip(office, rack, "No jobs")
+    tooltip(office, POINTS["desk 8"], "Desk 8", "Free")
+    worker = office.at(helper, "lounge")
+    tooltip(office, (worker["x"] + 16, worker["y"] + 16), "Helper", "Idle", "Reports to Boss", CONFIGS["pi"]["model"].decode())
+    tooltip(office, POINTS["desk 1"], "Desk 1: Boss", "Idle", "No to-dos")
+
+    task = client.tool(TODO_CREATE, {"title": "Paint the wall " + "very " * 25 + "carefully"})
+    id = task["id"]
+    tooltip(office, board, "0 of 1 done", f"#{id} Pending: Paint the wall")
+    client.tool(TODO_UPDATE, {"id": id, "status": "in_progress", "assigned_to": boss})
+    tooltip(office, POINTS["desk 1"], f"Works on #{id} Paint the wall")
+    office.screenshot("tooltip-desk.png")
+    for number in range(14):
+        client.tool(TODO_CREATE, {"title": f"Chair {number}"})
+    tooltip(office, board, "0 of 15 done", "+5 more")
+    office.screenshot("tooltip-whiteboard.png")
+    client.tool(BACKGROUND_START, {"argv": ["sleep", "60"]})
+    client.tool(BACKGROUND_START, {"argv": ["false"]})
+    lines = tooltip(office, rack, "running", "failed")
+    assert "running" in lines[1] and "sleep" in lines[1], lines
+    office.screenshot("tooltip-rack.png")
+    assert request(build, GET, boss).ok
+
+
+def test_window(office, helper):
+    """Close and open the bubble, and keep the unsent text."""
+    build = office.build
+    open_bubble(office, helper)
+    write(office, "Unsent words")
+    move(office, (5, HEIGHT - 5))
+    click(office)
+    shown(office, "closed by a click outside", bubble=0)
+    open_bubble(office, helper)
+    # New code opens the same bubble with the same text.
+    start = len(office.log.read_text(errors="replace"))
+    source = office.build.parent / MODULE
+    publish(source, source.read_text() + "\n// reload\n")
+    wait_for(office.app, office.log, f"{MODULE}: Activated generation 2", start)
+    shown(office, "bubble after a reload", bubble=helper)
+    send(office, " and more")
+    reply_to(office, helper, b"Unsent words and more")
+    send(office, "/btw What?")
+    until(lambda: windows(office)["notice"], "refused command")
+    office.xdo("keydown", "ctrl", "keydown", "a", "sleep", "0.1", "keyup", "a", "keyup", "ctrl")
+    send(office, "/new")
+    shown(office, "new conversation", messages=0, notice=None)
+    # The second click on the employee closes the bubble. It walked, so find it again.
+    office.hover(office.at(helper, "lounge"))
+    click(office)
+    shown(office, "closed by a second click", bubble=0)
+
+
+def test_windows():
+    with office_window() as open_office, open_office() as office:
+        boss = hire(office.build, b"Boss", CONFIGS["pi"])
+        helper = hire(office.build, b"Helper", CONFIGS["pi"], boss)
+        client = Mcp(office.build, 0, "pi")
+        test_tooltips(office, boss, helper, client)
+        test_window(office, helper)
+
+
+def main():
+    with ThreadPoolExecutor() as pool:
+        for part in [pool.submit(test_harnesses), pool.submit(test_windows)]:
+            part.result()
+    print("PASS: Office tooltips, and chat bubble with prompts, questions, scrolling, and reload with all harnesses")
+
+
+if __name__ == "__main__":
+    main()

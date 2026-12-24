@@ -69,18 +69,20 @@ WINDOWS_SHARE = build/windows/share/clanker
 CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(LDFLAGS) {source} $(CHAT_SRC) -o {output} $(CHAT_LIBS)
 
 OFFICE_MODULE = modules/office/office.c
-# The office runs the agent manager without the chat window.
-OFFICE_SRC = modules/office/office_map.c modules/office/office_sim.c $(AGENT_SRC) modules/agent/chat_tool.c
+# The office runs the agent manager and the text parts of the chat window.
+OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble)
+OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown)
+OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
 OFFICE_ART = $(sort $(wildcard assets/office/*.png))
-OFFICE_WATCH = $(OFFICE_SRC) modules/office/office_map.h modules/office/office_sim.h $(AGENT_HDR) modules/agent/chat_tool.h $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
-OFFICE_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(JSON_CFLAGS) $(GIO_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS) -fPIC -shared -Wl,-z,defs
-OFFICE_LIBS = $(RAYLIB_LIBS) $(JSON_LIBS) $(GIO_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
+OFFICE_WATCH = $(OFFICE_SRC) $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
+OFFICE_FLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(GIO_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS) -fPIC -shared -Wl,-z,defs
+OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(GIO_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
 # The agents of the office work in this folder.
 OFFICE_FOLDER ?= $(CURDIR)
 OFFICE_REGISTER = register $(OFFICE_MODULE) $(OFFICE_WATCH) -- $(CC) $(OFFICE_FLAGS) $(LDFLAGS) {source} $(OFFICE_SRC) -o {output} $(OFFICE_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register run-office office-register office-assets test-linux test-chat-editor
 all: build/linker

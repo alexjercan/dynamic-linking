@@ -5,9 +5,31 @@
 
 #include "agent_mailbox.h"
 
+#include <json-c/json.h>
+
 #define SIM_REPLY "build/office-sim.json"
 #define SIM_REPLY_TEMP SIM_REPLY ".tmp"
 #define TEST_SPEED 4 // The rules have their own test at normal speed.
+
+static void write_area(FILE *output, const char *name, Rectangle area) {
+    fprintf(output, "\"%s\":[%d,%d,%d,%d],", name, (int)area.x, (int)area.y, (int)area.width, (int)area.height);
+}
+
+/* What the tooltip and the chat bubble show. */
+static void write_windows(FILE *output) {
+    Office_Bubble_Info bubble = office_bubble_info();
+    struct json_object *lines = json_object_new_array();
+    for (size_t i = 0; i < tooltip.count; ++i)
+        json_object_array_add(lines, json_object_new_string(tooltip.lines[i].text));
+    fprintf(output, "\"tooltip\":%s,", json_object_to_json_string(lines));
+    json_object_put(lines);
+    write_area(output, "tooltip_area", tooltip.area);
+    write_area(output, "bubble_area", bubble.area);
+    write_area(output, "bubble_anchor", bubble.anchor);
+    fprintf(output, "\"bubble\":%u,\"messages\":%zu,\"scroll\":%d,\"scroll_limit\":%d,\"question\":%u,\"notice\":%s%s%s,",
+            office_bubble_agent(), bubble.messages, bubble.scroll, bubble.scroll_limit, bubble.question,
+            bubble.notice ? "\"" : "", bubble.notice ? bubble.notice : "null", bubble.notice ? "\"" : "");
+}
 
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
@@ -16,7 +38,9 @@ static void write_sim(void) {
     };
     FILE *output = fopen(SIM_REPLY_TEMP, "w");
     if (!output) { test_error("Could not open the simulation log"); return; }
-    fprintf(output, "{\"elapsed\":%f,\"workers\":[", state->elapsed);
+    fprintf(output, "{\"elapsed\":%f,", state->elapsed);
+    write_windows(output);
+    fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &state->sim.workers[i];

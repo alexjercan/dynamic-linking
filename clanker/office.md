@@ -22,7 +22,7 @@ smaller than 960 x 512 shows the center of the room at 1x.
 
 `office_map.c` is the source for the prop positions, the blocked tiles, and
 the spots where agents stand or sit. It also converts screen points to tiles
-and props. Hover a prop or an employee to highlight it. Click to log it.
+and props.
 
 ## What the employees do
 
@@ -58,6 +58,44 @@ A reload keeps the agents, their turns, and their positions. Change
 `OFFICE_LAYOUT_VERSION` in `office.c` when you change `Office_State` or
 `Office_Sim`. The old module then refuses the reload and continues to run.
 Restart the loader to use the new one.
+
+## Tooltips
+
+Hover a prop or an employee to see its live state. The tooltip stays inside the
+window. `office_tooltip.c` writes the text.
+
+| Hover | Tooltip |
+| --- | --- |
+| Whiteboard | Progress and the open to-dos of the folder |
+| Desk | The agent, its state, its current to-do, its jobs, and its context use |
+| Server rack | Background jobs of all agents, active ones first |
+| Employee | Name, state, boss, harness, model, and thinking level |
+| Other prop | Name |
+
+## Chat bubble
+
+Click an employee to talk to its agent. The bubble opens above the employee, or
+below it if there is more space, and moves with it. It shows only what you and
+the agent said. It does not show tool calls, files, or messages between agents.
+
+- Press Enter to send and Shift+Enter for a new line. You can also send during a turn.
+- `/new` and `/clear` start a new conversation. `/compact` compacts it. The
+  bubble refuses `/btw`, because it cannot show the answer.
+- Use the mouse wheel, Page Up, or Page Down to scroll.
+- **Stop** ends the turn.
+- Press Escape, click outside, or click the employee again to close the bubble.
+
+A question from the agent replaces the text field. Click the options, or use
+Up, Down, and Space. Enter goes to the next question and submits the last one.
+Tab and Shift+Tab change the question. You can submit when the turn has ended
+and all questions have an answer.
+
+The bubble saves unsent text when it closes and before a reload. After a reload,
+the same bubble is open. Answers that you did not submit are lost.
+
+`office_ui_bubble.c` is the bubble. It uses the text field and the Markdown
+layout of the chat window. `office_ui.c` has the font, the panels, and the
+buttons for all windows of the Office.
 
 ## Art
 
@@ -137,10 +175,12 @@ only what happened.
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_room.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 ```
 
 The first test checks the room. The second one checks the agent functions. The
-third one checks what the employees do, with fake CLIs of all five harnesses.
+third one checks what the employees do, and the fourth one checks the tooltips
+and the chat bubble. Both use fake CLIs of all five harnesses.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the third test. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last two tests. This needs ImageMagick.

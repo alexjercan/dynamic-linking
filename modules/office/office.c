@@ -5,6 +5,8 @@
 #include "../agent/state_writer.h"
 #include "office_map.h"
 #include "office_sim.h"
+#include "office_tooltip.h"
+#include "office_ui_bubble.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -14,7 +16,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 2u
+#define OFFICE_LAYOUT_VERSION 3u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -125,10 +127,12 @@ typedef struct {
     double elapsed;
     Agent_Namespaces *spaces;
     Office_Sim sim;
+    uint32_t bubble_agent;  // The open chat bubble. Valid only during a reload.
 } Office_State;
 
 static Office_State *state;
 static const char *office_error;
+static Office_Tooltip tooltip;  // Of this frame.
 static Texture2D textures[TEXTURE_COUNT];
 static bool tried_textures;
 static const char *failed_asset;
@@ -142,6 +146,11 @@ static void unload_textures(void) {
 
 __attribute__((destructor)) static void unload(void) {
     unload_textures();
+    office_ui_unload();
+    chat_input_release();
+    // After a reload, the next generation has the state and the saved text.
+    if (state != NULL) office_bubble_save(state->spaces);
+    office_bubble_unload();
     if (state == NULL) return;
     agent_namespaces_destroy(state->spaces);
     state_writer_stop();
@@ -354,23 +363,32 @@ static void draw_hierarchy(Office_View view, const Office_Worker *worker) {
     }
 }
 
+/* Hover shows a tooltip. A click on an agent opens its bubble, and a click outside closes it. */
 static void handle_mouse(Office_View view) {
-    Vector2 mouse = GetMousePosition(), room;
+    tooltip.count = 0;
+    Vector2 mouse = ui_mouse_position(), room;
+    if (office_bubble_contains(mouse)) return;
+    uint32_t folder = agent_namespaces_at(state->spaces, 0);
     const Office_Prop *prop = office_view_prop(view, mouse);
     const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
     if (worker != NULL) {
         draw_hierarchy(view, worker);
         DrawRectangleLinesEx(office_view_rectangle(view, office_worker_area(worker)), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
+        office_tooltip_agent(&tooltip, &state->sim, worker);
     } else if (prop != NULL) {
         DrawRectangleLinesEx(office_view_area(view, prop->sprite), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
+        office_tooltip_prop(&tooltip, state->spaces, folder, &state->sim, prop);
     }
+    if (!ui_mouse_pressed(MOUSE_BUTTON_LEFT)) return;
+    uint32_t open = office_bubble_agent(), clicked = worker != NULL ? worker->info.id : 0;
+    // A second click on the same agent closes its bubble.
+    if (open || clicked) office_bubble_open(state->spaces, folder, clicked != open ? clicked : 0);
     Office_Tile tile;
-    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || !office_view_tile(view, mouse, &tile)) return;
     if (worker != NULL) {
-        TraceLog(LOG_INFO, "OFFICE: Clicked agent %u", worker->info.id);
-    } else {
+        TraceLog(LOG_INFO, "OFFICE: Clicked agent %u", clicked);
+    } else if (office_view_tile(view, mouse, &tile)) {
         TraceLog(LOG_INFO, "OFFICE: Clicked tile %d,%d: %s %d", tile.x, tile.y,
                  prop != NULL ? office_prop_name(prop->kind) : "Floor",
                  prop != NULL ? prop->number : 0);
@@ -415,6 +433,7 @@ static void draw_error(const char *text) {
 }
 
 static void update(float delta_seconds) {
+    chat_input_begin_frame();
     if (state == NULL && office_error == NULL) open_office();
     if (state != NULL) {
         state->elapsed += delta_seconds;
@@ -430,14 +449,25 @@ static void update(float delta_seconds) {
         return;
     }
     Office_View view = office_view_fit(GetScreenWidth(), GetScreenHeight());
+    Office_UI *ui = office_ui_begin(view, delta_seconds);
+    if (ui == NULL) {
+        draw_error("Office could not load " CLANKER_FONT_PATH);
+        return;
+    }
     draw_ground(view);
     draw_lights(view);
     draw_room(view);
     handle_mouse(view);
     draw_badges(view);
+    office_bubble_update(ui, view, state->spaces, &state->sim);
+    office_tooltip_draw(ui, &tooltip, GetMousePosition());
 }
 
 static void *reload_state(uint32_t *version) {
+    if (state != NULL) {
+        state->bubble_agent = office_bubble_agent();
+        office_bubble_save(state->spaces);
+    }
     // The writer thread runs code from this module, so it must finish before the module unloads.
     state_writer_stop();
     *version = OFFICE_STATE_VERSION;
@@ -447,6 +477,7 @@ static void *reload_state(uint32_t *version) {
 static bool adopt_state(void *live, uint32_t version) {
     if (state != NULL || version != OFFICE_STATE_VERSION) return false;
     state = live;
+    office_bubble_open(state->spaces, agent_namespaces_at(state->spaces, 0), state->bubble_agent);
     TraceLog(LOG_INFO, "OFFICE: Kept the office state at %.2f seconds", state->elapsed);
     return true;
 }
