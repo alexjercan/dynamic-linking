@@ -537,8 +537,8 @@ def check_background(path, work, pi, pi_id, claude, claude_id, agy, agy_id):
     claude.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
     assert pi.tool(BACKGROUND_DELETE, {"job_id": job}) == {"job_id": job, "deleted": True}
     assert job not in [item["job_id"] for item in pi.tool(BACKGROUND_LIST, {})["jobs"]]
-    assert "not found" in pi.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
-    assert "not found" in pi.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
+    assert "was removed" in pi.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
+    assert "was removed" in pi.tool(BACKGROUND_DELETE, {"job_id": job}, error=True)
     assert "not found" in pi.tool(BACKGROUND_DELETE, {"job_id": 999}, error=True)
 
     timeout = start("import time; time.sleep(60)", timeout_seconds=1)["job_id"]

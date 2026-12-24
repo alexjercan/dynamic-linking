@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define IO_CHUNK 8192
 #define LINE_LIMIT (8u * 1024u * 1024u)
@@ -180,6 +181,8 @@ typedef struct {
 #define STATE_PROMPT_PRESETS "promptPresets"
 #define STATE_SKILLS "skills"
 #define STATE_DETACHED "detachedFiles" // Office only.
+#define STATE_PRESENTED "presentedFiles" // Office only.
+#define FILE_CHECK_MS 1000
 /* Per-agent files in the workspace state folder. The draft is composer text. The
  * unsent file holds a first prompt queued while the CLI starts, until the CLI
  * accepts it or the chat takes it back. Neither file is sent automatically. */
@@ -204,6 +207,7 @@ struct Agent_Manager {
     size_t preset_count;
     bool overseer; // Holds at most one agent, which cannot be deleted.
     Agent_Namespaces *spaces; // Set for the overseer only.
+    int64_t files_checked;
     bool office; // Messages follow the tree, parents can change, and events are recorded.
     struct { Agent_Event items[EVENT_LIMIT]; size_t first, count; uint64_t lost; } events; // Ring.
 };
@@ -251,6 +255,7 @@ typedef struct {
     Agent_Skill_Set skills;
     // Path to a number of presented files. The user removed the path from the first files of this number. Can be NULL.
     Json *detached;
+    Json *presented; // Unix time in seconds at which each visible file was last presented. Office only.
     uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
     char *unsent_prompt; // User prompt that startup could not submit; returned to the composer.
@@ -1201,6 +1206,7 @@ static void free_agent(Agent *a) {
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
     json_object_put(a->detached);
+    json_object_put(a->presented);
     aids_array_free(&a->live);
     steer_removed(a, 0);
     aids_array_free(&a->steering);
@@ -1725,6 +1731,8 @@ static const char *reset_conversation(Agent *a) {
     aids_string_builder_clear(&a->transcript);
     json_object_put(a->detached);
     a->detached = NULL;
+    json_object_put(a->presented);
+    a->presented = NULL;
     a->history_failed = false;
     a->history_patch_at = 0;
     ++a->history_revision;
@@ -1913,6 +1921,13 @@ const char *agent_mcp_dispatch_work(Agent_Manager *overseer, uint32_t sender, ui
     return queue_message(from, to, project, target, text, 0, &message_id, error);
 }
 
+/* Start the retention time of a file, or start it again. */
+static bool file_presented(void *context, const char *path) {
+    Agent *a = context;
+    if (!a->presented) a->presented = json_object_new_object();
+    return a->presented && put(a->presented, path, json_object_new_int64(time(NULL)));
+}
+
 const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, bool inline_preview,
                                     const char *const *paths, size_t count) {
     Agent *a = find_agent(&manager->agents, caller);
@@ -1942,6 +1957,8 @@ const char *agent_mcp_present_files(Agent_Manager *manager, uint32_t caller, boo
             break;
         }
     }
+    for (size_t i = 0; !error && manager->office && i < count; ++i)
+        if (!file_presented(a, json_object_get_string(json_object_array_get_idx(files, i)))) error = AGENT_ALLOCATION_FAILED;
     if (!error) {
         const char *body = json_object_to_json_string_ext(files, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
         History_Kind kind = inline_preview ? ROW_PREVIEW : ROW_ATTACH;
@@ -2497,6 +2514,81 @@ static bool load_detached(Agent *a, Json *entry) {
     return true;
 }
 
+typedef struct {
+    const Agent *agent;
+    uint64_t index;
+    Add_File add;
+    void *context;
+} Attached_Files;
+
+static bool add_attached(void *context, const char *path) {
+    Attached_Files *files = context;
+    uint64_t index = files->index++, before;
+    // Presented again after the detach, the file is back.
+    if (files->agent->detached && read_uint(files->agent->detached, path, INT64_MAX, &before) && index < before) return true;
+    return files->add(files->context, path);
+}
+
+/* Hide a file until the agent presents it again. */
+static const char *hide_file(Agent *a, const char *path) {
+    uint64_t count = 0;
+    if (!presented_files(a, count_file, &count)) return "Could not read the files of this agent.";
+    if (!a->detached) a->detached = json_object_new_object();
+    return a->detached && put(a->detached, path, json_object_new_uint64(count)) ? NULL : AGENT_ALLOCATION_FAILED;
+}
+
+static bool add_missing_time(void *context, const char *path) {
+    Agent *a = context;
+    return json_object_object_get_ex(a->presented, path, NULL) || file_presented(a, path);
+}
+
+static bool load_presented(Agent *a, Json *entry) {
+    Json *presented;
+    if (json_object_object_get_ex(entry, STATE_PRESENTED, &presented)) {
+        if (!json_object_is_type(presented, json_type_object)) return false;
+        json_object_object_foreach(presented, path, value) {
+            (void)value;
+            uint64_t at;
+            if (!read_uint(presented, path, INT64_MAX, &at)) return false;
+        }
+        a->presented = json_object_get(presented);
+    }
+    // Files without a saved time get the full time from now on.
+    if (!presented_files(a, add_attached, &(Attached_Files){.agent = a, .add = add_missing_time, .context = a}))
+        aids_log(AIDS_ERROR, "Agents: Could not read the presented files of %s", a->info.name);
+    return true;
+}
+
+static bool file_expired(const Agent *a, const char *path, Json *time_value, int64_t now) {
+    int64_t age = now - json_object_get_int64(time_value);
+    if (age < 0) json_object_set_int64(time_value, now); // The clock moved back.
+    return age >= AGENT_FILE_RETENTION_SECONDS ||
+           (!platform_path_is_inside(path, a->manager->cwd) && platform_path_is_temporary(path) && platform_path_is_missing(path));
+}
+
+static const char *next_expired_file(const Agent *a, int64_t now) {
+    if (!a->presented) return NULL;
+    json_object_object_foreach(a->presented, path, value) if (file_expired(a, path, value, now)) return path;
+    return NULL;
+}
+
+/* Remove old files and lost temporary files from the list. The disk and the conversation do not change. */
+static void expire_files(Agent_Manager *manager) {
+    int64_t now = time(NULL);
+    bool changed = false;
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i) {
+        const char *path;
+        while ((path = next_expired_file(items[i], now)) != NULL) {
+            const char *error = hide_file(items[i], path);
+            if (error) aids_log(AIDS_ERROR, "Agents: Could not remove %s from the printer: %s", path, error);
+            json_object_object_del(items[i]->presented, path);
+            changed = true;
+        }
+    }
+    if (changed) save_state(manager);
+}
+
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return true;
     uint64_t version, selected, last_id, last_message;
@@ -2536,7 +2628,8 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         if (validate_create(manager, &r)) return false;
         Agent *a = create_agent(manager, &r, (uint32_t)id);
         if (!a || !load_initial_prompt(a, entry) || !load_skills(a, entry) || !append_slice(&a->transcript,
-                                aids_string_slice_from_parts((const unsigned char *)transcript, length)) || !load_detached(a, entry)) return false;
+                                aids_string_slice_from_parts((const unsigned char *)transcript, length)) ||
+            !load_detached(a, entry) || (manager->office && !load_presented(a, entry))) return false;
         a->tool_serial = a->old_serial = serial;
         interrupt_btw(a);
         a->info.parent_id = (uint32_t)parent;
@@ -2640,6 +2733,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         save_initial_prompt(entry, a) &&
         save_skills(entry, &a->skills) &&
         (!a->detached || put(entry, STATE_DETACHED, json_object_get(a->detached))) &&
+        (!a->presented || put(entry, STATE_PRESENTED, json_object_get(a->presented))) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
                      put(entry, STATE_SESSION, json_object_new_boolean(false))) &&
         json_object_array_add(agents, entry) == 0) return true;
@@ -2782,6 +2876,10 @@ static void agent_manager_tick(Agent_Manager *manager) {
         // Wake only at an idle boundary. Do not interrupt a turn or a user question.
         deliver_background_notice(items[i]);
         dispatch_todo(items[i], now);
+    }
+    if (manager->office && now - manager->files_checked >= FILE_CHECK_MS) {
+        manager->files_checked = now;
+        expire_files(manager);
     }
     reap_due_agents(manager, now);
 }
@@ -3028,21 +3126,6 @@ const char *agent_namespaces_background_action(Agent_Namespaces *spaces, uint32_
     return stop ? background_stop(&a->background, job) : background_remove(&a->background, job);
 }
 
-typedef struct {
-    const Agent *agent;
-    uint64_t index;
-    Add_File add;
-    void *context;
-} Attached_Files;
-
-static bool add_attached(void *context, const char *path) {
-    Attached_Files *files = context;
-    uint64_t index = files->index++, before;
-    // Presented again after the detach, the file is back.
-    if (files->agent->detached && read_uint(files->agent->detached, path, INT64_MAX, &before) && index < before) return true;
-    return files->add(files->context, path);
-}
-
 bool agent_namespaces_files(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id,
                             bool (*add)(void *context, const char *path), void *context) {
     const Agent *a = namespace_agent(spaces, ns, id);
@@ -3052,10 +3135,9 @@ bool agent_namespaces_files(const Agent_Namespaces *spaces, uint32_t ns, uint32_
 const char *agent_namespaces_detach_file(Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *path) {
     Agent *a = namespace_agent(spaces, ns, id);
     if (!a) return UNKNOWN_AGENT;
-    uint64_t count = 0;
-    if (!presented_files(a, count_file, &count)) return "Could not read the files of this agent.";
-    if (!a->detached) a->detached = json_object_new_object();
-    if (!a->detached || !put(a->detached, path, json_object_new_uint64(count))) return AGENT_ALLOCATION_FAILED;
+    const char *error = hide_file(a, path);
+    if (error) return error;
+    if (a->presented) json_object_object_del(a->presented, path);
     return save_state(a->manager) ? NULL : "Could not save the change.";
 }
 

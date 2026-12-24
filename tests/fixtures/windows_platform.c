@@ -290,6 +290,18 @@ static void test_files(void) {
     char resolved[4 * NAME_CAP];
     assert(platform_path_is_absolute(text_path));
     assert(platform_path_resolve(text_path, resolved, sizeof resolved));
+    assert(!platform_path_is_missing(resolved));
+    char *project = utf8(current), project_path[4 * NAME_CAP], temporary[4 * NAME_CAP];
+    assert(platform_path_resolve(project, project_path, sizeof project_path));
+    assert(platform_path_is_inside(resolved, project_path) && !platform_path_is_inside(project_path, resolved));
+    free(project);
+    wchar_t temp[MAX_PATH + 1];
+    assert(GetTempPathW(MAX_PATH + 1, temp) > 0);
+    char *temp_text = utf8(temp);
+    assert(platform_path_resolve(temp_text, temporary, sizeof temporary - 16));
+    free(temp_text);
+    strcat(temporary, "\\report.md");
+    assert(platform_path_is_temporary(temporary) && platform_path_is_missing(temporary));
     Platform_File_Info info;
     Platform_File *file = platform_file_open(resolved, &info);
     if (!file) perror("platform_file_open");
@@ -301,7 +313,7 @@ static void test_files(void) {
     platform_file_close(file);
     // The removed file has a non-ASCII path. A missing file is success.
     assert(platform_file_remove(text_path) && platform_file_remove(text_path));
-    assert(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES);
+    assert(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && platform_path_is_missing(resolved));
     free(text_path);
 
     Platform_State *state = platform_state_open(STATE_APP, STATE_KEY, LOCK_NAME);

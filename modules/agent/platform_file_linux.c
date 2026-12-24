@@ -32,8 +32,8 @@
 #define HOST_MANIFEST_SUFFIX ".json"
 #define HOST_MANIFEST_TEMP ".json.tmp"
 #define OPEN_FD_PATH "/proc/self/fd/%d"
-#define DESKTOP_TMPDIR_ENV "TMPDIR"
-#define DESKTOP_SHORT_TMPDIR "/tmp"
+#define TMPDIR_ENV "TMPDIR"
+#define SYSTEM_TMPDIR "/tmp"
 #define DESKTOP_SOCKET_SUFFIX "/org.chromium.Chromium.XXXXXX/SingletonSocket"
 
 struct Platform_File { int fd; };
@@ -66,16 +66,36 @@ const char *platform_path_name(const char *path) {
     return separator ? separator + 1 : path;
 }
 
+bool platform_path_is_missing(const char *path) {
+    struct stat info;
+    return lstat(path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR);
+}
+
+bool platform_path_is_inside(const char *path, const char *folder) {
+    size_t length = strlen(folder);
+    return length > 1 && strncmp(path, folder, length) == 0 && path[length] == '/';
+}
+
+bool platform_path_is_temporary(const char *path) {
+    const char *const folders[] = {SYSTEM_TMPDIR, getenv(TMPDIR_ENV)};
+    for (size_t i = 0; i < sizeof folders / sizeof *folders; ++i) {
+        char resolved[PATH_MAX];
+        if (folders[i] && platform_path_resolve(folders[i], resolved, sizeof resolved) &&
+            platform_path_is_inside(path, resolved)) return true;
+    }
+    return false;
+}
+
 size_t platform_path_root_length(const char *path, size_t length) {
     return length && platform_path_is_separator(path[0]) ? 1 : 0;
 }
 
 bool platform_desktop_open_uri(const char *uri) {
     GAppLaunchContext *launch = g_app_launch_context_new();
-    const char *tmp = g_getenv(DESKTOP_TMPDIR_ENV);
+    const char *tmp = g_getenv(TMPDIR_ENV);
     // Leave room for the default app's Unix socket without changing Clanker's environment.
     if (tmp && strlen(tmp) > sizeof(((struct sockaddr_un *)0)->sun_path) - sizeof DESKTOP_SOCKET_SUFFIX)
-        g_app_launch_context_setenv(launch, DESKTOP_TMPDIR_ENV, DESKTOP_SHORT_TMPDIR);
+        g_app_launch_context_setenv(launch, TMPDIR_ENV, SYSTEM_TMPDIR);
     bool ok = g_app_info_launch_default_for_uri(uri, launch, NULL);
     g_object_unref(launch);
     return ok;

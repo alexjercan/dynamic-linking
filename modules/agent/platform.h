@@ -47,6 +47,12 @@ bool platform_path_resolve(const char *path, char *out, size_t capacity);
 bool platform_current_directory(char *out, size_t capacity);
 bool platform_path_is_directory(const char *path);
 const char *platform_path_name(const char *path);
+/* True only if nothing exists at the path. Other errors are not a missing path. */
+bool platform_path_is_missing(const char *path);
+/* True for a resolved path below a temporary directory of the system or of the environment. */
+bool platform_path_is_temporary(const char *path);
+/* True if a resolved path is below a resolved folder. */
+bool platform_path_is_inside(const char *path, const char *folder);
 static inline bool platform_path_is_separator(char c) {
 #ifdef _WIN32
     return c == '/' || c == '\\';

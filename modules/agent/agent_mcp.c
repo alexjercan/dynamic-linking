@@ -253,11 +253,14 @@ static const Tool_Spec tools[] = {
     { MCP_BG_START, "Start an executable in your workspace and return a job ID immediately. "
       "Use for long builds, test suites, and CI watches. Keep working or end the turn instead of polling. "
       "The job wakes only your agent after completion; check it with " BACKGROUND_OUTPUT_TOOL ". "
+      "A finished job and its output are removed after one hour. "
       "Pass the executable and arguments as argv; no shell is added. "
       "The default timeout is one hour.",
       FIELDS(REQUIRED(ARG_ARGV, FIELD_ARGV), OPTIONAL(ARG_TIMEOUT, FIELD_TIMEOUT)), NULL },
-    { MCP_BG_LIST, "List only your agent's background jobs and their status.", NULL, SCHEMA_READ_ONLY },
-    { BACKGROUND_OUTPUT_TOOL, "Read the retained combined output and status of one of your jobs.",
+    { MCP_BG_LIST, "List only your agent's background jobs and their status. "
+      "A finished job is removed after one hour.", NULL, SCHEMA_READ_ONLY },
+    { BACKGROUND_OUTPUT_TOOL, "Read the retained combined output and status of one of your jobs. "
+      "A finished job and its output are removed after one hour.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_READ_ONLY },
     { MCP_BG_STOP, "Cancel one of your background jobs.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },

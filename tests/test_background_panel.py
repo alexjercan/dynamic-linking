@@ -175,20 +175,22 @@ def test_panel(work, display, state_home):
               "completion still reaches chat after removing the panel entry")
 
 
-def test_duration(work):
-    program = work / "build/test-background-duration"
+def test_pool(work, name):
+    """Run a fixture of the job pool with sanitizers."""
+    program = work / f"build/test-{name}"
     subprocess.run([
-        "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address",
-        FIXTURES / "background_duration.c", ROOT / "modules/agent/agent_background.c",
+        "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined",
+        FIXTURES / f"{name}.c", ROOT / "modules/agent/agent_background.c",
         ROOT / "modules/agent/platform_process_linux.c", ROOT / "modules/agent/platform_file_linux.c",
         "-o", program, *package_flags(work, "json-c", "gio-2.0"),
     ], check=True)
-    subprocess.run([program], check=True)
+    subprocess.run([program], check=True, timeout=30)
 
 
 def main():
     with chat_window() as (work, display, state_home):
-        test_duration(work)
+        test_pool(work, "background_duration")
+        test_pool(work, "background_retention")
         test_panel(work, display, state_home)
     print("PASS: background panel ownership, live updates, expansion, scroll, confirmed stop, failure, and removal")
 

@@ -6,14 +6,15 @@ from pathlib import Path
 import re
 import struct
 import sys
+import time
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import zlib
 
 from test_chat import GET, LIST, RESET, request, until
 from test_mcp import (
-    ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, PREVIEW_FILE, TODO_CREATE, TODO_DELETE,
-    TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
+    ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_OUTPUT, BACKGROUND_START, BACKGROUND_STOP, LIST_AGENTS,
+    PREVIEW_FILE, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
 )
 from test_office_sim import MODULE, hire, office_window
 from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at, colors, open_clock, settings
@@ -22,6 +23,7 @@ from test_reload import publish, wait_for
 from test_workspace import CONFIGS
 
 WHITEBOARD, RACK, PRINTER = POINTS["whiteboard"], POINTS["server rack"], (704, 80)
+PRESENTED, DAY = "presentedFiles", 24 * 60 * 60
 DETACH, DELETE, STOP = "\u00d7 Detach", "\u00d7 Delete", "Stop"
 
 
@@ -280,7 +282,8 @@ def test_printer(office, clients, folder):
     tooltip(office, PRINTER, "Printer", "files of all agents")
     open_prop(office, PRINTER, "Printer")
     shown(office, "no files", lambda state: not controls(state, "File"))
-    report, picture = folder / "report.md", folder / "picture.png"
+    # The project of the test is also in the temporary folder. Its files are not temporary.
+    report, picture, lost = office.build.parent / "report.md", folder / "picture.png", folder / "lost.txt"
     report.write_text("# Report\n" + "".join(f"Line {i}\n" for i in range(200)))
     png(picture, 120, 80)
     ada.tool(ATTACH_FILES, {"paths": [str(report), str(picture)]})
@@ -314,10 +317,24 @@ def test_printer(office, clients, folder):
     opened = folder / "opened"
     press(office, "Open")
     until(lambda: opened.exists() and opened.read_text() == str(picture), "opened in the default application")
-    # A file that is gone has no Open button.
+    # A project file that is gone stays, and has no Open button.
     press(office, "File", "report.md")
     report.unlink()
     shown(office, "missing file", lambda state: not state["detail"] and not controls(state, "Open"))
+    # A temporary file that is gone leaves the list, also while it is open.
+    lost.write_text("Lost")
+    ada.tool(ATTACH_FILES, {"paths": [str(lost)]})
+    press(office, "File", "lost.txt")
+    shown(office, "temporary file", lambda state: state["detail"] == "Lost")
+    lost.unlink()
+    state = shown(office, "lost temporary file", lambda state: not controls(state, "File", "lost.txt"))
+    assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png"], state
+    lost.write_text("Found")
+    ada.tool(ATTACH_FILES, {"paths": [str(lost)]})
+    press(office, "File", "lost.txt")
+    shown(office, "temporary file again", lambda state: state["detail"] == "Found")
+    press(office, DETACH, "lost.txt")
+    shown(office, "detached temporary file", lambda state: not controls(state, "File", "lost.txt"))
     close(office)
 
 
@@ -409,6 +426,44 @@ def test_restart(office, ada, picture):
     close(office)
 
 
+def age_files(office, ada, bob):
+    """Make the file of Bob one day old, and remove the saved times of Ada, as in an older workspace."""
+    path, = (Path(office.env["XDG_STATE_HOME"]) / "clanker-office").glob("*/agents.json")
+    state = json.loads(path.read_text())
+    agents = {agent["id"]: agent for agent in state["agents"]}
+    now = time.time()
+    assert all(now - 600 < at <= now for id in (ada, bob) for at in agents[id][PRESENTED].values()), agents
+    assert len(agents[bob][PRESENTED]) == 1
+    del agents[ada][PRESENTED]
+    agents[bob][PRESENTED] = {file: int(now) - DAY for file in agents[bob][PRESENTED]}
+    path.write_text(json.dumps(state))
+
+
+def shorten_job_time(work):
+    """The next start builds an office that removes a finished job after 4 seconds."""
+    header = work / "modules/agent/agent_background.h"
+    text, hour = header.read_text(), "#define BACKGROUND_RETENTION_MS (60 * 60 * 1000)"
+    assert text.count(hour) == 1
+    publish(header, text.replace(hour, "#define BACKGROUND_RETENTION_MS 4000"))
+
+
+def test_retention(office, bob, picture):
+    """An old job leaves the rack, also when it is open. A file leaves the printer after one day, and can come back."""
+    open_prop(office, RACK, "Server rack")
+    job = bob.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", "print('old job')"]})["job_id"]
+    shown(office, "open finished job", lambda state: "old job" in state["detail"] and controls(state, DELETE))
+    shown(office, "old job left", lambda state: not controls(state, "Job") and not state["detail"])
+    assert "removed after one hour" in bob.tool(BACKGROUND_OUTPUT, {"job_id": job}, error=True)
+    close(office)
+    open_prop(office, PRINTER, "Printer")
+    state = shown(office, "files after one day", lambda state: len(controls(state, "File")) == 1)
+    office.screenshot("props-printer-retention.png")
+    assert picture.is_file() and state["image"] == 120, state
+    bob.tool(ATTACH_FILES, {"paths": [str(picture)]})
+    shown(office, "presented again", lambda state: len(controls(state, "File")) == 2)
+    close(office)
+
+
 def desktop(folder):
     """A default application for PNG files that writes the path of the file. Returns the environment."""
     script, config, data = folder / "open-file", folder / "config", folder / "data"
@@ -439,6 +494,16 @@ def main():
                 test_windows(office, ids[0])
             with open_office() as office:
                 test_restart(office, ids[0], folder / "picture.png")
+            age_files(office, *ids)
+            shorten_job_time(office.build.parent)
+            started = len(launches(office.build))
+            with open_office() as office:
+                for id in ids:
+                    office.settled(id)
+                # The agents start at the same time, so the order of their launches can change.
+                clients = [Mcp(office.build, started + index, "pi") for index in range(2)]
+                bob, = (client for client in clients if client.tool(LIST_AGENTS, {})["self_id"] == ids[1])
+                test_retention(office, bob, folder / "picture.png")
     print("PASS: Office whiteboard, server rack, and printer windows")
 
 

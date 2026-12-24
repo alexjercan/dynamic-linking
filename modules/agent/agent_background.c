@@ -37,6 +37,7 @@ struct Background_Job {
     Outcome outcome;
     int code;
     int64_t started, ended, deadline;
+    int64_t settled; // Finished, and the agent knows it. Zero before that.
     bool closed, exited, notified, truncated, hidden;
     char stop_error[128];
     unsigned exit_drain_passes;
@@ -222,6 +223,12 @@ void background_list(const Background_Pool *pool, struct json_object *result) {
     json_object_object_add(result, BACKGROUND_JOBS_KEY, items);
 }
 
+/* IDs are not used again, so an ID up to the last one belongs to a removed job. */
+static const char *missing_job(const Background_Pool *pool, uint32_t id) {
+    return id && id <= pool->last_id ? "This background job was removed. A finished job is removed after one hour." :
+                                       "Background job not found for this agent.";
+}
+
 const char *background_get(Background_Pool *pool, uint32_t id, bool stop, struct json_object *result) {
     for (Background_Job *job = pool->first; job; job = job->next) {
         if (job->id != id || job->hidden) continue;
@@ -232,7 +239,7 @@ const char *background_get(Background_Pool *pool, uint32_t id, bool stop, struct
         describe(job, result, !stop);
         return NULL;
     }
-    return "Background job not found for this agent.";
+    return missing_job(pool, id);
 }
 
 const char *background_stop(Background_Pool *pool, uint32_t id) {
@@ -242,7 +249,7 @@ const char *background_stop(Background_Pool *pool, uint32_t id) {
         if (job->process && job->outcome == RUNNING && !request_stop(job, CANCELLED)) return job->stop_error;
         return NULL;
     }
-    return "Background job not found for this agent.";
+    return missing_job(pool, id);
 }
 
 static void unlink_job(Background_Pool *pool, Background_Job *job) {
@@ -266,7 +273,7 @@ const char *background_remove(Background_Pool *pool, uint32_t id) {
         else job->hidden = true;
         return NULL;
     }
-    return "Background job not found for this agent.";
+    return missing_job(pool, id);
 }
 
 static const Background_Job *visible_job(const Background_Job *job) {
@@ -314,7 +321,13 @@ bool background_append_output(const Background_Job *job, Aids_String_Builder *ds
 }
 
 void background_tick(Background_Pool *pool, int64_t now) {
-    for (Background_Job *job = pool->first; job; job = job->next) poll_job(job, now);
+    for (Background_Job *job = pool->first, *next; job; job = next) {
+        next = job->next;
+        poll_job(job, now);
+        if (job->process || !job->notified) continue;
+        if (!job->settled) job->settled = now;
+        else if (now - job->settled >= BACKGROUND_RETENTION_MS) unlink_job(pool, job);
+    }
 }
 
 bool background_notice(Background_Pool *pool, Background_Notice *notice) {

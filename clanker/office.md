@@ -387,10 +387,16 @@ file from the list of its agent, also after a restart. It does not delete the
 file or change the chat. If the agent presents the file again, it is back in the
 list.
 
+A file also leaves the list 24 hours after its agent last presented it. A file in
+the temporary folder (`/tmp` or `$TMPDIR`) leaves the list as soon as it is gone
+from the disk. A project file that is gone stays for the 24 hours, because a build
+can make it again.
+
 **Server rack.** The background jobs of all agents, active ones first, with
 their live output. The time of a job looks like `12.3s`, `5m 00s`, or `1h 05m`.
 A job that did not start shows no time. **Stop** ends a job. **Delete** removes
-a finished job from the list of its agent.
+a finished job from the list of its agent. A finished job leaves the list one
+hour after its agent received the result.
 
 The buttons that remove or stop something are red, at the right end of each row,
 and solid red under the mouse. A click in the gap next to them does nothing.

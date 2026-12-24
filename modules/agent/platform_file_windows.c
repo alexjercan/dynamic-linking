@@ -179,6 +179,28 @@ const char *platform_path_name(const char *path) {
     return name;
 }
 
+bool platform_path_is_missing(const char *path) {
+    wchar_t *disk = disk_path_utf8(path);
+    if (!disk) return false;
+    DWORD attributes = GetFileAttributesW(disk), error = GetLastError();
+    free(disk);
+    return attributes == INVALID_FILE_ATTRIBUTES && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
+}
+
+bool platform_path_is_inside(const char *path, const char *folder) {
+    size_t length = strlen(folder);
+    return length > platform_path_root_length(folder, length) && _strnicmp(path, folder, length) == 0 &&
+           platform_path_is_separator(path[length]);
+}
+
+bool platform_path_is_temporary(const char *path) {
+    wchar_t folder[MAX_PATH + 1];
+    char name[PATH_CHARS], resolved[PATH_CHARS];
+    DWORD count = GetTempPathW(MAX_PATH + 1, folder);
+    return count && count <= MAX_PATH && utf8_path(folder, name, sizeof name) &&
+           platform_path_resolve(name, resolved, sizeof resolved) && platform_path_is_inside(path, resolved);
+}
+
 size_t platform_path_root_length(const char *path, size_t length) {
     if (length < 3) return 0;
     char first = path[0];

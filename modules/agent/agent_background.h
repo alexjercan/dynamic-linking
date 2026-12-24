@@ -13,6 +13,7 @@ typedef struct Background_Pool {
 } Background_Pool;
 
 #define BACKGROUND_HISTORY_LIMIT 16
+#define BACKGROUND_RETENTION_MS (60 * 60 * 1000) // Finished jobs leave the list after this time.
 #define BACKGROUND_ARG_LIMIT 64
 #define BACKGROUND_ARG_CAP 4096
 #define BACKGROUND_DEFAULT_TIMEOUT 3600
@@ -63,6 +64,7 @@ const char *background_start(Background_Pool *, const char *cwd, char *const *ar
                              unsigned timeout, struct json_object *result);
 void background_list(const Background_Pool *, struct json_object *result);
 const char *background_get(Background_Pool *, uint32_t id, bool stop, struct json_object *result);
+/* Poll the jobs. Remove each finished job BACKGROUND_RETENTION_MS after its agent received the notice. */
 void background_tick(Background_Pool *, int64_t now);
 // Consume one completion notice. Notices include metadata, never command output.
 bool background_notice(Background_Pool *, Background_Notice *);

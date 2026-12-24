@@ -313,7 +313,8 @@ truncated command to read it.
 Use the square stop button to request termination, then confirm. Clanker
 shows **Stopped** only after the process has ended. The trash button removes
 one finished job from the list without removing its chat entry or changing
-any project files. Switching agents leaves their jobs running. Agents start
+any project files. Clanker does the same one hour after the agent received the
+result of a job. Switching agents leaves their jobs running. Agents start
 jobs through [Clanker MCP](agent-mcp.md#run-a-background-command).
 
 ### Start a new conversation

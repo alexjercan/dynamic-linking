@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 49u
+#define AGENT_MANAGER_STATE_VERSION 50u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -278,12 +278,14 @@ typedef struct Todo_Tree Todo_Tree;
 typedef struct Todo_Change Todo_Change;
 const Todo_Tree *agent_namespaces_todos(const Agent_Namespaces *, uint32_t ns);
 const char *agent_namespaces_todo_change(Agent_Namespaces *, uint32_t ns, const Todo_Change *);
+#define AGENT_FILE_RETENTION_SECONDS (24 * 60 * 60) // Since the agent last presented the file.
 typedef struct Background_Pool Background_Pool;
 const Background_Pool *agent_namespaces_background(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 const char *agent_namespaces_background_action(Agent_Namespaces *, uint32_t ns, uint32_t agent,
                                                uint32_t job, bool stop);
 /* Call add with the absolute path of each file that the agent presented in its conversation, oldest
- * first, without detached files. Returns false if add does, or if a record is not readable. */
+ * first, without detached files. Files leave this list also after AGENT_FILE_RETENTION_SECONDS, and
+ * temporary files outside the project when they are gone from the disk. Returns false if add does, or if a record is not readable. */
 bool agent_namespaces_files(const Agent_Namespaces *, uint32_t ns, uint32_t agent,
                             bool (*add)(void *context, const char *path), void *context);
 /* Remove a path from agent_namespaces_files until the agent presents it again. The file on the disk
