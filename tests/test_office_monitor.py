@@ -12,7 +12,7 @@ from threading import Thread
 from test_chat import GET, LIST, PROMPT, RESET, request, until
 from test_mcp import ASK_USER, BACKGROUND_START, Mcp
 from test_office_sim import HARNESSES, HOLD, hire, office_window
-from test_office_ui import click, move, open_bubble, tap, tooltip
+from test_office_ui import POINTS, click, move, open_bubble, tap, tooltip, windows
 from test_office_ui import shown as shown_window
 from test_voice import PCM, PCM_PATH, TAIL, fake_recorder
 from test_workspace import CONFIGS
@@ -248,6 +248,56 @@ def idle(office, id):
     until(lambda: not request(office.build, GET, id).agent(id).busy, "end of the turn")
 
 
+def test_keys(office, boss):
+    """1 to 8 open the computers from the room. An open window or bubble gets the digits as text."""
+    for prefix in ("", "KP_"):
+        for desk in range(1, 9):
+            tap(office, f"{prefix}{desk}")
+            state = shown(office, f"desk {prefix}{desk}", lambda state: state["desk"] == desk and state["controls"])
+            assert state["agent"] == (boss if desk == 1 else 0)
+            close(office)
+    for modifier in ("ctrl", "alt", "super"):
+        office.xdo("keydown", modifier, "sleep", "0.1", "keydown", "2", "sleep", "0.1", "keyup", "2", "sleep", "0.1", "keyup", modifier)
+        office.xdo("sleep", "0.2")
+        assert monitor(office)["desk"] == 0, modifier
+
+    # The key that opens the computer is not text in its draft. The next digits are.
+    tap(office, "1")
+    shown(office, "computer", lambda state: state["desk"] == 1 and state["controls"])
+    office.xdo("sleep", "0.2")
+    assert monitor(office)["chat"]["draft"] == ""
+    office.xdo("type", "--delay", "30", "234")
+    chat(office, "digits in the draft", lambda chat: chat["draft"] == "234")
+    assert monitor(office)["desk"] == 1
+    tap(office, "BackSpace", "BackSpace", "BackSpace")
+    chat(office, "empty draft", lambda chat: chat["draft"] == "")
+    press(office, "Settings")
+    write(office, "Auto-compact at", "80000")
+    press(office, "Save")
+    shown(office, "saved digits", lambda state: state["notice"] == "Saved." and state["desk"] == 1)
+    assert agents(office)["Grace"].compact_threshold == 80000
+    close(office)
+
+    open_bubble(office, boss)
+    office.xdo("type", "--delay", "30", "56")
+    shown_window(office, "digits in the bubble", draft="56", bubble=boss)
+    assert monitor(office)["desk"] == 0
+    tap(office, "BackSpace", "BackSpace")
+    shown_window(office, "empty bubble", draft="")
+    tap(office, "Escape")
+    shown_window(office, "closed bubble", bubble=0)
+
+    move(office, POINTS["whiteboard"])
+    office.xdo("sleep", "0.05")
+    click(office)
+    until(lambda: windows(office)["props"]["open"] == "Whiteboard", "open whiteboard")
+    tap(office, "3")
+    office.xdo("sleep", "0.2")
+    assert windows(office)["props"]["open"] == "Whiteboard" and monitor(office)["desk"] == 0
+    tap(office, "Escape")
+    until(lambda: not windows(office)["props"]["open"], "closed whiteboard")
+
+
 def test_activity(office, boss):
     """The computer shows the conversation, with a row for each tool call, and accepts prompts."""
     client = Mcp(office.build, 0, "pi")
@@ -456,6 +506,7 @@ def test_talk():
     with office_window() as open_office, open_office() as office:
         boss = hire(office.build, b"Grace", CONFIGS["pi"])
         until(lambda: office.workers(), "agent")
+        test_keys(office, boss)
         test_activity(office, boss)
 
 

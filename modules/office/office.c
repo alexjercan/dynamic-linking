@@ -467,6 +467,24 @@ static void open_monitor(uint32_t folder, uint32_t desk) {
     office_monitor_open(&monitor_host, state->spaces, folder, &state->sim, desk);
 }
 
+static bool modifier_down(void) {
+    static const int keys[] = {KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL, KEY_LEFT_ALT, KEY_RIGHT_ALT, KEY_LEFT_SUPER, KEY_RIGHT_SUPER};
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i)
+        if (IsKeyDown(keys[i])) return true;
+    return false;
+}
+
+/* The number of a desk opens its computer. An open window or bubble gets the keys instead. */
+static void handle_keys(void) {
+    _Static_assert(OFFICE_DESK_COUNT <= KEY_NINE - KEY_ZERO, "each desk has a number key");
+    if (office_monitor_desk() || office_clock_is_open() || office_props_is_open() || office_bubble_agent() || modifier_down()) return;
+    for (int i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        if (!ui_key_pressed(KEY_ONE + i) && !ui_key_pressed(KEY_KP_1 + i)) continue;
+        open_monitor(agent_namespaces_at(state->spaces, 0), (uint32_t)i + 1);
+        return;
+    }
+}
+
 /* Hover shows a tooltip. A click on an agent opens its bubble, and a click outside closes it. */
 static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
@@ -617,6 +635,7 @@ static void update(float delta_seconds) {
     draw_ground(view);
     draw_lights(view);
     draw_room(ui, view);
+    handle_keys();
     handle_mouse(ui, view);
     draw_badges(view);
     office_bubble_update(ui, view, state->spaces, &state->sim);
