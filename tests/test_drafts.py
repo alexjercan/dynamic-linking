@@ -20,7 +20,7 @@ class Ui:
         self.build = build
         self.env = os.environ | {"DISPLAY": f":{display}"}
         self.window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=self.env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=self.env, text=True, timeout=5,
         ).strip()
         self.xdo("windowfocus", self.window)
         self.xdo("mousemove", "--window", self.window, "640", "400")

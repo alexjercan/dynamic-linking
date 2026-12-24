@@ -19,13 +19,13 @@ def test_ui(work, display):
     env.pop("WAYLAND_DISPLAY", None)
     log = work / "app.log"
     with log.open("wb") as output, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
+        ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=output, stderr=output,
     ) as app:
         try:
             wait_for(app, log, "Ready:")
             window = subprocess.check_output(
-                ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"],
+                ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"],
                 env=env, text=True, timeout=5,
             ).strip()
 
@@ -95,7 +95,7 @@ def main():
         shutil.copyfile(ROOT / STATUS, work / STATUS)
         for name in ("00 first module.c", "01 second module.c"):
             shutil.copyfile(FIXTURES / "plain_module.c", work / name)
-        subprocess.run(["make", "build/clanker"], cwd=work, check=True)
+        subprocess.run(["make", "build/linker"], cwd=work, check=True)
         with subprocess.Popen(
             ["Xvfb", "-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,

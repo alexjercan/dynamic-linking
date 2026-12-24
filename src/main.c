@@ -589,7 +589,7 @@ int main(void) {
     aids_string_builder_init(&input.line);
 
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Clanker");
+    InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Linker");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
     SetTargetFPS(TARGET_FPS);

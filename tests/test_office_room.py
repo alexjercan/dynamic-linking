@@ -47,7 +47,7 @@ def test_window(work, display):
     register = subprocess.check_output(["make", "-s", "office-register"], cwd=work, text=True)
     log = work / "app.log"
     with log.open("wb") as output, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
+        ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=output, stderr=output,
     ) as app:
         try:
@@ -55,7 +55,7 @@ def test_window(work, display):
             send(app, register)
             wait_for(app, log, "OFFICE: Loaded")
             window = subprocess.check_output(
-                ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"],
+                ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"],
                 env=env, text=True, timeout=5).strip()
 
             # Keep the enlarged window inside the virtual screen.
@@ -124,7 +124,7 @@ def main():
         shutil.copytree(ROOT / "assets/office", work / "assets/office")
         test_assets(work)
         test_map(work)
-        subprocess.run(["make", "build/clanker"], cwd=work, check=True)
+        subprocess.run(["make", "build/linker"], cwd=work, check=True)
         with subprocess.Popen(
             ["Xvfb", "-displayfd", "1", "-screen", "0", "2000x1200x24", "-nolisten", "tcp"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,

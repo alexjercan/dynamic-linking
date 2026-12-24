@@ -45,7 +45,7 @@ def start(work, display, label, state_home, *, home=None, config_home=None):
         env["HOME"] = str(home)
     log = work / f"workspace-{label}.log"
     with log.open("wb") as output, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
+        ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
     ) as app:
         try:
             wait_for(app, log, "Ready:")

@@ -32,7 +32,7 @@ def test_tree(work, display, state_home):
 
     with start(work, display, "tree", state_home):
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
 
         def xdo(*args):

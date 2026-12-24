@@ -45,7 +45,7 @@ def test_skills(work, display, state_home):
         return subprocess.check_output(["xdotool", *args], env=env, text=True, timeout=5)
 
     def locate():
-        return xdo("search", "--onlyvisible", "--name", "^Clanker$").strip()
+        return xdo("search", "--onlyvisible", "--name", "^Linker$").strip()
 
     def frame():
         # The app answers requests from its frame loop. The second reply follows a full frame,

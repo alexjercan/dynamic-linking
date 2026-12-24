@@ -2,8 +2,9 @@
 
 The standalone window and package definition are in `projects/clanker/`.
 The executable links against `agents.so` at build time. It does not watch C
-files, run the compiler, or draw the development loader's status bar. `make run-clanker`
-still starts the development loader with hot reload. See the [platform layer](platform.md)
+files, run the compiler, or draw the development loader's status bar. `make clanker`
+builds it as `build/clanker`. `make run-clanker` starts the development loader,
+`build/linker`, with hot reload. See the [platform layer](platform.md)
 for the Windows port boundary.
 
 ## Nix package

@@ -39,7 +39,7 @@ llvmPackages.stdenv.mkDerivation {
   # The AppImage cannot rely on the host's GL driver matching its bundled libraries.
   # Link the Mesa vendor libraries so GLVND can find them without changing LD_LIBRARY_PATH.
   makeFlags = lib.optional portable "CLANKER_MESA_LIB=${lib.getLib mesa}/lib";
-  buildFlags = ["clanker-app"];
+  buildFlags = ["clanker"];
   installTargets = ["install-clanker"];
   installFlags = ["PREFIX=$(out)"];
   postInstall = lib.optionalString portable ''

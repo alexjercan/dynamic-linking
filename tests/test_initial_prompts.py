@@ -60,7 +60,7 @@ def test_prompts(work, display, state_home):
 
     with start(work, display, "initial-prompts", state_home, config_home=config):
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
 
         def xdo(*args):
@@ -170,7 +170,7 @@ def test_prompts(work, display, state_home):
 
     with start(work, display, "initial-prompts-resume", state_home, config_home=config):
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
         xdo("windowfocus", window)
         request(build, GET, worker)

@@ -79,16 +79,16 @@ LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspa
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register run-office office-register office-assets test-linux test-chat-editor
-all: build/clanker
+all: build/linker
 
 run: all
-	./build/clanker
+	./build/linker
 
 chat-register:
 	@printf '%s\n' '$(CHAT_REGISTER)'
 
 run-office: all
-	printf '%s\n' '$(OFFICE_REGISTER)' | ./build/clanker
+	printf '%s\n' '$(OFFICE_REGISTER)' | ./build/linker
 
 office-register:
 	@printf '%s\n' '$(OFFICE_REGISTER)'
@@ -148,7 +148,7 @@ $(WINDOWS_BIN)/agents.dll: $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) $(CHAT_HDR) $(LOAD
 	    -Wl,--out-implib,build/windows/libagents.dll.a $(CHAT_MODULE) $(WINDOWS_CHAT_SRC) \
 	    $(WINDOWS_LLHTTP_OBJ) -o $@ $(CHAT_COMMON_LIBS) -lcrypto -lws2_32 -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -lwinmm -pthread
 
-build/clanker: src/main.c $(LOADER_HDR) src/command_parse.h vendor/aids.h Makefile
+build/linker: src/main.c $(LOADER_HDR) src/command_parse.h vendor/aids.h Makefile
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ $(RAYLIB_LIBS) -ldl
 

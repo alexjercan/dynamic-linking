@@ -5,7 +5,7 @@ From the repository root:
 ```fish
 nix develop --command fish
 make
-./build/clanker
+./build/linker
 ```
 
 The app starts with no modules. Register the first module in the terminal.

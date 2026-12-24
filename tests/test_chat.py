@@ -200,7 +200,7 @@ def test_chat(work, display, state_home):
     env.pop("WAYLAND_DISPLAY", None)
     app_log = work / "app.log"
     with app_log.open("wb") as app_out, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
+        ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=app_out, stderr=app_out,
     ) as app:
         path = work / "build"

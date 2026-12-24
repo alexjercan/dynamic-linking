@@ -5,12 +5,12 @@ For hot reload during development, launch the loader with the status bar and
 Agents from the repository root:
 
 ```fish
-nix develop --command make run
+nix develop --command make run-clanker
 ```
 
-`make run` sends both registration commands and closes the loader's command
+`make run-clanker` sends both registration commands and closes the loader's command
 input. For an interactive command terminal, use `nix develop --command
-fish`, run `make` and `./build/clanker`, then type the registration commands.
+fish`, run `make` and `./build/linker`, then type the registration commands.
 The loader itself starts empty. Run `make chat-register` in the development
 shell to print the Agents registration command, then paste it into the loader.
 
@@ -389,7 +389,7 @@ state directory to test without using your normal folders or sessions:
 
 ```fish
 set -l clanker_state (mktemp -d)
-env XDG_STATE_HOME=$clanker_state nix develop --command make run
+env XDG_STATE_HOME=$clanker_state nix develop --command make run-clanker
 ```
 
 Each folder keeps its existing private subdirectory, named for the SHA-256

@@ -65,7 +65,7 @@ def test_reload(work, display):
     log = work / "clanker.log"
     header = work / "size.h"
     with log.open("wb") as stream, subprocess.Popen(
-        ["./build/clanker"], cwd=work, env=env, stdin=subprocess.PIPE,
+        ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE,
         stdout=stream, stderr=stream,
     ) as app:
         try:
@@ -171,7 +171,7 @@ def main():
         for name in ("overlay.cpp", "size.h", "width.c", "deferred-cc.sh", "handoff.c"):
             shutil.copyfile(FIXTURES / name, work / name)
         shutil.copyfile(work / "module.c", work / "deferred.c")
-        subprocess.run(["make", "build/clanker"], cwd=work, check=True)
+        subprocess.run(["make", "build/linker"], cwd=work, check=True)
         subprocess.run(
             ["cc", "-fPIC", "-c", "width.c", "-o", "build/width.o"],
             cwd=work, check=True,

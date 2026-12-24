@@ -1,14 +1,14 @@
 # Clanker desktop project targets (consumer of the dynamic-linking host and modules).
 
-.PHONY: run-clanker clanker-app clanker-appimage install-clanker clanker-windows
+.PHONY: run-clanker clanker clanker-appimage install-clanker clanker-windows
 
 run-clanker: all $(BROWSER_HOST) $(EXTENSIONS)
 	printf '%s\n' 'register $(STATUS_MODULE) $(LOADER_HDR)' \
-	              '$(CHAT_REGISTER)' | ./build/clanker
+	              '$(CHAT_REGISTER)' | ./build/linker
 
-clanker-app: build/clanker-app $(BROWSER_HOST) $(EXTENSIONS)
+clanker: build/clanker $(BROWSER_HOST) $(EXTENSIONS)
 
-build/clanker-app: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile projects/clanker/project.mk
+build/clanker: projects/clanker/main.c $(LOADER_HDR) modules/agent/chat.h build/agents.so Makefile projects/clanker/project.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(LDFLAGS) $< -o $@ -Lbuild -l:agents.so $(RAYLIB_LIBS) $(CLANKER_APP_LIBS) -Wl,-rpath,'$$ORIGIN/../lib'
 
 clanker-appimage:
@@ -16,8 +16,8 @@ clanker-appimage:
 	nix bundle --bundler '$(APPIMAGE_BUNDLER)' '.#clanker-portable' -o build/clanker-appimage-result
 	install -m755 build/clanker-appimage-result build/Clanker.AppImage
 
-install-clanker: clanker-app
-	install -Dm755 build/clanker-app '$(DESTDIR)$(PREFIX)/bin/clanker'
+install-clanker: clanker
+	install -Dm755 build/clanker '$(DESTDIR)$(PREFIX)/bin/clanker'
 	install -Dm755 build/agents.so '$(DESTDIR)$(PREFIX)/lib/agents.so'
 	install -Dm755 $(BROWSER_HOST) '$(DESTDIR)$(PREFIX)/share/clanker/$(BROWSER_HOST)'
 	@set -e; for browser in $(EXTENSION_BROWSERS); do \

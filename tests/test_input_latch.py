@@ -31,7 +31,7 @@ def test_input_latch(work, display, state_home):
 
     with start(work, display, "input-latch", state_home):
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
 
         def xdo(*args):

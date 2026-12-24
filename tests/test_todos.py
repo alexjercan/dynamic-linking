@@ -37,7 +37,7 @@ def test_todos(work, display, state_home):
 
     with start(work, display, "todos", state_home):
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
 
         def xdo(*args):
@@ -245,7 +245,7 @@ def test_todo_claim(work, display, state_home):
     with start(work, display, "todo-claim", state_home):
         env = os.environ | {"DISPLAY": f":{display}"}
         window = subprocess.check_output(
-            ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+            ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
         ).strip()
 
         def xdo(*args):

@@ -49,7 +49,7 @@ def test_project_editor(work, display, state_home):
         with start(work, display, "project-editor", state_home):
             env = os.environ | {"DISPLAY": f":{display}"}
             window = subprocess.check_output(
-                ["xdotool", "search", "--onlyvisible", "--name", "^Clanker$"], env=env, text=True, timeout=5,
+                ["xdotool", "search", "--onlyvisible", "--name", "^Linker$"], env=env, text=True, timeout=5,
             ).strip()
 
             def xdo(*args):
