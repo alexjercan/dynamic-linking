@@ -212,6 +212,12 @@ def test_reload(office, boss, team):
     assert request(office.build, LIST).agent(boss).busy
 
 
+def leaving(office, id):
+    """What a fired employee does, or None after it left."""
+    state = json.loads((office.build / "office-sim.json").read_text())
+    return next((leaver["stage"] for leaver in state["leavers"] if leaver["id"] == id), None)
+
+
 def test_desks(office, boss, team):
     """Eight desks, one agent each. A desk belongs to its agent until the agent is fired."""
     build, pi = office.build, CONFIGS["pi"]
@@ -245,7 +251,13 @@ def test_desks(office, boss, team):
 
     until(lambda: request(build, GET, team[0]).status == b"Ready", "ready to fire")
     assert request(build, DELETE, team[0]).ok
-    until(lambda: team[0] not in office.workers(), "fired agent left")
+    # The desk is free at once. The employee gets its things and leaves through the door.
+    until(lambda: team[0] not in office.workers(), "fired agent")
+    until(lambda: leaving(office, team[0]) == "packs", "employee packs")
+    office.screenshot("6-fired-packs.png")
+    until(lambda: leaving(office, team[0]) == "to door", "employee carries its box")
+    office.screenshot("6-fired-box.png")
+    until(lambda: leaving(office, team[0]) is None, "employee is gone", timeout=WALK)
     # A CLI that dies shows an error until it starts again.
     assert request(build, PROMPT, first, prompt=b"Exit for MCP revocation").ok
     until(lambda: office.workers()[first]["failed"], "failed CLI")

@@ -179,6 +179,20 @@ static void write_sim(void) {
                 worker->errand_count ? worker->errands[0].target : 0);
         separator = ",";
     }
+    static const char *const stages[] = {
+        [OFFICE_LEAVER_TO_DESK] = "to desk", [OFFICE_LEAVER_PACKS] = "packs",
+        [OFFICE_LEAVER_TO_DOOR] = "to door", [OFFICE_LEAVER_EXITS] = "exits",
+    };
+    fputs("],\"leavers\":[", output);
+    separator = "";
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Leaver *leaver = &state->sim.leavers[i];
+        if (leaver->stage == OFFICE_LEAVER_NONE) continue;
+        Rectangle area = office_worker_area(&leaver->worker);
+        fprintf(output, "%s{\"id\":%u,\"stage\":\"%s\",\"x\":%d,\"y\":%d}", separator, leaver->worker.info.id,
+                stages[leaver->stage], (int)area.x, (int)area.y);
+        separator = ",";
+    }
     fputs("]}\n", output);
     if (fclose(output) != 0 || rename(SIM_REPLY_TEMP, SIM_REPLY) != 0) test_error("Could not publish the simulation log");
 }

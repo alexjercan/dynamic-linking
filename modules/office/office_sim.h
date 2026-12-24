@@ -39,13 +39,30 @@ typedef struct {
     size_t errand_count;
 } Office_Worker;
 
+/* A fired employee. Its agent is gone already. It packs its things and leaves through the door. */
+typedef enum {
+    OFFICE_LEAVER_NONE,
+    OFFICE_LEAVER_TO_DESK,
+    OFFICE_LEAVER_PACKS,    // The box stands on the desk.
+    OFFICE_LEAVER_TO_DOOR,  // Carries the box.
+    OFFICE_LEAVER_EXITS,    // Walks through the door.
+} Office_Leaver_Stage;
+
+typedef struct {
+    Office_Worker worker;  // Uses only info, tile, facing, and offset.
+    Office_Leaver_Stage stage;
+    float pack_left;       // Seconds to pack.
+    float age;             // Seconds since the agent was fired.
+} Office_Leaver;
+
 /* Plain data. It moves to the next module generation as it is. */
 typedef struct {
     Office_Worker workers[OFFICE_DESK_COUNT];  // Worker i has desk i + 1.
+    Office_Leaver leavers[OFFICE_DESK_COUNT];  // In no order. They use no desk and block nobody.
     bool opened;  // Later agents walk in through the door.
 } Office_Sim;
 
-/* Take the current agents. New ones get a worker and missing ones disappear. */
+/* Take the current agents. New ones get a worker and missing ones leave. */
 void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count);
 void office_sim_event(Office_Sim *sim, const Agent_Event *event);
 void office_sim_update(Office_Sim *sim, float seconds);
@@ -60,5 +77,7 @@ bool office_worker_walking(const Office_Worker *worker);
 /* Has a turn and stands where the turn found it. */
 bool office_worker_thinking(const Office_Worker *worker);
 bool office_worker_typing(const Office_Worker *worker);
+/* From 1 to 0 on the way through the door. */
+float office_leaver_alpha(const Office_Leaver *leaver);
 
 #endif

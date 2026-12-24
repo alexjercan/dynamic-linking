@@ -21,7 +21,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 4u
+#define OFFICE_LAYOUT_VERSION 5u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -53,6 +53,11 @@
 #define BADGE_CROWN_RISE 31
 #define BADGE_PULSE_RATE 5.0
 #define BADGE_PULSE 2.0
+/* Position of the box of a fired employee, from the image of the employee, in room pixels. */
+#define BOX_DESK_RISE 48
+#define BOX_CARRY_RISE 3
+#define BOX_BEHIND_RISE 12  // The body hides a lower box.
+#define BOX_SIDE 7
 /* Stopped employees are dim. */
 static const Color stopped_tint = {120, 120, 140, 255};
 
@@ -64,6 +69,7 @@ typedef enum {
     TEXTURE_CHAIR,
     TEXTURE_DESK_NUMBERS,
     TEXTURE_BADGES,
+    TEXTURE_BOX,
     TEXTURE_PROPS,
     TEXTURE_EMPLOYEES = TEXTURE_PROPS + OFFICE_PROP_KIND_COUNT,
     TEXTURE_COUNT = TEXTURE_EMPLOYEES + EMPLOYEE_COUNT,
@@ -117,6 +123,7 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_CHAIR] = {OFFICE_ASSETS "chair.png", 32, 32, 1},
     [TEXTURE_DESK_NUMBERS] = {OFFICE_ASSETS "desk_numbers.png", 16, 16, OFFICE_DESK_COUNT},
     [TEXTURE_BADGES] = {OFFICE_ASSETS "badges.png", 32, 32, BADGE_COUNT},
+    [TEXTURE_BOX] = {OFFICE_ASSETS "box.png", 32, 32, 1},
     [TEXTURE_PROPS + OFFICE_DESK] = {OFFICE_ASSETS "desk.png", 96, 64, 3},
     [TEXTURE_PROPS + OFFICE_WHITEBOARD] = {OFFICE_ASSETS "whiteboard.png", 128, 64, 1},
     [TEXTURE_PROPS + OFFICE_SERVER_RACK] = {OFFICE_ASSETS "server_rack.png", 64, 64, 4},
@@ -311,6 +318,30 @@ static void draw_chair(Office_View view, size_t desk) {
     draw_frame(view, TEXTURE_CHAIR, 0, seat.x * OFFICE_TILE_SIZE, seat.y * OFFICE_TILE_SIZE - CHAIR_RISE);
 }
 
+static void draw_employee(Office_View view, const Office_Worker *worker, int row, int frame, Color tint) {
+    Rectangle source = {frame * OFFICE_TILE_SIZE, row * OFFICE_TILE_SIZE, OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
+    Rectangle area = office_worker_area(worker);
+    draw_part(view, TEXTURE_EMPLOYEES + worker->info.avatar - 1, source, area.x, area.y, tint);
+}
+
+/* A fired employee fills its box at the desk, and carries it in front of its body. */
+static void draw_leaver(Office_View view, const Office_Leaver *leaver) {
+    static const int sides[OFFICE_DIRECTION_COUNT] = {[OFFICE_LEFT] = -BOX_SIDE, [OFFICE_RIGHT] = BOX_SIDE};
+    const Office_Worker *worker = &leaver->worker;
+    Rectangle area = office_worker_area(worker), box = {0, 0, OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
+    Color tint = Fade(WHITE, office_leaver_alpha(leaver));
+    bool packs = leaver->stage == OFFICE_LEAVER_PACKS, walks = office_worker_walking(worker);
+    int frame = animation_frame(packs ? TALK_FRAME_RATE : walks ? WALK_FRAME_RATE : IDLE_FRAME_RATE,
+                                (int)worker->info.desk, EMPLOYEE_FRAMES);
+    int row = (packs ? POSE_TALK : walks ? POSE_WALK : POSE_IDLE) + worker->facing;
+    bool behind = worker->facing == OFFICE_UP;
+    int rise = packs ? BOX_DESK_RISE : (behind ? BOX_BEHIND_RISE : BOX_CARRY_RISE) + frame % 2;
+    int x = area.x + sides[worker->facing], y = area.y - rise;
+    if (leaver->stage != OFFICE_LEAVER_TO_DESK && behind) draw_part(view, TEXTURE_BOX, box, x, y, tint);
+    draw_employee(view, worker, row, frame, tint);
+    if (leaver->stage != OFFICE_LEAVER_TO_DESK && !behind) draw_part(view, TEXTURE_BOX, box, x, y, tint);
+}
+
 static void draw_worker(Office_View view, size_t desk) {
     const Office_Worker *worker = &state->sim.workers[desk];
     int row = POSE_IDLE + worker->facing, rate = IDLE_FRAME_RATE;
@@ -324,10 +355,7 @@ static void draw_worker(Office_View view, size_t desk) {
         row = POSE_TALK + worker->facing;  // At the whiteboard, this pose looks like writing.
         rate = TALK_FRAME_RATE;
     }
-    Rectangle source = {animation_frame(rate, (int)desk, EMPLOYEE_FRAMES) * OFFICE_TILE_SIZE, row * OFFICE_TILE_SIZE,
-                        OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
-    Rectangle area = office_worker_area(worker);
-    draw_part(view, TEXTURE_EMPLOYEES + worker->info.avatar - 1, source, area.x, area.y, worker->info.running ? WHITE : stopped_tint);
+    draw_employee(view, worker, row, animation_frame(rate, (int)desk, EMPLOYEE_FRAMES), worker->info.running ? WHITE : stopped_tint);
     if (office_worker_seated(worker)) draw_chair(view, desk);
 }
 
@@ -361,6 +389,11 @@ static void draw_room(const Office_UI *ui, Office_View view) {
             int feet = office_worker_seated(worker) ? (worker->tile.y + 1) * OFFICE_TILE_SIZE
                                                     : (int)office_worker_area(worker).y + OFFICE_TILE_SIZE;
             if (feet == bottom) draw_worker(view, i);
+        }
+        for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+            const Office_Leaver *leaver = &state->sim.leavers[i];
+            if (leaver->stage != OFFICE_LEAVER_NONE &&
+                (int)office_worker_area(&leaver->worker).y + OFFICE_TILE_SIZE == bottom) draw_leaver(view, leaver);
         }
     }
 }

@@ -695,6 +695,30 @@ def coffee_table():
     return c
 
 
+def box():
+    """An open carton with the things of a fired employee. It stands on the lower edge of the image."""
+    c = Canvas(TILE, TILE)
+    carton = (200, 152, 98)
+    # A plant, a rolled poster, and a mug look out of the box.
+    c.rect(10, 15, 1, 5, GREEN_DARK)
+    c.rect(8, 14, 2, 3, GREEN)
+    c.rect(11, 13, 2, 3, GREEN_LIGHT)
+    c.rect(10, 12, 1, 3, GREEN)
+    c.rect(15, 11, 3, 9, PAPER)
+    c.rect(15, 11, 1, 9, WHITE)
+    c.rect(15, 14, 3, 1, RED)
+    c.rect(20, 16, 3, 4, BLUE)
+    c.rect(20, 16, 3, 1, BLUE_LIGHT)
+    c.rect(7, 20, 18, 10, carton)
+    c.rect(7, 20, 18, 2, shade(carton, 28))
+    c.rect(7, 28, 18, 2, shade(carton, -34))
+    c.rect(15, 22, 2, 8, shade(carton, 44))
+    c.rect(9, 24, 4, 2, shade(carton, -70))
+    c.rect(19, 24, 4, 2, shade(carton, -70))
+    c.outline()
+    return c
+
+
 def badge(symbol):
     c = Canvas(TILE, TILE)
     fill = WHITE if symbol == "?" else YELLOW
@@ -759,6 +783,7 @@ def assets():
         "light.png": light(),
         "sofa.png": sofa(),
         "coffee_table.png": coffee_table(),
+        "box.png": box(),
         "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3))]),
     }
     for index, employee in enumerate(EMPLOYEES, 1):

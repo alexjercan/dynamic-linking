@@ -12,6 +12,9 @@
 #define ERRAND_SECONDS 2.5f
 /* An errand ends after this time if its zone stays full or the other agent keeps walking. */
 #define ERRAND_TIMEOUT 30.0f
+#define PACK_SECONDS 1.5f
+/* A fired employee disappears after this time, also if it did not reach the door. */
+#define LEAVE_TIMEOUT 60.0f
 /* After a stall, continue from the same place instead of jumping across the room. */
 #define STEP_LIMIT 0.1f
 /* A seated employee moves up to reach the keyboard. */
@@ -100,6 +103,16 @@ static bool find_step(Office_Tile start, Office_Direction facing, Tile_Set goals
         }
     }
     return false;
+}
+
+/* Start to walk to the next tile. */
+static bool step_toward(Office_Worker *worker, Tile_Set goals) {
+    Office_Direction direction;
+    if (!find_step(worker->tile, worker->facing, goals, &direction)) return false;
+    worker->facing = direction;
+    worker->tile = step_from(worker->tile, direction);
+    worker->offset = OFFICE_TILE_SIZE;
+    return true;
 }
 
 static void face(Office_Worker *worker, Office_Tile target) {
@@ -212,15 +225,86 @@ static void decide(Office_Sim *sim, Office_Worker *worker) {
         face(worker, speaker->tile);  // Listen before walking on.
         return;
     }
-    Office_Direction direction;
-    if (!find_step(worker->tile, worker->facing, goals, &direction)) return;
-    worker->facing = direction;
-    worker->tile = step_from(worker->tile, direction);
+    step_toward(worker, goals);
+}
+
+static Office_Spot entrance(size_t index) {
+    size_t count;
+    const Office_Spot *spots = office_map_spots(OFFICE_ZONE_ENTRANCE, &count);
+    return spots[index % count];
+}
+
+/* The agent is gone, but its employee is still in the room. */
+static void dismiss(Office_Sim *sim, const Office_Worker *worker) {
+    Office_Leaver *slot = &sim->leavers[0];
+    // Without a free place, the one who left first disappears.
+    for (size_t i = 0; i < OFFICE_DESK_COUNT && slot->stage != OFFICE_LEAVER_NONE; ++i) {
+        Office_Leaver *other = &sim->leavers[i];
+        if (other->stage == OFFICE_LEAVER_NONE || other->age > slot->age) slot = other;
+    }
+    *slot = (Office_Leaver){
+        .worker = {.info = worker->info, .tile = worker->tile, .facing = worker->facing, .offset = worker->offset,
+                   .place = OFFICE_AT_LOUNGE},
+        .stage = OFFICE_LEAVER_TO_DESK,
+    };
+}
+
+/* Beside the chair, because a new agent can already use the desk. */
+static Office_Tile packing_tile(uint32_t desk) {
+    size_t count;
+    return step_from(office_map_spots(OFFICE_ZONE_DESKS, &count)[desk - 1].tile, OFFICE_RIGHT);
+}
+
+/* A standing leaver starts to walk to the next tile, or starts its next stage. Returns true if it walks. */
+static bool decide_leaver(Office_Leaver *leaver) {
+    Office_Worker *worker = &leaver->worker;
+    if (leaver->stage == OFFICE_LEAVER_EXITS) {
+        *leaver = (Office_Leaver){0};
+        return false;
+    }
+    bool to_door = leaver->stage == OFFICE_LEAVER_TO_DOOR;
+    Office_Tile goal = to_door ? entrance(worker->info.desk - 1).tile : packing_tile(worker->info.desk);
+    if (!same_tile(worker->tile, goal)) {
+        Tile_Set goals = {0};
+        goals[goal.y][goal.x] = true;
+        return step_toward(worker, goals);
+    }
+    worker->facing = OFFICE_UP;
+    if (!to_door) {
+        leaver->stage = OFFICE_LEAVER_PACKS;
+        leaver->pack_left = PACK_SECONDS;
+        return false;
+    }
+    // The door is in the wall, where nobody else can walk.
+    leaver->stage = OFFICE_LEAVER_EXITS;
+    worker->tile = step_from(worker->tile, OFFICE_UP);
     worker->offset = OFFICE_TILE_SIZE;
+    return true;
+}
+
+static void update_leaver(Office_Leaver *leaver, float seconds) {
+    leaver->age += seconds;
+    if (leaver->age > LEAVE_TIMEOUT) {
+        *leaver = (Office_Leaver){0};
+        return;
+    }
+    if (leaver->stage == OFFICE_LEAVER_PACKS) {
+        leaver->pack_left -= seconds;
+        if (leaver->pack_left > 0) return;
+        leaver->stage = OFFICE_LEAVER_TO_DOOR;
+    }
+    for (float distance = WALK_SPEED * seconds; distance > 0;) {
+        if (leaver->worker.offset <= 0 && !decide_leaver(leaver)) break;
+        float walked = fminf(distance, leaver->worker.offset);
+        leaver->worker.offset -= walked;
+        distance -= walked;
+    }
 }
 
 void office_sim_update(Office_Sim *sim, float seconds) {
     if (seconds > STEP_LIMIT) seconds = STEP_LIMIT;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        if (sim->leavers[i].stage != OFFICE_LEAVER_NONE) update_leaver(&sim->leavers[i], seconds);
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         Office_Worker *worker = &sim->workers[i];
         if (!worker->info.id) continue;
@@ -247,16 +331,19 @@ void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count)
         Office_Worker *worker = &sim->workers[index];
         present[index] = true;
         if (worker->info.id != agents[i].id) {
+            if (worker->info.id) dismiss(sim, worker);
             size_t spots;
-            const Office_Spot *entrance = office_map_spots(OFFICE_ZONE_ENTRANCE, &spots);
-            Office_Spot start = entrance[index % spots];
+            Office_Spot start = entrance(index);
             if (!sim->opened) start = office_map_spots(OFFICE_ZONE_LOUNGE, &spots)[index];
             *worker = (Office_Worker){.tile = start.tile, .facing = start.facing, .place = OFFICE_AT_LOUNGE};
         }
         worker->info = agents[i];
     }
-    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
-        if (!present[i]) sim->workers[i] = (Office_Worker){0};
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        if (present[i] || !sim->workers[i].info.id) continue;
+        dismiss(sim, &sim->workers[i]);
+        sim->workers[i] = (Office_Worker){0};
+    }
     sim->opened = true;
 }
 
@@ -299,6 +386,10 @@ bool office_worker_thinking(const Office_Worker *worker) {
 bool office_worker_typing(const Office_Worker *worker) {
     return office_worker_seated(worker) && !worker->info.waiting &&
            (worker->info.busy || worker->desk_left > DESK_IDLE_SECONDS - TYPE_SECONDS);
+}
+
+float office_leaver_alpha(const Office_Leaver *leaver) {
+    return leaver->stage == OFFICE_LEAVER_EXITS ? leaver->worker.offset / OFFICE_TILE_SIZE : 1;
 }
 
 bool office_worker_seated(const Office_Worker *worker) {

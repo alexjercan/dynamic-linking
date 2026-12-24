@@ -32,6 +32,21 @@ static bool seat(Office_Tile tile, size_t except) {
     return false;
 }
 
+static const Office_Leaver *leaver(uint32_t id) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        if (sim.leavers[i].stage != OFFICE_LEAVER_NONE && sim.leavers[i].worker.info.id == id) return &sim.leavers[i];
+    return NULL;
+}
+
+/* Remove an agent. */
+static void fire(uint32_t id) {
+    size_t i = 0;
+    while (i < agent_count && agents[i].id != id) ++i;
+    CHECK(i < agent_count);
+    for (--agent_count; i < agent_count; ++i) agents[i] = agents[i + 1];
+    office_sim_sync(&sim, agents, agent_count);
+}
+
 /* Advance one frame. Nobody may jump, stand on a prop, or cross the chair of another desk. */
 static void frame(void) {
     Rectangle before[OFFICE_DESK_COUNT];
@@ -51,6 +66,32 @@ static void frame(void) {
         if (seated[i] || office_worker_seated(now)) continue;  // Sitting down moves the image.
         CHECK(abs((int)(area.x - before[i].x)) + abs((int)(area.y - before[i].y)) <= 5);
     }
+}
+
+/* A fired employee goes to its desk, packs, and leaves through the door, without a jump. */
+static void expect_exit(uint32_t id, uint32_t desk) {
+    size_t count;
+    Office_Tile seat = office_map_spots(OFFICE_ZONE_DESKS, &count)[desk - 1].tile;
+    CHECK(leaver(id) && leaver(id)->stage == OFFICE_LEAVER_TO_DESK);
+    Office_Leaver_Stage stage = OFFICE_LEAVER_TO_DESK;
+    int packed = 0;
+    for (int i = 0; i < SECONDS(30) && leaver(id); ++i) {
+        Rectangle before = office_worker_area(&leaver(id)->worker);
+        frame();
+        const Office_Leaver *now = leaver(id);
+        if (!now) break;
+        CHECK(now->stage == stage || now->stage == stage + 1);
+        stage = now->stage;
+        Rectangle area = office_worker_area(&now->worker);
+        CHECK(abs((int)(area.x - before.x)) + abs((int)(area.y - before.y)) <= 5);
+        if (stage == OFFICE_LEAVER_PACKS) {
+            ++packed;
+            CHECK(now->worker.facing == OFFICE_UP && now->worker.tile.y == seat.y && now->worker.tile.x == seat.x + 1);
+        }
+        if (stage == OFFICE_LEAVER_EXITS) CHECK(now->worker.tile.y < OFFICE_WALL_ROWS);
+        else CHECK(office_map_walkable(now->worker.tile));
+    }
+    CHECK(!leaver(id) && stage == OFFICE_LEAVER_EXITS && packed >= SECONDS(1));
 }
 
 static void run(int frames) {
@@ -257,6 +298,34 @@ int main(void) {
     run(SECONDS(60));
     for (size_t i = 0; i < agent_count; ++i) CHECK(at(agents[i].id, OFFICE_AT_LOUNGE) && !worker(agents[i].id)->errand_count);
 
+    // A fired employee leaves the lounge. Its desk is free at once, and a new agent does not stop it.
+    fire(25);
+    CHECK(!office_sim_worker(&sim, 25));
+    hire(35, 5);
+    agents[agent_count - 1].busy = 1;
+    expect_exit(25, 5);
+    expect(35, OFFICE_AT_DESK, 20);
+    // It also leaves from its chair, and a new agent can have its desk in the same moment.
+    fire(35);
+    hire(45, 5);
+    expect_exit(35, 5);
+    CHECK(worker(45)->info.desk == 5);
+    // More employees than places: everybody who still has a place leaves.
+    for (uint32_t round = 0; round < 3; ++round) {
+        for (uint32_t desk = 2; desk <= OFFICE_DESK_COUNT; ++desk) {
+            for (size_t i = 0; i < agent_count; ++i) {
+                if (agents[i].desk != desk) continue;
+                fire(agents[i].id);
+                break;
+            }
+            hire(100 + 10 * round + desk, desk);
+        }
+        run(SECONDS(1));
+    }
+    run(SECONDS(30));
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) CHECK(sim.leavers[i].stage == OFFICE_LEAVER_NONE);
+    CHECK(agent_count == OFFICE_DESK_COUNT);
+
     // The point test finds the image of a worker, also above its tile when it sits.
     agents[0].busy = 1;
     expect(11, OFFICE_AT_DESK, 20);
@@ -269,6 +338,6 @@ int main(void) {
     sim = (Office_Sim){0};
     office_sim_sync(&sim, agents, agent_count);
     frame();
-    CHECK(at(22, OFFICE_AT_LOUNGE));
+    CHECK(at(122, OFFICE_AT_LOUNGE));
     return EXIT_SUCCESS;
 }
