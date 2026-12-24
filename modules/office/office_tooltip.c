@@ -109,7 +109,7 @@ static void whiteboard(Office_Tooltip *tooltip, const Todo_Tree *todos, const Of
     if (!shown) line(tooltip, office_theme()->muted, "All work is done");
 }
 
-static bool job_active(Background_State state) {
+bool office_job_active(Background_State state) {
     return state < BACKGROUND_DONE;
 }
 
@@ -134,7 +134,7 @@ static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
             if (pool == NULL) continue;
             for (const Background_Job *job = background_first(pool); job != NULL; job = background_next(job)) {
                 Background_Job_View view = background_job_view(job, now);
-                if (job_active(view.state) != (pass == 0)) continue;
+                if (office_job_active(view.state) != (pass == 0)) continue;
                 if (shown == LIST_LIMIT) {
                     ++hidden;
                     continue;
@@ -160,6 +160,10 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
     case OFFICE_CLOCK:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
         line(tooltip, office_theme()->muted, "Click for the settings");
+        break;
+    case OFFICE_PRINTER:
+        line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
+        line(tooltip, office_theme()->muted, "Click for the files of all agents");
         break;
     default: line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
     }

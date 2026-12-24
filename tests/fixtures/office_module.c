@@ -103,6 +103,29 @@ static void write_settings(FILE *output) {
     json_object_put(json);
 }
 
+/* The windows behind the whiteboard, the printer, and the server rack. */
+static void write_props(FILE *output) {
+    const Office_Window_Info *window = office_window_info();
+    Office_Props_Info props = office_props_info();
+    struct json_object *json = json_object_new_object(), *controls = json_object_new_array();
+    json_object_object_add(json, "open", json_object_new_string(office_props_is_open() ? office_prop_name(props.kind) : ""));
+    json_object_object_add(json, "notice", json_object_new_string(office_window_notice()));
+    json_object_object_add(json, "detail", json_object_new_string(props.detail ? props.detail : ""));
+    json_object_object_add(json, "image", json_object_new_int(props.image_width));
+    for (size_t i = 0; i < window->control_count; ++i) {
+        Rectangle area = window->controls[i].area;
+        struct json_object *control = json_object_new_object();
+        json_object_object_add(control, "name", json_object_new_string(window->controls[i].name));
+        json_object_object_add(control, "item", json_object_new_string(window->controls[i].item));
+        json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
+        json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
+        json_object_array_add(controls, control);
+    }
+    json_object_object_add(json, "controls", controls);
+    fprintf(output, "\"props\":%s,", json_object_to_json_string(json));
+    json_object_put(json);
+}
+
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
@@ -114,6 +137,7 @@ static void write_sim(void) {
     write_windows(output);
     write_monitor(output);
     write_settings(output);
+    write_props(output);
     fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {

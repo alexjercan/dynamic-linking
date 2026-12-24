@@ -20,6 +20,8 @@ typedef struct {
 
 /* What an agent does now, in a few words. */
 const char *office_agent_state(const Agent_Summary *agent);
+/* True until the job has ended. */
+bool office_job_active(Background_State state);
 const char *office_job_state(Background_State state);
 
 void office_tooltip_agent(Office_Tooltip *tooltip, const Office_Sim *sim, const Office_Worker *worker);

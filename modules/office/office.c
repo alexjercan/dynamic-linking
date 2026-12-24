@@ -11,6 +11,7 @@
 #include "office_ui_clock.h"
 #include "office_ui_folder.h"
 #include "office_ui_monitor.h"
+#include "office_ui_props.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -170,6 +171,7 @@ __attribute__((destructor)) void clanker_office_shutdown(void) {
     office_monitor_close();
     office_folder_close();
     office_clock_close();
+    office_props_unload();
     if (state == NULL) return;
     agent_namespaces_destroy(state->spaces);
     state_writer_stop();
@@ -415,7 +417,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
     Vector2 mouse = ui_mouse_position(), room;
     bool free_mouse = mouse.y < ui->height && !office_monitor_desk() && !office_clock_is_open() &&
-                      !office_bubble_contains(mouse);
+                      !office_props_is_open() && !office_bubble_contains(mouse);
     uint32_t folder = agent_namespaces_at(state->spaces, 0), open = office_bubble_agent();
     if (!free_mouse) return;
     const Office_Prop *prop = office_view_prop(view, mouse);
@@ -438,6 +440,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     if (!open && worker == NULL && prop != NULL) {
         if (prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
         if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL);
+        if (office_props_has_window(prop->kind)) office_props_open(prop->kind, folder);
     }
     Office_Tile tile;
     if (worker != NULL) {
@@ -564,6 +567,7 @@ static void update(float delta_seconds) {
     office_bubble_update(ui, view, state->spaces, &state->sim);
     office_monitor_update(ui, state->spaces, &state->sim);
     office_clock_update(ui, state->spaces);
+    office_props_update(ui, state->spaces, &state->sim);
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
 }
 

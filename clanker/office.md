@@ -133,7 +133,7 @@ window. `office_tooltip.c` writes the text.
 | Desk | The agent, its state, its current to-do, its jobs, and its context use |
 | Server rack | Background jobs of all agents, active ones first |
 | Employee | Name, state, boss, harness, model, and thinking level |
-| Clock | How to open the settings |
+| Printer, clock | What a click opens |
 | Other prop | Name |
 
 ## Chat bubble
@@ -204,6 +204,45 @@ A module reload closes the computer. Changes that you did not save are lost.
 
 `office_ui_monitor.c` is the computer. `modules/agent/agent_options.c` has the
 harnesses and thinking levels, which the chat window also uses.
+
+## Whiteboard, printer, and server rack
+
+Click one of these props to open its window. Escape, **X**, or a click outside
+closes it. Up and Down select a row when no text field has the focus. A module
+reload closes the window.
+
+**Whiteboard.** The to-dos of the folder. Agents see each change in their to-do
+tools at once.
+
+- **New to-do** and **Add subtask** open an empty form. Enter in the title, or
+  **Add**, adds the to-do. A pending to-do of an idle agent starts at once.
+- Click a row to change its title, status, agent, or description. **Save** sends
+  only the fields that you changed, so it keeps the changes of the agents.
+- Click the box of a row to complete the to-do, or to open it again.
+- **Delete...** asks first. It also deletes the subtasks.
+- Unsaved text stays when the window closes. A module reload loses it.
+
+| Box | Status |
+| --- | --- |
+| `[ ]` | Pending |
+| `[~]` | In progress |
+| `[x]` | Completed |
+| `[!]` | Blocked |
+| `[-]` | Cancelled |
+
+**Printer.** The files that the agents presented with `attach_files` or
+`preview_file`, by desk and newest first. The list comes from the
+conversations, so `/new`, `/clear`, and firing an agent remove its files from
+the list. The files stay on the disk. The window shows images and the first
+64 KB of text. **Open** uses the default application, also for videos.
+
+**Server rack.** The background jobs of all agents, active ones first, with
+their live output. **Stop** ends a job. **Delete** removes a finished job from
+the list of its agent.
+
+`office_ui_props.c` opens and closes the windows. `office_ui_todos.c`,
+`office_ui_files.c`, and `office_ui_jobs.c` have their content, and
+`office_ui_window.c` has their controls.
 
 ## Skills and prompts
 
@@ -307,6 +346,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
@@ -314,8 +354,9 @@ The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
 the chat bubble with a fake recorder, and the fifth one checks the computer. These three use fake CLIs
 of all five harnesses. The sixth one checks the themes, the settings, and the
-names on the desks. The last one checks the standalone program, its folder
+names on the desks. The seventh one checks the whiteboard, the printer, and the
+server rack. The last one checks the standalone program, its folder
 window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last five tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last six tests. This needs ImageMagick.

@@ -70,20 +70,20 @@ CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(L
 
 OFFICE_MODULE = modules/office/office.c
 # The office runs the agent manager and the text parts of the chat window.
-OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_monitor ui_folder theme ui_clock ui_voice)
-OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
+OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_monitor ui_folder theme ui_clock ui_voice ui_window ui_props ui_todos ui_files ui_jobs)
+OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript file) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
 OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/themes/*.json))
 OFFICE_WATCH = $(OFFICE_SRC) modules/office/office.h $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) modules/agent/voice_recorder.h $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
-OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(GIO_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
+OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(FILE_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 OFFICE_FLAGS = $(OFFICE_CFLAGS) -fPIC -shared -Wl,-z,defs
-OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(GIO_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
+OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(FILE_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
 # The agents of the office work in this folder.
 OFFICE_FOLDER ?= $(CURDIR)
 OFFICE_REGISTER = register $(OFFICE_MODULE) $(OFFICE_WATCH) -- $(CC) $(OFFICE_FLAGS) $(LDFLAGS) {source} $(OFFICE_SRC) -o {output} $(OFFICE_LIBS)
 
 LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
-              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_monitor test_office_theme test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
+              test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_monitor test_office_theme test_office_props test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_input_latch test_ui_persist test_folder_close test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register office-register office-assets test-linux test-chat-editor
 all: build/linker

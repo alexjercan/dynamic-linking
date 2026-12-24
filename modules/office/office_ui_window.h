@@ -1,0 +1,69 @@
+#ifndef OFFICE_UI_WINDOW_H
+#define OFFICE_UI_WINDOW_H
+
+#include "office_sim.h"
+#include "office_ui.h"
+
+/* Controls for the windows of the whiteboard, the printer, and the server rack. */
+
+#define OFFICE_WINDOW_GAP 6
+#define OFFICE_WINDOW_FIELD_PAD 4
+#define OFFICE_WINDOW_CONTROLS 128
+#define OFFICE_WINDOW_ITEM_CAP 48
+
+typedef struct {
+    Office_UI *ui;
+    Agent_Namespaces *spaces;
+    const Office_Sim *sim;
+    uint32_t folder;
+    bool accept;  // This frame takes input.
+} Office_Window;
+
+typedef enum { OFFICE_BUTTON_PLAIN, OFFICE_BUTTON_PRIMARY, OFFICE_BUTTON_DANGER } Office_Button_Kind;
+
+/* What the last frame showed, for tests. */
+typedef struct {
+    size_t control_count;
+    struct {
+        const char *name;
+        char item[OFFICE_WINDOW_ITEM_CAP];  // Selects one of several controls with this name. Can be empty.
+        Rectangle area;
+    } controls[OFFICE_WINDOW_CONTROLS];  // Visible controls that accept a click.
+} Office_Window_Info;
+const Office_Window_Info *office_window_info(void);
+
+/* Forget the controls of the last frame. */
+void office_window_begin(void);
+/* The message at the bottom of the window. NULL or empty text removes it. */
+void office_window_say(const char *text);
+const char *office_window_notice(void);
+
+bool office_window_hover(const Office_Window *window, Rectangle area);
+/* An invisible button. item can be NULL. */
+bool office_window_clicked(const Office_Window *window, const char *name, const char *item, Rectangle area);
+bool office_window_button(const Office_Window *window, const char *label, Rectangle area, bool enabled, Office_Button_Kind kind);
+/* The area of a button at the right end of a row. Moves the end to the left. */
+Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label);
+/* One line in the middle of the height, cut to the width. */
+void office_window_text(const Office_Window *window, const char *text, Rectangle area, Color color);
+/* One of several choices. Returns true for a click. */
+bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen);
+
+/* A framed list of rows with the height of one line. */
+typedef struct {
+    Rectangle rows;
+    int first, end;  // Visible rows.
+} Office_Window_List;
+/* Scrolls with the wheel. Up and Down move *selected if keys is true. -1 means that no row is selected. */
+Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, int *scroll, int *selected, bool keys);
+Rectangle office_window_row(const Office_Window *window, const Office_Window_List *list, int index);
+/* Draw the background of a row. */
+void office_window_draw_row(const Office_Window *window, Rectangle row, bool selected);
+
+/* One line, or several lines if multiline is true. */
+void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+                         Rectangle area, bool multiline, const char *placeholder);
+/* Text to read, select, and copy. While *follow is true, it stays at the end. follow can be NULL. */
+void office_window_viewer(const Office_Window *window, const char *name, Editor *editor, const char *text, Rectangle area, bool *follow);
+
+#endif

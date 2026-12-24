@@ -1,0 +1,260 @@
+"""The windows behind the whiteboard, the printer, and the server rack, with real clicks and real agent tool calls."""
+
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import zlib
+
+from test_chat import until
+from test_mcp import (
+    ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, PREVIEW_FILE, TODO_CREATE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp,
+)
+from test_office_sim import MODULE, hire, office_window
+from test_office_theme import click_at
+from test_office_ui import POINTS, open_bubble, tap, tooltip, windows
+from test_reload import publish, wait_for
+from test_workspace import CONFIGS
+
+WHITEBOARD, RACK, PRINTER = POINTS["whiteboard"], POINTS["server rack"], (704, 80)
+
+
+def props(office):
+    return windows(office)["props"]
+
+
+def shown(office, label, check):
+    try:
+        return until(lambda: (lambda state: state if check(state) else None)(props(office)), label)
+    except AssertionError as error:
+        error.add_note(json.dumps(props(office)))
+        raise
+
+
+def controls(state, name, item=None):
+    return [control for control in state["controls"] if control["name"] == name and item in (None, control["item"])]
+
+
+def press(office, name, item=None):
+    state = shown(office, f"control {name} {item or ''}", lambda state: controls(state, name, item))
+    control = controls(state, name, item)[0]
+    click_at(office, (control["x"], control["y"]))
+
+
+def write(office, name, text):
+    press(office, name)
+    office.xdo("keydown", "ctrl", "sleep", "0.05", "key", "a", "sleep", "0.05", "keyup", "ctrl", "sleep", "0.05",
+               "type", "--delay", "15", text)
+
+
+def open_prop(office, point, name):
+    click_at(office, point)
+    return shown(office, f"open {name}", lambda state: state["open"] == name and state["controls"])
+
+
+def close(office):
+    tap(office, "Escape")
+    shown(office, "closed window", lambda state: not state["open"])
+
+
+def tasks(client):
+    return {task["title"]: task for task in client.tool(TODO_LIST, {})["tasks"]}
+
+
+def task(client, label, title, **fields):
+    """The to-do that an agent sees."""
+    def check():
+        found = tasks(client).get(title)
+        return found if found and all(found.get(key) == value for key, value in fields.items()) else None
+    try:
+        return until(check, label)
+    except AssertionError as error:
+        error.add_note(str(tasks(client)))
+        raise
+
+
+def test_whiteboard(office, ada, client):
+    state = open_prop(office, WHITEBOARD, "Whiteboard")
+    assert not controls(state, "To-do") and not controls(state, "Add")
+    # Escape, X, and a click outside close the window. The room does not get that click.
+    close(office)
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    press(office, "X")
+    shown(office, "closed by X", lambda state: not state["open"])
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    click_at(office, (2, 2))
+    shown(office, "closed by a click outside", lambda state: not state["open"])
+
+    # Add a to-do with all fields, and one with only the keyboard.
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    press(office, "New to-do")
+    shown(office, "form", lambda state: controls(state, "Title"))
+    office.xdo("type", "--delay", "15", "Paint the wall")
+    write(office, "Description", "Use blue")
+    press(office, "Status", "Blocked")
+    press(office, "Assignee", "Ada")
+    press(office, "Add")
+    wall = task(client, "added to-do", "Paint the wall", status="blocked", assigned_to=ada)["id"]
+    assert client.tool(TODO_GET, {"id": wall})["description"] == "Use blue"
+    press(office, "Add subtask")
+    shown(office, "subtask form", lambda state: controls(state, "Title"))
+    office.xdo("type", "--delay", "15", "Buy paint")
+    tap(office, "Return")
+    paint = task(client, "subtask", "Buy paint", status="pending", parent_id=wall)
+    assert "assigned_to" not in paint
+
+    # A change of an agent shows, and does not replace what the user types.
+    write(office, "Title", "Buy blue paint")
+    client.tool(TODO_UPDATE, {"id": paint["id"], "description": "Two cans", "status": "in_progress"})
+    press(office, "To-do", "Paint the wall")
+    shown(office, "unsaved text", lambda state: "Save or discard" in state["notice"])
+    office.screenshot("props-whiteboard.png")
+    # The text stays when the window closes.
+    close(office)
+    tooltip(office, WHITEBOARD, "Buy paint", "In progress")
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    press(office, "Save")
+    saved = task(client, "saved title", "Buy blue paint", status="in_progress")
+    assert client.tool(TODO_GET, {"id": saved["id"]})["description"] == "Two cans"
+    write(office, "Title", "Nothing")
+    press(office, "Discard")
+    shown(office, "discarded", lambda state: controls(state, "Delete..."))
+    assert "Buy blue paint" in tasks(client)
+
+    # The box in the list finishes a to-do and opens it again.
+    press(office, "Mark", "Buy blue paint")
+    task(client, "finished", "Buy blue paint", status="completed")
+    press(office, "Mark", "Buy blue paint")
+    task(client, "open again", "Buy blue paint", status="pending")
+
+    # Deletion asks first. Escape is a No.
+    press(office, "To-do", "Paint the wall")
+    press(office, "Delete...")
+    shown(office, "question", lambda state: controls(state, "Yes, delete"))
+    tap(office, "Escape")
+    shown(office, "no deletion", lambda state: state["open"] and controls(state, "Delete..."))
+    press(office, "Delete...")
+    press(office, "Yes, delete")
+    until(lambda: not tasks(client), "deleted with the subtask")
+    client.tool(TODO_CREATE, {"title": "From an agent"})
+    shown(office, "to-do of an agent", lambda state: controls(state, "To-do", "From an agent"))
+    close(office)
+
+
+def test_rack(office, clients):
+    ada, bob = clients
+    open_prop(office, RACK, "Server rack")
+    shown(office, "no jobs", lambda state: not controls(state, "Job"))
+    script = "import time\nfor i in range(400): print('line', i, flush=True)\ntime.sleep(1)\nprint('late', flush=True)\ntime.sleep(300)"
+    ada.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", script]})
+    bob.tool(BACKGROUND_START, {"argv": [sys.executable, "-c", "print('bob was here'); raise SystemExit(3)"]})
+    # The active job is first and selected. Its output is live.
+    shown(office, "live output", lambda state: len(controls(state, "Job")) == 2 and "late" in state["detail"])
+    office.screenshot("props-rack.png")
+    finished = shown(office, "finished job", lambda state: controls(state, "Delete"))
+    assert len(controls(finished, "Stop")) == 1
+    tap(office, "Down")
+    shown(office, "job of the other agent", lambda state: "bob was here" in state["detail"] and "late" not in state["detail"])
+    press(office, "Delete")
+    until(lambda: not bob.tool(BACKGROUND_LIST, {})["jobs"], "deleted job")
+    press(office, "Stop")
+    shown(office, "stopped job", lambda state: controls(state, "Delete") and not controls(state, "Stop"))
+    assert ada.tool(BACKGROUND_LIST, {})["jobs"][0]["state"] == "cancelled"
+    press(office, "Delete")
+    shown(office, "empty rack", lambda state: not controls(state, "Job"))
+    close(office)
+    tooltip(office, RACK, "No jobs")
+
+
+def png(path, width, height):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes((x * 255 // width, y * 255 // height, 90)[i] for x in range(width) for i in range(3)) for y in range(height))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def test_printer(office, clients, folder):
+    ada, bob = clients
+    tooltip(office, PRINTER, "Printer", "files of all agents")
+    open_prop(office, PRINTER, "Printer")
+    shown(office, "no files", lambda state: not controls(state, "File"))
+    report, picture = folder / "report.md", folder / "picture.png"
+    report.write_text("# Report\n" + "".join(f"Line {i}\n" for i in range(200)))
+    png(picture, 120, 80)
+    ada.tool(ATTACH_FILES, {"paths": [str(report), str(picture)]})
+    ada.tool(ATTACH_FILES, {"paths": [str(report)]})
+    bob.tool(PREVIEW_FILE, {"path": str(picture)})
+    state = shown(office, "files of both agents", lambda state: len(controls(state, "File")) == 3)
+    # By desk, newest first, and each file once for each agent.
+    assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png", "picture.png"]
+    shown(office, "text", lambda state: state["detail"].startswith("# Report"))
+    office.screenshot("props-printer-text.png")
+    press(office, "File", "picture.png")
+    shown(office, "image", lambda state: state["image"] == 120)
+    office.screenshot("props-printer-image.png")
+    opened = folder / "opened"
+    press(office, "Open")
+    until(lambda: opened.exists() and opened.read_text() == str(picture), "opened in the default application")
+    # A file that is gone has no Open button.
+    press(office, "File", "report.md")
+    report.unlink()
+    shown(office, "missing file", lambda state: not state["detail"] and not controls(state, "Open"))
+    close(office)
+
+
+def test_windows(office, ada):
+    """One window at a time, and a reload closes it."""
+    open_bubble(office, ada)
+    click_at(office, WHITEBOARD)
+    until(lambda: not windows(office)["bubble"], "closed bubble")
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    click_at(office, RACK)  # A click outside only closes the window.
+    shown(office, "closed whiteboard", lambda state: not state["open"])
+    office.xdo("sleep", "0.2")
+    assert not props(office)["open"]
+    open_prop(office, RACK, "Server rack")
+    source = office.build.parent / MODULE
+    start = len(office.log.read_text(errors="replace"))
+    publish(source, source.read_text() + "\n// reload\n")
+    wait_for(office.app, office.log, f"{MODULE}: Activated generation 2", start)
+    wait_for(office.app, office.log, "OFFICE: Loaded", start)
+    shown(office, "closed by a reload", lambda state: not state["open"])
+    open_prop(office, WHITEBOARD, "Whiteboard")
+    shown(office, "to-do after a reload", lambda state: controls(state, "To-do", "From an agent"))
+    close(office)
+
+
+def desktop(folder):
+    """A default application for PNG files that writes the path of the file. Returns the environment."""
+    script, config, data = folder / "open-file", folder / "config", folder / "data"
+    script.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{folder}/opened.tmp"\nmv "{folder}/opened.tmp" "{folder}/opened"\n')
+    script.chmod(0o755)
+    config.mkdir()
+    (data / "applications").mkdir(parents=True)
+    (data / "applications/office-test.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Office test\nExec={script} %f\nMimeType=image/png;\nTerminal=false\n")
+    (config / "mimeapps.list").write_text("[Default Applications]\nimage/png=office-test.desktop;\n")
+    return {"XDG_CONFIG_HOME": str(config), "XDG_DATA_HOME": str(data)}
+
+
+def main():
+    with TemporaryDirectory(prefix="office-props-") as temp:
+        folder = Path(temp)
+        with patch.dict(os.environ, desktop(folder)), office_window() as open_office, open_office() as office:
+            ids = [hire(office.build, name, CONFIGS["pi"]) for name in (b"Ada", b"Bob")]
+            clients = [Mcp(office.build, index, "pi") for index in range(2)]
+            for id in ids:
+                office.settled(id)
+            test_whiteboard(office, ids[0], clients[0])
+            test_rack(office, clients)
+            test_printer(office, clients, folder)
+            test_windows(office, ids[0])
+    print("PASS: Office whiteboard, server rack, and printer windows")
+
+
+if __name__ == "__main__":
+    main()

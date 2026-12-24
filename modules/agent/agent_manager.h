@@ -272,6 +272,10 @@ typedef struct Background_Pool Background_Pool;
 const Background_Pool *agent_namespaces_background(const Agent_Namespaces *, uint32_t ns, uint32_t agent);
 const char *agent_namespaces_background_action(Agent_Namespaces *, uint32_t ns, uint32_t agent,
                                                uint32_t job, bool stop);
+/* Call add with the absolute path of each file that the agent presented in its conversation, oldest
+ * first. Returns false if add does, or if a record is not readable. */
+bool agent_namespaces_files(const Agent_Namespaces *, uint32_t ns, uint32_t agent,
+                            bool (*add)(void *context, const char *path), void *context);
 Agent_Namespace_View agent_namespaces_view(const Agent_Namespaces *spaces, uint32_t id);
 /* Deliver a user review prompt with the same rules as browser review comments.
  * Poll with started set after REVIEW_SENDING. Keep prompt at the same address until it settles. */

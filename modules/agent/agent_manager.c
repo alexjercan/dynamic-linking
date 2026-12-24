@@ -2807,6 +2807,43 @@ const char *agent_namespaces_background_action(Agent_Namespaces *spaces, uint32_
     return stop ? background_stop(&a->background, job) : background_remove(&a->background, job);
 }
 
+static bool add_files(const char *body, size_t size, bool (*add)(void *context, const char *path), void *context) {
+    struct json_tokener *tokener = size < INT_MAX ? json_tokener_new() : NULL;
+    Json *files = tokener ? json_tokener_parse_ex(tokener, body, (int)size) : NULL;
+    bool ok = json_object_is_type(files, json_type_array);
+    for (size_t i = 0; ok && i < json_object_array_length(files); ++i) {
+        const char *path;
+        size_t length;
+        ok = read_string(json_object_array_get_idx(files, i), &path, &length) && add(context, path);
+    }
+    json_object_put(files);
+    if (tokener) json_tokener_free(tokener);
+    return ok;
+}
+
+bool agent_namespaces_files(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id,
+                            bool (*add)(void *context, const char *path), void *context) {
+    static const History_Kind kinds[] = {ROW_ATTACH, ROW_PREVIEW};
+    const Agent *a = namespace_agent(spaces, ns, id);
+    if (!a) return false;
+    size_t sizes[2];
+    char *next[2];
+    for (size_t i = 0; i < 2; ++i) next[i] = find_record(&a->transcript, 0, history_prefix[kinds[i]], &sizes[i]);
+    while (next[0] || next[1]) {
+        size_t i = !next[0] || (next[1] && next[1] < next[0]);
+        size_t prefix = strlen(history_prefix[kinds[i]]);
+        if (!add_files(next[i] + prefix, sizes[i] - prefix, add, context)) return false;
+        size_t end = (size_t)(next[i] - (char *)a->transcript.items.items) + sizes[i];
+        next[i] = find_record(&a->transcript, end, history_prefix[kinds[i]], &sizes[i]);
+    }
+    const History_Row *live = (const History_Row *)a->live.items;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        if (live[i].kind != ROW_ATTACH && live[i].kind != ROW_PREVIEW) continue;
+        if (!add_files((const char *)live[i].text.items.items, live[i].text.items.count, add, context)) return false;
+    }
+    return true;
+}
+
 static uint32_t namespace_find(const Agent_Namespaces *spaces, const char *path) {
     for (uint32_t id = 1; id <= spaces->folders.count; ++id)
         if (!strcmp(namespace_at(spaces, id)->path, path)) return id;
