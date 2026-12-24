@@ -60,7 +60,7 @@ class Summary(Structure):
                 ("name", c_char * NAME_CAP), *CONFIG_FIELDS,
                 ("waiting", c_uint32), ("parent_id", c_uint32), ("compact_threshold", c_uint32),
                 ("collapsed", c_uint32), ("auto_claim_todos", c_uint32), ("background_active", c_uint32),
-                ("failed", c_uint32), ("desk", c_uint32), ("avatar", c_uint32)]
+                ("starting", c_uint32), ("failed", c_uint32), ("desk", c_uint32), ("avatar", c_uint32)]
 
 
 class Reply(Structure):

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import zlib
 
-from test_chat import PROMPT, RESET, request, until
+from test_chat import GET, LIST, RESET, request, until
 from test_mcp import (
     ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, PREVIEW_FILE, TODO_CREATE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
 )
@@ -265,15 +265,14 @@ def test_windows(office, ada):
 
 def test_restart(office, ada, picture):
     """Detached files stay away after a restart. A new conversation forgets them."""
-    until(lambda: office.workers(), "agents")
+    until(lambda: (team := request(office.build, LIST)).count == 2 and all(
+        request(office.build, GET, agent.id).status == b"Ready" for agent in team.agents[:2]), "agents ready")
     open_prop(office, PRINTER, "Printer")
     state = shown(office, "files after a restart", lambda state: controls(state, "File"))
     assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png"]
+    index = len(launches(office.build))
     assert request(office.build, RESET, ada).ok
     shown(office, "new conversation", lambda state: [control["item"] for control in controls(state, "File")] == ["picture.png"])
-    # A stopped agent starts with the next prompt.
-    index = len(launches(office.build))
-    assert request(office.build, PROMPT, ada, prompt=b"Hello").ok
     Mcp(office.build, index, "pi").tool(ATTACH_FILES, {"paths": [str(picture)]})
     shown(office, "first file of the new conversation", lambda state: len(controls(state, "File", "picture.png")) == 2)
     close(office)

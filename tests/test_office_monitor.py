@@ -9,10 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from test_chat import GET, LIST, PROMPT, request, until
+from test_chat import GET, LIST, PROMPT, RESET, request, until
 from test_mcp import ASK_USER, BACKGROUND_START, Mcp
 from test_office_sim import HARNESSES, HOLD, hire, office_window
-from test_office_ui import click, move, open_bubble, tap
+from test_office_ui import click, move, open_bubble, tap, tooltip
 from test_office_ui import shown as shown_window
 from test_voice import PCM, PCM_PATH, TAIL, fake_recorder
 from test_workspace import CONFIGS
@@ -376,13 +376,33 @@ def test_fire(office, boss, claude):
     until(lambda: not office.workers(), "empty office")
 
 
-def test_stopped(open_office):
-    """Opening the computer does not start a stopped agent. A small window and a model outside the list still work."""
+def test_start(open_office):
+    """All agents start with the Office. A small window and a model outside the list still work."""
     with open_office() as office:
         config = CONFIGS["pi"] | {"model": b"test/other-gpt"}
         hire(office.build, b"Sleeper", config)
+        hire(office.build, b"Broken", CONFIGS["pi"])
+    # A session ID that the CLI cannot resume.
+    state_file, = (Path(office.env["XDG_STATE_HOME"]) / "clanker-office").glob("*/agents.json")
+    state = json.loads(state_file.read_text())
+    state["agents"][1]["session"] = ""
+    state_file.write_text(json.dumps(state))
     with open_office() as office:
-        until(lambda: office.workers(), "agent")
+        ready(office, "Sleeper")
+        # One agent that cannot start does not stop the others, and the reason is visible.
+        reason = "Saved provider session ID is missing or invalid"
+        assert reason in office.log.read_text(errors="replace")
+        assert [agent.failed for agent in agents(office).values()] == [0, 1]
+        tooltip(office, DESK_1, "Idle")
+        assert tooltip(office, DESK_2, "Broken")[1:3] == ["CLI failed", reason]
+        office.screenshot("8-failed-tooltip.png")
+        open_desk(office, DESK_2, 2)
+        office.screenshot("9-failed.png")
+        # A new conversation starts the CLI again.
+        assert request(office.build, RESET, agents(office)["Broken"].id).ok
+        ready(office, "Broken")
+        close(office)
+        tooltip(office, DESK_2, "Idle")
         launches = (office.build / "chat-cli-launches").read_text()
         open_desk(office, DESK_1, 1)
         press(office, "Settings")
@@ -392,7 +412,7 @@ def test_stopped(open_office):
         press(office, "Save")
         shown(office, "saved", lambda state: state["notice"] == "Saved.")
         agent = agents(office)["Sleeper"]
-        assert agent.model == config["model"] and not agent.running
+        assert agent.model == config["model"] and agent.running
         assert (office.build / "chat-cli-launches").read_text() == launches
         office.xdo("windowsize", "--sync", office.window, "1920", "1080")
         press(office, "Auto-compact at")
@@ -455,7 +475,7 @@ def test_speech():
 
 def test_sleep():
     with office_window() as open_office:
-        test_stopped(open_office)
+        test_start(open_office)
 
 
 def main():

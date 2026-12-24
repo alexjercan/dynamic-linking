@@ -332,11 +332,12 @@ def test_lifetime():
             test_reload(office, boss, team)
             desks = test_desks(office, boss, team)
         with open_office() as office:
-            # After a restart, everybody has the same desk and rests until there is work.
+            # After a restart, everybody runs without a click, has the same desk, and rests until there is work.
+            until(lambda: (team := office.workers()) and all(worker["running"] for worker in team.values()), "all agents run")
             workers = office.workers()
             assert {agent.id: (agent.desk, agent.avatar)
                     for agent in request(office.build, LIST).agents[:len(workers)]} == desks
-            assert not any(worker["running"] or worker["walking"] or worker["box"] for worker in workers.values())
+            assert not any(worker["failed"] or worker["walking"] or worker["box"] for worker in workers.values())
             office.screenshot("8-restart.png")
 
 

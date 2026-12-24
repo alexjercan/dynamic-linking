@@ -96,7 +96,7 @@ static const Office_Chat_Style chat_style = {
     .user_fill = user_fill, .user_border = user_ink, .user_text = user_ink, .user_code = user_shade,
     .field = WHITE, .field_border = faded_ink, .field_active = ink,
     .card = card, .card_border = ink, .card_text = ink, .card_hover = card_hover, .card_chosen = card_chosen,
-    .start_agent = true, .button = chat_button,
+    .button = chat_button,
 };
 
 static int block(const Office_UI *ui) {

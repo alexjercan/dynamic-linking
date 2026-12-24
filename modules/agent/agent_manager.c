@@ -245,7 +245,6 @@ typedef struct {
         bool pending;          // Clanker does not know about new_state yet.
         Agent_State old_state, new_state;
     } watch;
-    bool starting;
     bool resume, resuming;
     bool start_on_select;
     char session_id[AGENT_SESSION_CAP];
@@ -591,7 +590,7 @@ static void return_opening_prompt(Agent *a) {
 
 static void ready(void *context) {
     Agent *a = context;
-    a->starting = false;
+    a->info.starting = false;
     if (!a->info.busy) status(a, AGENT_STATUS_READY);
     if (a->opening_prompt) {
         bool from_user = !a->question_reply;
@@ -1029,7 +1028,7 @@ static void compacted(void *context, bool confirmed, const char *detail) {
 }
 
 static const char *compact_agent(Agent *a, const char *instructions) {
-    if (!a->info.running || a->starting) return "Start the agent and wait for it to be ready before compacting.";
+    if (!a->info.running || a->info.starting) return "Start the agent and wait for it to be ready before compacting.";
     if (a->info.busy || a->opening_prompt) return "Wait for the agent to be idle before compacting.";
     if (instructions && strpbrk(instructions, "\r\n")) return "Use one line for /compact instructions.";
     if (instructions && !prompt_fits(instructions)) return PROMPT_TOO_LARGE;
@@ -1118,7 +1117,7 @@ static void stop_agent(Agent *a) {
     a->info.failed = a->failed;
     context_usage(a, 0, 0);
     a->failed = false;
-    a->starting = a->resuming = false;
+    a->info.starting = a->resuming = false;
     aids_string_builder_clear(&a->pending);
     a->pending_at = 0;
     aids_string_builder_clear(&a->line);
@@ -1220,7 +1219,7 @@ static bool launch_cli(Agent *a) {
     }
     a->child = child;
     status(a, AGENT_STATUS_STARTING);
-    a->starting = true;
+    a->info.starting = true;
     a->resuming = a->resume;
     a->info.running = 1;
     a->last_output = now_ms();
@@ -1279,7 +1278,7 @@ static void poll_agent(Agent *a, int64_t now) {
     if (!a->failed && n == 0) protocol_error(a, "CLI exited; check the terminal");
     if (!a->failed && n < 0 && errno != EAGAIN && errno != EINTR) protocol_error(a, strerror(errno));
     if (n > 0) a->last_output = now;
-    else if (!a->failed && (a->info.busy || a->starting) &&
+    else if (!a->failed && (a->info.busy || a->info.starting) &&
              now - a->last_output >= AGENT_TIMEOUT_MS) protocol_error(a, "Timed out waiting for the CLI");
     for (size_t i = 0; !a->failed && n > 0 && i < (size_t)n;) {
         const char *newline = memchr(bytes + i, '\n', (size_t)n - i);
@@ -1301,7 +1300,7 @@ static void auto_compact_agent(Agent *a) {
     uint32_t threshold = a->info.compact_threshold;
     if (!threshold || a->auto_compact_attempted || !a->info.context_capacity ||
         a->info.context_used == AGENT_CONTEXT_UNKNOWN || a->info.context_used < threshold ||
-        !a->info.running || a->starting || a->info.busy || a->opening_prompt || a->question.id ||
+        !a->info.running || a->info.starting || a->info.busy || a->opening_prompt || a->question.id ||
         a->pending_at != a->pending.items.count || !agent_protocol_can_compact(&a->protocol)) return;
 
     // Do not loop if compaction fails or the new context stays above the threshold.
@@ -1314,7 +1313,7 @@ static void auto_compact_agent(Agent *a) {
 }
 
 static void deliver_message(Agent *a) {
-    if (a->question.id || a->question_reply || !a->info.running || a->starting || !a->messages.count ||
+    if (a->question.id || a->question_reply || !a->info.running || a->info.starting || !a->messages.count ||
         a->pending_at != a->pending.items.count) return;
     bool steer = a->info.busy == AGENT_ACTIVE && !a->peer_steered && agent_protocol_can_steer(&a->protocol);
     if (a->info.busy != AGENT_IDLE && !steer) return;
@@ -1378,7 +1377,7 @@ static Review_Delivery deliver_review_comment(void *context, uint32_t worker, co
     if (agent->question.id || agent->question_reply) return REVIEW_QUESTION;
     bool steer = agent->info.busy == AGENT_ACTIVE && !agent->peer_steered &&
                  agent_protocol_can_steer(&agent->protocol);
-    if (agent->review_delivery.prompt || agent->starting || agent->opening_prompt || pending ||
+    if (agent->review_delivery.prompt || agent->info.starting || agent->opening_prompt || pending ||
         (agent->info.busy != AGENT_IDLE && !steer))
         return REVIEW_WAITING;
     if (!prompt_fits(prompt)) return REVIEW_FAILED;
@@ -1401,7 +1400,7 @@ static Review_Delivery deliver_review_comment(void *context, uint32_t worker, co
 }
 
 static void deliver_background_notice(Agent *a) {
-    if (!a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
+    if (!a->info.running || a->info.starting || a->info.busy || a->question.id || a->question_reply ||
         a->opening_prompt || a->pending_at != a->pending.items.count) return;
     Background_Notice notice;
     if (!background_notice(&a->background, &notice)) return;
@@ -1436,7 +1435,7 @@ static uint32_t active_background_jobs(const Agent *a, int64_t now) {
 static void dispatch_todo(Agent *a, int64_t now) {
     // Assigned work always starts. Auto-claim only adds unassigned work.
     if (a->todo_dispatch_failed || a->history_failed || a->failed ||
-        !a->info.running || a->starting || a->info.busy || a->question.id || a->question_reply ||
+        !a->info.running || a->info.starting || a->info.busy || a->question.id || a->question_reply ||
         a->opening_prompt || a->messages.count || a->pending_at != a->pending.items.count) return;
     if (active_background_jobs(a, now)) return;
 
@@ -1620,12 +1619,17 @@ static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint3
     return a;
 }
 
+/* The agents of an Office always run. A Clanker agent starts when it is used. */
+static void restart_agent(Agent *a, bool was_running) {
+    if (was_running || a->manager->office) start_agent(a);
+}
+
 static bool conversation_active(const Agent *a) {
     return a->info.busy || a->question.id || a->question_reply || a->opening_prompt;
 }
 
 /* Drop the transcript and provider session, but keep the agent's settings, jobs, and to-dos.
- * A running CLI restarts with the current settings. */
+ * A running CLI, or that of an Office, restarts with the current settings. */
 static const char *reset_conversation(Agent *a) {
     if (conversation_active(a)) return "Wait for the agent to be idle before clearing the conversation.";
     bool running = a->info.running;
@@ -1642,7 +1646,7 @@ static const char *reset_conversation(Agent *a) {
     a->auto_compact_attempted = a->todo_dispatch_failed = false;
     if (a->initial_prompt[0]) ++a->prompt_revision;
     status(a, AGENT_STATUS_STOPPED);
-    if (running) start_agent(a);
+    restart_agent(a, running);
     return NULL;
 }
 
@@ -1685,7 +1689,7 @@ static const char *edit_agent(Agent *a, const Agent_Request *r) {
         stop_agent(a);
         set_config(a, r);
         status(a, AGENT_STATUS_STOPPED);
-        if (running) start_agent(a);
+        restart_agent(a, running);
     }
     return NULL;
 }
@@ -1891,7 +1895,7 @@ static void agent_detail(const Agent *a, Agent_Detail *detail) {
     *detail = (Agent_Detail){.info = a->info, .status = a->status, .question = a->question.id ? &a->question : NULL};
     detail->state = a->question.id ? AGENT_STATE_BLOCKED :
                     !a->info.running ? AGENT_STATE_STOPPED :
-                    a->info.busy || a->starting ? AGENT_STATE_WORKING :
+                    a->info.busy || a->info.starting ? AGENT_STATE_WORKING :
                     a->info.background_active ? AGENT_STATE_WAITING_BACKGROUND : AGENT_STATE_IDLE;
 }
 
@@ -1967,13 +1971,13 @@ static const char *append_question_reply(Aids_String_Builder *prompt, const Agen
 
 static const char *answer_question(Agent *a, const Agent_Request *r) {
     if (!a || !a->question.id || r->question_id != a->question.id) return "Question is no longer pending.";
-    if (a->info.busy || a->starting) return "Wait for the current turn to end.";
+    if (a->info.busy || a->info.starting) return "Wait for the current turn to end.";
     Aids_String_Builder prompt;
     aids_string_builder_init(&prompt);
     const char *error = append_question_reply(&prompt, &a->question, r);
     if (!error) {
         if (!a->info.running && !start_agent(a)) error = a->status;
-        else if (a->starting) {
+        else if (a->info.starting) {
             a->opening_prompt = (char *)prompt.items.items;
             aids_string_builder_init(&prompt); // The agent now owns the allocation.
         } else {
@@ -2181,7 +2185,7 @@ static Agent *handle(Agent_Manager *manager, const Agent_Request *r, Agent_Reply
         else if (!r->prompt || !r->prompt[0]) error = "Enter a prompt first";
         else if (!prompt_fits(r->prompt)) error = PROMPT_TOO_LARGE;
         else if (!a->info.running && !start_agent(a)) error = a->status;
-        else if (a->starting) {
+        else if (a->info.starting) {
             if (a->opening_prompt) error = "Wait for the provider session to open";
             else if (!agent_file_write(a->manager, a->info.id, AGENT_FILE_UNSENT, r->prompt, strlen(r->prompt)))
                 error = "Could not save the pending prompt";
@@ -2843,6 +2847,11 @@ static Agent *namespace_agent(const Agent_Namespaces *spaces, uint32_t ns, uint3
     return folder && folder->manager ? find_agent(&folder->manager->agents, id) : NULL;
 }
 
+const char *agent_namespaces_status(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
+    const Agent *agent = namespace_agent(spaces, ns, id);
+    return agent ? agent->status : "";
+}
+
 const char *agent_namespaces_initial_prompt(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id) {
     const Agent *agent = namespace_agent(spaces, ns, id);
     return agent ? agent->initial_prompt : "";
@@ -2989,6 +2998,14 @@ static Agent_Namespaces *namespaces_alloc(const char *resources) {
     return spaces;
 }
 
+/* An agent that cannot start is failed, and its status has the reason. */
+static void start_all(Agent_Manager *manager) {
+    Agent **items = (Agent **)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i)
+        if (!start_agent(items[i]))
+            aids_log(AIDS_ERROR, "Agents: Could not start %s: %s", items[i]->info.name, items[i]->status);
+}
+
 Agent_Namespaces *agent_office_open(const char *resources, const char *folder) {
     char canonical[PATH_MAX];
     if (!canonical_folder(folder, canonical)) {
@@ -3001,6 +3018,7 @@ Agent_Namespaces *agent_office_open(const char *resources, const char *folder) {
     Agent_Manager *manager = agent_manager_create(MANAGER_OFFICE, canonical, spaces->resources);
     if (manager && (spaces->launch = namespace_append(spaces, canonical, true, manager))) {
         spaces->active = spaces->launch;
+        start_all(manager);
         return spaces;
     }
     if (manager) {
@@ -3220,7 +3238,7 @@ static bool record_update(Agent *to, uint32_t project, const Agent_Detail *detai
 
 /* Tell an idle Clanker about all pending changes in one turn. */
 static void deliver_updates(Agent_Namespaces *spaces, Agent *to) {
-    if (to->starting || to->info.busy || to->question.id || to->question_reply || to->opening_prompt ||
+    if (to->info.starting || to->info.busy || to->question.id || to->question_reply || to->opening_prompt ||
         to->messages.count || to->pending_at != to->pending.items.count) return;
     Aids_String_Builder prompt = {.items.item_size = 1};
     size_t start = to->transcript.items.count;

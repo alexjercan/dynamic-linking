@@ -24,7 +24,8 @@ const char *office_agent_state(const Agent_Summary *agent);
 bool office_job_active(Background_State state);
 const char *office_job_state(Background_State state);
 
-void office_tooltip_agent(Office_Tooltip *tooltip, const Office_Sim *sim, const Office_Worker *worker);
+void office_tooltip_agent(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
+                          const Office_Sim *sim, const Office_Worker *worker);
 void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
                          const Office_Sim *sim, const Office_Prop *prop);
 /* Draw next to a screen point and stay inside the window. */

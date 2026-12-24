@@ -213,6 +213,14 @@ def test_tree(folder, temp):
     assert damaged.returncode == 1 and b"Could not decode workspace state" in damaged.stdout + damaged.stderr
 
 
+def all_ready(build):
+    """Wait until the CLIs of all agents take prompts."""
+    def ready():
+        reply = request(build, LIST)
+        return all(agent.running and not agent.starting for agent in reply.agents[:reply.count])
+    until(ready, "all agents ready")
+
+
 def test_content(folder, temp):
     """Agents of each harness get the Office skills, and cannot hire or fire."""
     assert sorted(path.parent.name for path in (ROOT / "assets/office/skills").glob("*/SKILL.md")) == OFFICE_SKILLS
@@ -225,6 +233,7 @@ def test_content(folder, temp):
     with host(cwd, folder, temp) as build:
         for name, config in HARNESSES.items():
             assert request(build, CREATE, name=name.encode(), **config).ok
+        all_ready(build)
     state_file, = (temp / "state/clanker-office").glob("*/agents.json")
     state = json.loads(state_file.read_text())
     for agent in state["agents"]:
@@ -234,9 +243,12 @@ def test_content(folder, temp):
 
     first = len((records / "chat-cli-launches").read_text().splitlines())
     with host(cwd, folder, temp) as build:
+        # All agents start with the office, in any order. Nobody selects them.
+        started = until(lambda: (names := [line.split()[0] for line in (
+            records / "chat-cli-launches").read_text().splitlines()[first:]]) and len(names) == len(HARNESSES) and names, "all CLIs")
+        all_ready(build)
         for index, name in enumerate(HARNESSES):
-            assert request(build, GET, index + 1).ok
-            client = Mcp(records, first + index, name)
+            client = Mcp(records, first + started.index(name), name)
             listed = client.post("tools/list", {})["result"]["tools"]
             assert {tool["name"] for tool in listed} == OFFICE_TOOLS, name
             hello = client.post("initialize", {"protocolVersion": VERSION, "capabilities": {},
@@ -253,6 +265,27 @@ def test_content(folder, temp):
             assert "printer" in skills[0]["playbook"] and "server rack" in skills[1]["playbook"]
             assert skills[3]["playbook"] == "Playbook of clanker-office."
         assert request(build, LIST).count == len(HARNESSES)
+
+
+def test_start(folder, temp):
+    """An agent with auto-claim takes work after the office opens, and agents can message each other at once."""
+    cwd, records = temp / "office", folder / "build"
+    with host(cwd, folder, temp) as build:
+        boss = hire(build, b"Boss")
+        child = hire(build, b"Child", boss)
+        client = Mcp(records, 0, "pi")
+        task = client.tool(TODO_CREATE, {"title": "Unassigned"})["id"]
+        all_ready(build)
+    state_file, = (temp / "state/clanker-office").glob("*/agents.json")
+    state = json.loads(state_file.read_text())
+    state["agents"][1]["autoClaimTodos"] = True
+    state_file.write_text(json.dumps(state))
+    launched = len((records / "chat-cli-launches").read_text().splitlines())
+    with host(cwd, folder, temp) as build:
+        clients = [Mcp(records, launched + index, "pi") for index in range(2)]
+        until(lambda: clients[0].tool(TODO_GET, {"id": task}).get("assigned_to") == child, "claimed to-do")
+        agents = {agent["name"]: agent for agent in clients[0].tool(LIST_AGENTS, {})["agents"]}
+        assert all(agent["state"] != "stopped" for agent in agents.values()), agents
 
 
 def test_events(folder, temp):
@@ -314,13 +347,13 @@ def test_events(folder, temp):
 
 def main():
     subprocess.run(["make", str(HOST.relative_to(ROOT))], cwd=ROOT, check=True)
-    for test in (test_isolation, test_tree, test_content, test_events):
+    for test in (test_isolation, test_tree, test_content, test_start, test_events):
         with tempfile.TemporaryDirectory(prefix="clanker-office-") as temp:
             temp = Path(temp).resolve()
             folder = temp / "project"
             prepare(folder)
             test(folder, temp)
-    print("PASS: office state isolation, messages along the tree, parent changes, and activity events, skills, and tools")
+    print("PASS: office state isolation, messages along the tree, automatic start, parent changes, and activity events, skills, and tools")
 
 
 if __name__ == "__main__":

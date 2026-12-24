@@ -58,8 +58,6 @@
 #define BOX_CARRY_RISE 3
 #define BOX_BEHIND_RISE 12  // The body hides a lower box.
 #define BOX_SIDE 7
-/* Stopped employees are dim. */
-static const Color stopped_tint = {120, 120, 140, 255};
 
 typedef enum {
     TEXTURE_ROOM,
@@ -344,9 +342,8 @@ static void draw_box_owner(Office_View view, const Office_Worker *worker, bool o
 
 static void draw_worker(Office_View view, size_t desk) {
     const Office_Worker *worker = &state->sim.workers[desk];
-    Color tint = worker->info.running ? WHITE : stopped_tint;
     if (worker->carrying_box) {
-        draw_box_owner(view, worker, worker->unpack_left > 0, Fade(tint, office_worker_alpha(worker)));
+        draw_box_owner(view, worker, worker->unpack_left > 0, Fade(WHITE, office_worker_alpha(worker)));
         return;
     }
     int row = POSE_IDLE + worker->facing, rate = IDLE_FRAME_RATE;
@@ -360,7 +357,7 @@ static void draw_worker(Office_View view, size_t desk) {
         row = POSE_TALK + worker->facing;  // At the whiteboard, this pose looks like writing.
         rate = TALK_FRAME_RATE;
     }
-    draw_employee(view, worker, row, animation_frame(rate, (int)desk, EMPLOYEE_FRAMES), tint);
+    draw_employee(view, worker, row, animation_frame(rate, (int)desk, EMPLOYEE_FRAMES), WHITE);
     if (office_worker_seated(worker)) draw_chair(view, desk);
 }
 
@@ -484,7 +481,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
         draw_hierarchy(view, worker);
         DrawRectangleLinesEx(office_view_rectangle(view, office_worker_area(worker)), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
-        office_tooltip_agent(&tooltip, &state->sim, worker);
+        office_tooltip_agent(&tooltip, state->spaces, folder, &state->sim, worker);
     } else if (prop != NULL) {
         DrawRectangleLinesEx(office_view_area(view, prop->sprite), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));

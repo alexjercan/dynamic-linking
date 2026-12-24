@@ -19,7 +19,6 @@ typedef struct {
     Color field, field_border, field_active;
     Color card, card_border, card_text, card_hover, card_chosen;  // A question.
     bool work;         // Show tool calls, files, and messages between agents, and accept /btw.
-    bool start_agent;  // Start the CLI of a stopped agent when its conversation opens.
     /* Draw a button. Returns true for a click. */
     bool (*button)(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind);
     /* Only for work. */

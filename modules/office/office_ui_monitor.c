@@ -766,7 +766,7 @@ static bool tab(const Office_UI *ui, const char *label, Rectangle area, bool act
 }
 
 /* Returns the height. Sets closed if the user closed the computer. */
-static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle screen, bool *closed) {
+static float draw_header(Office_UI *ui, const Agent_Namespaces *spaces, const Agent_Summary *agent, Rectangle screen, bool *closed) {
     int line = ui->editing.line_height, cell = ui->editing.cell_width;
     float height = 2 * line, right = screen.x + screen.width, row = office_ui_button_height(ui);
     Rectangle portrait = {screen.x, screen.y, height, height};
@@ -788,9 +788,10 @@ static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle sc
     if (agent) {
         text(ui, TextFormat("%s, %s", agent->name, office_agent_state(agent)), (Rectangle){x, screen.y, width, line}, office_theme()->heading);
         size_t harness = agent_harness_index(agent->provider);
-        text(ui, TextFormat("%s \u00b7 %s \u00b7 %s", harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider,
-                            agent->model, agent_thinking_label(agent->thinking)),
-             (Rectangle){x, screen.y + line, width, line}, office_theme()->muted);
+        const char *setup = TextFormat("%s \u00b7 %s \u00b7 %s", harness < MODEL_HARNESS_COUNT ? agent_harnesses[harness].label : agent->provider,
+                                       agent->model, agent_thinking_label(agent->thinking));
+        text(ui, agent->failed ? agent_namespaces_status(spaces, monitor.folder, agent->id) : setup,
+             (Rectangle){x, screen.y + line, width, line}, agent->failed ? office_theme()->danger_border : office_theme()->muted);
     } else {
         text(ui, "Hire an agent", (Rectangle){x, screen.y, width, height}, office_theme()->heading);
     }
@@ -866,7 +867,7 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     monitor.accept = monitor.accept && monitor.form.menu == MENU_NONE;
     bool pressed_close;
     bool chatting = agent && monitor.page == PAGE_ACTIVITY;
-    float header = draw_header(ui, agent, content, &pressed_close) + GAP;
+    float header = draw_header(ui, spaces, agent, content, &pressed_close) + GAP;
     draw_rule(ui, content, content.y + header);
     header += ui->border + GAP;
     // The chat has its own buttons at the bottom.

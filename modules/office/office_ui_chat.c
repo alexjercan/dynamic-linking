@@ -389,7 +389,7 @@ static bool send_request(Office_UI *ui, Agent_Namespaces *spaces, Agent_Request 
     request.history_revision = chat.history_revision;
     request.take_unsent = 1;
     chat.next_refresh = GetTime() + REFRESH_SECONDS;
-    bool action = request.command != AGENT_GET && request.command != AGENT_LIST;
+    bool action = request.command != AGENT_LIST;
     if (action) chat.notice = NULL;
     Agent_Reply reply;
     bool read = agent_namespaces_request(spaces, &request, &reply, &chat.delta);
@@ -1180,7 +1180,7 @@ void office_chat_begin(Office_UI *ui, Agent_Namespaces *spaces, const Office_Cha
     chat.style = *style;
     chat.info = (Office_Chat_Info){0};
     if (GetTime() >= chat.next_refresh)
-        send_request(ui, spaces, (Agent_Request){.command = style->start_agent ? AGENT_GET : AGENT_LIST});
+        send_request(ui, spaces, (Agent_Request){.command = AGENT_LIST});
     poll_dictation(ui);
 }
 

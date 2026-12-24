@@ -91,7 +91,7 @@ of the agent and from its tool calls. It works in the same way for all harnesses
 | Uses a tool such as `bash`, or the turn takes more than 6 seconds | Goes to its desk and works with the monitor on |
 | Has an open question | Sits at its desk |
 | Idle for less than a minute after work | Stays at its desk. A new turn starts the minute again. |
-| Idle for longer, or stopped | Stands in the lounge. A stopped employee is dim. |
+| Idle for longer | Stands in the lounge |
 | Uses a to-do tool | Goes to the whiteboard |
 | Sends a message | Goes to the other employee and talks |
 | Uses a background job tool | Goes to the server rack |
@@ -106,6 +106,13 @@ in the lounge.
 The lights of the server rack blink while a background job runs. The employee
 does not wait for the job at its desk. `DESK_THINK_SECONDS` and
 `DESK_IDLE_SECONDS` in `office_sim.c` set the two times.
+
+The CLIs of all agents start when the Office opens, so each agent can take
+messages and to-dos at once. An agent with auto-claim, or with an assigned
+pending to-do, starts to work without a click. No agent is stopped: its CLI runs,
+or it failed. After a failure, hover the employee or open its computer to read
+the reason. A prompt or `/new` starts the CLI again. Clanker still starts an
+agent only when you open it.
 
 A crown shows an agent that reports to nobody. A `?` means that the agent asks
 you a question. A `!` means that its CLI failed. Hover an employee to see lines
@@ -219,8 +226,6 @@ as in Clanker, with the context use above it.
   [chat bubble](#chat-bubble). `/btw` works only here.
 - **Cancel turn** is at the top while a turn is active, away from **Send**.
 - Background jobs are not here. They belong to the server rack.
-
-The page does not start the CLI of a stopped agent, but a prompt does.
 
 **Settings.** This page changes the agent and keeps its chat. The name, the
 look, and the harness are locked. They have a padlock, and only the hire form

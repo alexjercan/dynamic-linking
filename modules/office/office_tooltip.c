@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #define POINTER_GAP 16
 #define LIST_LIMIT (OFFICE_TOOLTIP_LINES - 2) // Leaves room for the title and for the last line.
@@ -14,6 +15,7 @@
 const char *office_agent_state(const Agent_Summary *agent) {
     if (agent->failed) return "CLI failed";
     if (agent->waiting) return "Has a question for you";
+    if (agent->starting) return AGENT_STATUS_STARTING;
     switch ((enum Agent_Turn_State)agent->busy) {
     case AGENT_ACTIVE: return AGENT_STATUS_WORKING;
     case AGENT_CANCELLING: return AGENT_STATUS_CANCELLING;
@@ -21,13 +23,12 @@ const char *office_agent_state(const Agent_Summary *agent) {
     case AGENT_COMPACTING: return AGENT_STATUS_COMPACTING;
     case AGENT_IDLE: break;
     }
-    if (agent->background_active) return "Waits for a background job";
-    return agent->running ? AGENT_STATUS_IDLE : AGENT_STATUS_STOPPED;
+    return agent->background_active ? "Waits for a background job" : AGENT_STATUS_IDLE;
 }
 
 static Color state_color(const Agent_Summary *agent) {
     return agent->failed || agent->waiting ? office_theme()->heading :
-           agent->busy || agent->background_active ? office_theme()->accent_border : office_theme()->muted;
+           agent->starting || agent->busy || agent->background_active ? office_theme()->accent_border : office_theme()->muted;
 }
 
 __attribute__((format(printf, 3, 4)))
@@ -50,17 +51,35 @@ static void context_line(Office_Tooltip *tooltip, const Agent_Summary *agent) {
          agent->context_used * 100 / agent->context_capacity, agent->context_capacity / 1000);
 }
 
-void office_tooltip_agent(Office_Tooltip *tooltip, const Office_Sim *sim, const Office_Worker *worker) {
+/* The state of an agent. If its CLI failed, also the reason, on as many lines as it needs. */
+static void state_lines(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder, const Agent_Summary *agent) {
+    line(tooltip, state_color(agent), "%s", office_agent_state(agent));
+    if (!agent->failed) return;
+    for (const char *rest = agent_namespaces_status(spaces, folder, agent->id); *rest;) {
+        size_t size = strlen(rest);
+        if (size > OFFICE_TOOLTIP_COLUMNS) {
+            size = OFFICE_TOOLTIP_COLUMNS;
+            while (size && rest[size] != ' ') --size;
+            if (!size) size = OFFICE_TOOLTIP_COLUMNS;
+        }
+        line(tooltip, office_theme()->text, "%.*s", (int)size, rest);
+        rest += size;
+        while (*rest == ' ') ++rest;
+    }
+}
+
+void office_tooltip_agent(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,
+                          const Office_Sim *sim, const Office_Worker *worker) {
     const Agent_Summary *agent = &worker->info;
     const Office_Worker *boss = agent->parent_id ? office_sim_worker(sim, agent->parent_id) : NULL;
     line(tooltip, office_theme()->heading, "%s", agent->name);
-    line(tooltip, state_color(agent), "%s", office_agent_state(agent));
+    state_lines(tooltip, spaces, folder, agent);
     if (boss != NULL) line(tooltip, office_theme()->text, "Reports to %s", boss->info.name);
     else line(tooltip, office_theme()->text, "Reports to nobody");
     line(tooltip, office_theme()->muted, "%s, %s, %s", agent->provider, agent->model, agent->thinking);
 }
 
-static void desk(Office_Tooltip *tooltip, const Todo_Tree *todos, const Office_Worker *worker, int number) {
+static void desk(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder, const Todo_Tree *todos, const Office_Worker *worker, int number) {
     const Agent_Summary *agent = &worker->info;
     if (!agent->id) {
         line(tooltip, office_theme()->heading, "Desk %d", number);
@@ -68,7 +87,7 @@ static void desk(Office_Tooltip *tooltip, const Todo_Tree *todos, const Office_W
         return;
     }
     line(tooltip, office_theme()->heading, "Desk %d: %s", number, agent->name);
-    line(tooltip, state_color(agent), "%s", office_agent_state(agent));
+    state_lines(tooltip, spaces, folder, agent);
     size_t pending = 0;
     const Todo *current = NULL;
     for (const Todo *todo = NULL; todos != NULL && (todo = todo_next(todos, todo, false)) != NULL;) {
@@ -154,7 +173,7 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
                          const Office_Sim *sim, const Office_Prop *prop) {
     const Todo_Tree *todos = agent_namespaces_todos(spaces, folder);
     switch (prop->kind) {
-    case OFFICE_DESK: desk(tooltip, todos, &sim->workers[prop->number - 1], prop->number); break;
+    case OFFICE_DESK: desk(tooltip, spaces, folder, todos, &sim->workers[prop->number - 1], prop->number); break;
     case OFFICE_WHITEBOARD: whiteboard(tooltip, todos, sim); break;
     case OFFICE_SERVER_RACK: server_rack(tooltip, spaces, folder, sim); break;
     case OFFICE_CLOCK:
