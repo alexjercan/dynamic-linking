@@ -120,7 +120,7 @@
     pointer-events: none;
     background: repeating-linear-gradient(0deg, #0000000c 0 1px, transparent 1px 5px);
   }
-  .titlebar, .page-head, .card-head, .setting-line, .bottom, .actions {
+  .titlebar, .page-head, .setting-line, .bottom, .actions {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -224,7 +224,6 @@
   .primary:hover { background: color-mix(in srgb, var(--accent) 87%, var(--text)); }
   button:disabled { cursor: wait; opacity: .7; }
   .providers, .health, .theme-options { display: grid; gap: 11px; }
-  .providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card {
     min-width: 0;
     padding: 13px;
@@ -232,8 +231,16 @@
     border-radius: 4px;
     background: var(--panel);
   }
-  .provider { min-height: 118px; }
-  .provider .card-head { align-items: start; }
+  .provider {
+    display: grid;
+    grid-template-columns: minmax(125px, 1fr) minmax(0, 3fr);
+    align-items: center;
+    gap: 12px 20px;
+    min-height: 63px;
+  }
+  .provider .card-head { display: grid; gap: 5px; }
+  .quotas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; }
+  .quotas:empty { display: none; }
   .status {
     display: inline-flex;
     align-items: center;
@@ -244,7 +251,7 @@
   }
   .status::before { content: ""; width: 6px; height: 6px; background: currentColor; }
   .status.warning { color: var(--warn); }
-  .quota { margin-top: 12px; }
+  .quota { font-size: 12px; }
   .quota-value { color: var(--heading); }
   .meter {
     appearance: none;
@@ -258,7 +265,7 @@
   .meter::-webkit-progress-bar { background: var(--input); }
   .meter::-webkit-progress-value { background: var(--accent); }
   .meter::-moz-progress-bar { background: var(--accent); }
-  .provider p { margin-top: 10px; }
+  #account-feedback:not(:empty) { margin-top: 10px; }
   .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 11px 0 16px; }
   .theme-pick {
     display: grid;
@@ -342,7 +349,9 @@
   @media (max-width: 480px) {
     .rail { gap: 4px; }
     .tab { font-size: 12px; }
-    .providers, .fields, .theme-options { grid-template-columns: 1fr; }
+    .provider, .fields, .theme-options { grid-template-columns: 1fr; }
+    .provider .card-head { display: flex; justify-content: space-between; align-items: center; }
+    .quotas { grid-template-columns: 1fr; }
     .page-head { gap: 8px; }
     .page-head .button { padding: 5px 7px; }
     .health { grid-template-columns: 1fr 1fr; }
@@ -364,7 +373,7 @@
               <button type="button" class="tab" id="office-tab" role="tab" aria-selected="false" aria-controls="office" tabindex="-1"><span class="icon" aria-hidden="true">O</span>Office</button>
             </div>
             <div class="nav-group" role="presentation">
-              <span class="scope" aria-hidden="true">Shared with Clanker</span>
+              <span class="scope" aria-hidden="true">Agent settings</span>
               <button type="button" class="tab" id="accounts-tab" role="tab" aria-selected="true" aria-controls="accounts"><span class="icon" aria-hidden="true">A</span>Accounts</button>
               <button type="button" class="tab" id="dictation-tab" role="tab" aria-selected="false" aria-controls="dictation" tabindex="-1"><span class="icon" aria-hidden="true">D</span>Dictation</button>
               <button type="button" class="tab" id="models-tab" role="tab" aria-selected="false" aria-controls="models" tabindex="-1"><span class="icon" aria-hidden="true">M</span>Models</button>
@@ -393,14 +402,14 @@
             </section>
             <section id="accounts" role="tabpanel" aria-labelledby="accounts-tab">
               <header class="page-head">
-                <div><h2>Accounts</h2><p class="muted">Sign-in and usage limits shared with Clanker.</p></div>
+                <h2>Accounts</h2>
                 <button type="button" class="button" id="refresh">Refresh</button>
               </header>
               <div class="providers" id="providers"></div>
-              <p class="hint" id="account-feedback" role="status" style="margin-top:12px">To sign in, open the provider CLI.</p>
+              <p class="hint" id="account-feedback" role="status"></p>
             </section>
             <section id="dictation" role="tabpanel" aria-labelledby="dictation-tab" hidden>
-              <header class="page-head"><div><h2>Dictation</h2><p class="muted">Speech-to-text settings shared with Clanker.</p></div></header>
+              <header class="page-head"><h2>Dictation</h2></header>
               <div class="health">
                 <div class="card"><h3>Recorder</h3><span class="status">PipeWire available</span></div>
                 <div class="card"><h3>Microphone</h3><span class="status">Input detected</span></div>
@@ -408,16 +417,14 @@
               <form class="card form" id="dictation-form" novalidate>
                 <label class="field">Endpoint URL<input id="endpoint" type="url" value="http://127.0.0.1:10301/inference" aria-describedby="endpoint-help"></label>
                 <p class="hint" id="endpoint-help">Clear the URL to turn off dictation.</p>
-                <div class="fields">
-                  <label class="field">Model <input id="speech-model" placeholder="Optional"></label>
-                  <label class="field">API key variable <input id="key-variable" placeholder="Optional"></label>
-                </div>
+                <label class="field">Model <input id="speech-model" placeholder="Optional"></label>
+                <label class="field">API key variable <input id="key-variable" placeholder="Optional"></label>
                 <p class="hint">Enter the environment variable name.</p>
                 <div class="actions"><span id="dictation-feedback" class="feedback" role="status"></span><button class="button primary">Save</button></div>
               </form>
             </section>
             <section id="models" role="tabpanel" aria-labelledby="models-tab" hidden>
-              <header class="page-head"><div><h2>Models</h2><p class="muted">Model choices shared with Clanker.</p></div></header>
+              <header class="page-head"><h2>Models</h2></header>
               <div class="card models">
                 <label class="field">Harness
                   <select id="harness">
@@ -430,8 +437,8 @@
               </div>
               <form class="card form" id="model-form" novalidate>
                 <div class="fields">
-                  <label class="field">Model ID<input id="model-id" required placeholder="Model ID from the harness"></label>
                   <label class="field">Display name<input id="model-label" placeholder="Optional"></label>
+                  <label class="field">Model ID<input id="model-id" required placeholder="Model ID from the harness"></label>
                 </div>
                 <div class="actions"><span id="model-feedback" class="feedback" role="status"></span><button class="button primary">Add model</button></div>
               </form>
@@ -534,7 +541,7 @@ const sampleAccounts = [
     {label: "5-hour limit", used: 69, reset: "Today at 5:15 PM"},
     {label: "Weekly limit", used: 45, reset: "Friday at 9:00 AM"},
   ]},
-  {name: "AGY", status: "Signed out", warning: true, note: "Sign in through the AGY CLI to see Gemini limits."},
+  {name: "AGY", status: "Signed out", warning: true, note: "Limits unavailable."},
   {name: "Pi", status: "Ready", note: "No usage limits reported."},
   {name: "GitHub Copilot", status: "Signed in", limits: [
     {label: "Monthly allowance", used: 24, reset: "January 1 at 12:00 AM"},
@@ -569,7 +576,7 @@ byId("refresh").addEventListener("click", event => {
   byId("account-feedback").textContent = "Refreshing sample accounts...";
   setTimeout(() => {
     button.disabled = false;
-    byId("account-feedback").textContent = "Sample accounts refreshed. To sign in, open the provider CLI.";
+    byId("account-feedback").textContent = "Sample accounts refreshed.";
   }, 350);
 });
 
