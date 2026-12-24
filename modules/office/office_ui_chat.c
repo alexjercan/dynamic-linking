@@ -1,4 +1,5 @@
 #include "office_ui_chat.h"
+#include "office_cues.h"
 
 #include "../agent/chat_file.h"
 #include "../agent/chat_markdown.h"
@@ -514,6 +515,7 @@ static void send_draft(Office_UI *ui, Agent_Namespaces *spaces) {
     else if (question != NULL) request = (Agent_Request){.command = AGENT_BTW, .prompt = question};
     else if (compact != NULL) request = (Agent_Request){.command = AGENT_COMPACT, .prompt = compact};
     if (!send_request(ui, spaces, request)) return;
+    office_cues_send();
     editor_clear_text(&ui->editing, &chat.draft);
     chat.editor = (Editor){.focused = true, .blink_start = GetTime()};
     chat.scroll = 0;
@@ -892,6 +894,7 @@ static bool draw_action(const Office_UI *ui, const char *label, const char *show
     int cell = ui->editing.cell_width, line = ui->editing.line_height, columns = action_columns(label), used = (int)strlen(shown);
     Rectangle area = {right - columns * cell, y, columns * cell, line}, visible = GetCollisionRec(area, view);
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), visible);
+    if (hover) office_cues_point(visible);
     if (visible.height > line / 2.0f && chat.info.action_count < OFFICE_CHAT_ACTIONS) {
         size_t i = chat.info.action_count++;
         chat.info.actions[i].label = shown;
@@ -1012,6 +1015,7 @@ static bool draw_row(const Office_UI *ui, const Row *row, Rectangle view, int y,
     Rectangle area = {view.x + row->indent * cell, y, view.width - row->indent * cell, height};
     Rectangle visible = GetCollisionRec(area, view);
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), visible);
+    if (hover) office_cues_point(visible);
     if (visible.height > height / 2.0f && chat.info.row_count < OFFICE_CHAT_ROWS) {
         size_t i = chat.info.row_count++;
         chat.info.rows[i].title = row->name;
@@ -1188,6 +1192,7 @@ static void draw_details(const Office_UI *ui, const Entry *entry, Rectangle view
     bool over = false;
     draw_items(ui, entry, (Rectangle){x, y + bar + TEXT_PAD, right - x, items}, view, enabled, &over);
     draw_glyphs(ui, entry, &ink, view, x, y + bar + TEXT_PAD + (items ? items + GAP : 0), right);
+    if (hover && !over) office_cues_point(area);
     if (hover && !over && ui_mouse_pressed(MOUSE_BUTTON_LEFT) && copy_entry(entry)) chat.notice = COPIED;
 }
 
@@ -1411,6 +1416,7 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     for (uint32_t i = 0; i < item->count; ++i) {
         Rectangle row = {x, y, width, office_ui_cut_height(ui, option_text(item, i), width - 2 * GAP, OPTION_ROWS)};
         bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), row);
+        if (hover) office_cues_point(row);
         if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
             chat.cursor = i;
             chat.answer_editor.focused = false;
@@ -1467,7 +1473,10 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
         Agent_Request request = {.command = dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, .question_id = chat.question.id};
         for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i)
             request.answers[i] = (Agent_Question_Answer){chat.answers[i].choices, builder_text(&chat.answers[i].text)};
-        if (send_request(ui, spaces, request)) chat.scroll = 0;
+        if (send_request(ui, spaces, request)) {
+            chat.scroll = 0;
+            if (!dismiss) office_cues_send();
+        }
     } else if (chat.page > 0 && (back || (tab && editor_shift_down()))) {
         question_page(chat.page - 1);
     } else if (!last && (forward || enter || (tab && !editor_shift_down()))) {
@@ -1533,4 +1542,5 @@ void office_chat_update(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Sum
     if (history.height > 0) draw_history(ui, history, enabled);
     if (chat.question.id != 0) draw_question(ui, spaces, agent, input, enabled);
     else draw_composer(ui, spaces, agent, input, enabled);
+    if (chat.notice != NULL && strcmp(chat.notice, COPIED) != 0) office_cues_error(chat.notice);
 }

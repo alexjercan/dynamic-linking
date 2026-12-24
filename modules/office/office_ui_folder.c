@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "office_ui_folder.h"
+#include "office_cues.h"
 
 #include "../agent/platform.h"
 #include "office_recent.h"
@@ -275,6 +276,7 @@ static bool draw_footer(const Office_Window *window, Rectangle footer) {
     Rectangle enter = office_window_from_right(window, &right, footer.y, ENTER_LABEL);
     Rectangle ask = {footer.x, footer.y, office_ui_button_width(window->ui, EVICT_LABEL), footer.height};
     float x = ask.x + ask.width + GAP;
+    office_cues_error(folder.notice);
     if (folder.notice != NULL)
         office_window_text(window, folder.notice, (Rectangle){x, footer.y, right - x, footer.height}, office_theme()->danger_text);
     if (office_window_button(window, EVICT_LABEL, ask, chosen_recent() >= 0, OFFICE_BUTTON_DANGER)) folder.confirms = true;

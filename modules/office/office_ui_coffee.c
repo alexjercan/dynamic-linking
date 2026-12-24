@@ -1,4 +1,5 @@
 #include "office_ui_coffee.h"
+#include "office_cues.h"
 
 #include "../agent/chat_transcript.h"
 #include "office_theme.h"
@@ -419,6 +420,7 @@ static bool ask_everybody(const Office_Window *window, Tab tab, const char *prom
     size_t asked = message_count(meeting) - first;
     for (size_t i = first; i < message_count(meeting); ++i) failed += message_at(meeting, i)->failed;
     office_window_say(failed ? TextFormat("%zu of %zu agents did not get the message.", failed, asked) : NULL);
+    if (failed < asked) office_cues_send();
     return failed < asked;
 }
 

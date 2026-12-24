@@ -36,6 +36,10 @@ const Office_Window_Info *office_window_info(void);
 void office_window_begin(void);
 /* The message at the bottom of the window. NULL or empty text removes it. */
 void office_window_say(const char *text);
+/* Say that something worked. */
+void office_window_confirm(const char *text);
+/* What office_window_say said, or NULL after office_window_confirm. */
+const char *office_window_error(void);
 const char *office_window_notice(void);
 
 bool office_window_hover(const Office_Window *window, Rectangle area);

@@ -3,6 +3,7 @@
 #include "office.h"
 #include "../../src/ui.h"
 #include "../agent/state_writer.h"
+#include "office_cues.h"
 #include "office_map.h"
 #include "office_recent.h"
 #include "office_sfx.h"
@@ -22,6 +23,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define OFFICE_ASSETS "assets/office/"
 #define OFFICE_RESOURCES "."
@@ -563,6 +565,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
         if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL);
         if (prop->kind == OFFICE_COFFEE_TABLE) office_coffee_open(draw_portrait);
         if (prop->kind == OFFICE_DOOR) office_folder_open(open_path(), true);
+        if (prop->kind == OFFICE_WATER_DISPENSER) office_cues_play(OFFICE_SFX_water_glug);
         if (office_props_has_window(prop->kind)) office_props_open(prop->kind, folder);
     }
     Office_Tile tile;
@@ -590,6 +593,7 @@ static const char *open_folder(const char *folder) {
         return error;
     }
     close_office();
+    office_cues_forget_room();
     state = next;
     restored_settings = false;
     TraceLog(LOG_INFO, "OFFICE: Opened %s", path);
@@ -657,6 +661,7 @@ static void gather(void) {
     Office_Coffee_Call call = office_coffee_take_call();
     if (call == OFFICE_COFFEE_NO_CALL) return;
     office_sim_gather(&state->sim, call == OFFICE_COFFEE_MEETING);
+    office_cues_play(OFFICE_SFX_coffee_gather);
     if (call == OFFICE_COFFEE_BREAK) office_props_close();  // There is nothing to read, so show the room.
 }
 
@@ -664,8 +669,7 @@ static void draw_error(const char *text) {
     DrawText(text, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, clanker_gruber.accent);
 }
 
-static void update(float delta_seconds) {
-    chat_input_begin_frame();
+static void update_office(float delta_seconds) {
     int height = GetScreenHeight() - (standalone ? 0 : CLANKER_STATUS_HEIGHT);
     Office_View view = office_view_fit(GetScreenWidth(), height);
     if (!tried_themes) {
@@ -715,6 +719,7 @@ static void update(float delta_seconds) {
     handle_keys();
     handle_mouse(ui, view);
     drop_read_toasts();
+    office_cues_room(&state->sim, delta_seconds, time(NULL));
     draw_badges(view);
     office_toast_draw(ui, view, &state->sim);
     office_bubble_update(ui, view, state->spaces, &state->sim);
@@ -725,6 +730,15 @@ static void update(float delta_seconds) {
     gather();
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
     if (office_folder_is_open()) choose_folder(ui);  // Last, because it can replace the state.
+}
+
+static void update(float delta_seconds) {
+    chat_input_begin_frame();
+    update_office(delta_seconds);
+    office_cues_windows((Office_Cues_Windows){
+        .desk = office_monitor_desk(), .bubble = office_bubble_agent(), .clock = office_clock_is_open(),
+        .prop = office_props_is_open(), .folder = office_folder_is_open(),
+    }, ui_mouse_position(), ui_mouse_pressed(MOUSE_BUTTON_LEFT));
 }
 
 static void *reload_state(uint32_t *version) {

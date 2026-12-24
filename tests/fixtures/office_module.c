@@ -215,6 +215,19 @@ static void write_directory(FILE *output) {
     json_object_put(json);
 }
 
+/* How many times each sound was due. */
+static void write_cues(FILE *output) {
+    static const char *const names[OFFICE_SFX_COUNT] = {
+#define X(name, cooldown) #name,
+        OFFICE_SFX_CUES(X)
+#undef X
+    };
+    fputs("\"cues\":{", output);
+    for (size_t i = 0; i < OFFICE_SFX_COUNT; ++i)
+        fprintf(output, "%s\"%s\":%u", i ? "," : "", names[i], office_cues_counts()[i]);
+    fputs("},", output);
+}
+
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
@@ -229,6 +242,7 @@ static void write_sim(void) {
     write_settings(output);
     write_props(output);
     write_directory(output);
+    write_cues(output);
     fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {

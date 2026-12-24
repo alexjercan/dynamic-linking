@@ -1,4 +1,5 @@
 #include "office_ui_bubble.h"
+#include "office_cues.h"
 
 #include "office_tooltip.h"
 #include "office_ui_paper.h"
@@ -66,6 +67,7 @@ Office_Bubble_Info office_bubble_info(void) {
 
 static bool button(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Color fill, Color text) {
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), area);
+    if (hover) office_cues_point(area);
     int b = ui->border, columns = office_ui_columns(label);
     if (!enabled) fill = control;
     if (hover) fill = ColorBrightness(fill, 0.4f);

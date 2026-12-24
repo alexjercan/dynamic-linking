@@ -1,4 +1,5 @@
 #include "office_ui_monitor.h"
+#include "office_cues.h"
 
 #include "../agent/agent_options.h"
 #include "../agent/agent_protocol.h"
@@ -268,6 +269,7 @@ static void remember(const char *name, const char *item, Rectangle area) {
 /* An invisible button. */
 static bool clicked(const char *name, const char *item, Rectangle area) {
     remember(name, item, area);
+    if (inside(area)) office_cues_point(area);
     return inside(area) && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
 }
 
@@ -281,6 +283,7 @@ static bool button(const Office_UI *ui, const char *label, Rectangle area, bool 
     }, *look = &looks[enabled ? kind : BUTTON_PLAIN];
     if (enabled) remember(label, NULL, area);
     bool hover = enabled && inside(area);
+    if (hover) office_cues_point(area);
     int b = ui->border, columns = office_ui_columns(label);
     Color fill = hover ? ColorBrightness(look->fill, HOVER_LIGHT) : look->fill;
     office_ui_box(ui, area, look->border, fill);
@@ -914,5 +917,6 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     }
     office_ui_scanlines(ui, screen);
     info.notice = monitor.notice;
+    if (!monitor.notice_good) office_cues_error(monitor.notice);
     monitor.fresh = false;
 }

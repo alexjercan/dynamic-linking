@@ -1,4 +1,5 @@
 #include "office_ui.h"
+#include "office_cues.h"
 
 #include "office_theme.h"
 
@@ -184,6 +185,7 @@ int office_ui_button_height(const Office_UI *context) {
 
 bool office_ui_button(const Office_UI *context, const char *label, Rectangle area, bool enabled) {
     bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), area);
+    if (hover) office_cues_point(area);
     DrawRectangleRec(area, hover ? office_theme()->accent : office_theme()->button);
     DrawRectangleLinesEx(area, 1, hover ? office_theme()->accent_border : office_theme()->button_border);
     office_ui_text(context, label, area.x + (area.width - office_ui_columns(label) * context->editing.cell_width) / 2,

@@ -459,8 +459,34 @@ python3 modules/office/gen_sfx.py --check
 `office_sfx.c` plays them. `office_sfx_play(OFFICE_SFX_ui_click)` starts one.
 `OFFICE_SFX_CUES` in `office_sfx.h` is the list of the cues, each with its cooldown
 of 80 to 150 ms. In that time the same sound does not start again. Each playback
-has a random pitch, up to 4% lower or higher. No window or employee calls
-`office_sfx_play` yet.
+has a random pitch, up to 4% lower or higher.
+
+`office_cues.c` selects the sound. It compares each frame with the frame before, so
+an event makes one sound. After a start, a reload, or a change of the office, the
+first frame makes no sound.
+
+| Cue | When |
+|---|---|
+| `ui_hover`, `ui_click` | The mouse moves to a control of a window, or clicks it. |
+| `ui_open`, `ui_close` | A computer, a chat bubble, or another window opens or closes. |
+| `ui_send` | A prompt, an answer, or a meeting message goes to an agent. |
+| `ui_error` | A window shows a new error. |
+| `alert_question` | An agent asks the user a question. |
+| `alert_error` | An agent stops because of an error. |
+| `alert_hourglass` | An idle agent starts to wait for its background job. |
+| `alert_job_done` | A background job ends. |
+| `speech_pop` | A popup appears above an employee. |
+| `door_open` | The building directory opens, or a fired employee walks out. |
+| `desk_type` | Somebody types. At most one time in 20 seconds. |
+| `whiteboard_write`, `printer_print`, `server_beep` | An employee arrives there because its agent used a tool. A look at a running job is silent. |
+| `water_glug` | The user clicks the water dispenser. |
+| `coffee_gather` | The user calls a meeting or a coffee break. |
+| `clock_tick` | The settings open, and each 5 minutes. |
+| `agent_hire`, `agent_unpack`, `agent_fire` | A new employee comes in, unpacks its box, or is fired. |
+
+The windows start at most one sound in a frame: an error is first, then send, open,
+close, click, and hover. A new control calls `office_cues_point` while the mouse is
+on it.
 
 If a file is missing or bad, or there is no audio device, the log has an error and
 the Office continues without that sound. If the sounds are off, the audio device is

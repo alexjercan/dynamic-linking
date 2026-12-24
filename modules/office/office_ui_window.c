@@ -1,4 +1,5 @@
 #include "office_ui_window.h"
+#include "office_cues.h"
 
 #include "office_theme.h"
 
@@ -12,6 +13,7 @@
 
 static Office_Window_Info info;
 static char notice[AGENT_STATUS_CAP];
+static bool notice_good;
 
 const Office_Window_Info *office_window_info(void) {
     return &info;
@@ -23,6 +25,16 @@ void office_window_begin(void) {
 
 void office_window_say(const char *text) {
     snprintf(notice, sizeof notice, "%s", text != NULL ? text : "");
+    notice_good = false;
+}
+
+void office_window_confirm(const char *text) {
+    office_window_say(text);
+    notice_good = true;
+}
+
+const char *office_window_error(void) {
+    return notice_good ? NULL : notice;
 }
 
 const char *office_window_notice(void) {
@@ -46,6 +58,7 @@ bool office_window_hover(const Office_Window *window, Rectangle area) {
 
 bool office_window_clicked(const Office_Window *window, const char *name, const char *item, Rectangle area) {
     remember(window, name, item, area);
+    if (office_window_hover(window, area)) office_cues_point(area);
     return office_window_hover(window, area) && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
 }
 
@@ -68,6 +81,7 @@ static bool draw_button(const Office_Window *window, const char *label, const ch
     int b = window->ui->border, width = office_ui_columns(label) * window->ui->editing.cell_width;
     Color fill = look->fill, text = enabled ? look->text : theme->button_border;
     if (enabled && office_window_hover(window, area)) {
+        office_cues_point(area);
         bool danger = kind == OFFICE_BUTTON_DANGER;
         fill = danger ? theme->danger_solid : ColorBrightness(fill, HOVER_LIGHT);
         if (danger) text = theme->primary_text;

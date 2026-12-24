@@ -135,7 +135,7 @@ static void draw_file(const Office_Window *window, const char *path, Rectangle a
         office_window_say(chat_file_open_external(path) ? NULL : OPEN_ERROR);
     if (office_window_button(window, "Copy path", copy, true, OFFICE_BUTTON_PLAIN)) {
         SetClipboardText(path);
-        office_window_say("Copied the path.");
+        office_window_confirm("Copied the path.");
     }
     if (file != NULL && file->available) {
         const char *size = file->width ? TextFormat("%d x %d, %" PRIu64 " bytes", file->width, file->height, file->size)

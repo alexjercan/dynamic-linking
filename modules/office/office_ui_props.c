@@ -1,4 +1,5 @@
 #include "office_ui_props.h"
+#include "office_cues.h"
 
 #include "office_theme.h"
 #include "office_ui_coffee.h"
@@ -98,6 +99,7 @@ void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_S
         office_window_say(*ui->editing.notice);
         *ui->editing.notice = NULL;
     }
+    office_cues_error(office_window_error());
     office_window_text(&window, office_window_notice(), (Rectangle){content.x, bottom, content.width, line}, office_theme()->heading);
     office_ui_scanlines(ui, box.screen);
 

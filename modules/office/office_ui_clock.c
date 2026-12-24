@@ -1,4 +1,5 @@
 #include "office_ui_clock.h"
+#include "office_cues.h"
 #include "office_sfx.h"
 
 #include <stdio.h>
@@ -132,6 +133,7 @@ static void draw_swatches(const Office_UI *ui, const Office_Theme *theme, Rectan
 static bool draw_row(const Office_UI *ui, Rectangle row, const char *label, bool active, int columns) {
     const Office_Theme *theme = office_theme();
     bool hover = settings.accept && CheckCollisionPointRec(ui_mouse_position(), row);
+    if (hover) office_cues_point(row);
     DrawRectangleRec(row, active ? theme->accent : hover ? theme->panel : theme->input);
     DrawRectangleLinesEx(row, ui->border, active || hover ? theme->accent_border : theme->border);
     office_ui_text(ui, TextFormat("[%s] %s", active ? "x" : " ", label), (int)row.x + GAP, (int)row.y + GAP, columns,
@@ -185,6 +187,7 @@ void office_clock_update(const Office_UI *ui, Agent_Namespaces *spaces) {
     y += row_height + GAP;
     if (settings.notice != NULL) office_ui_text(ui, settings.notice, x, y, columns, office_theme()->danger_text);
     office_ui_scanlines(ui, box.screen);
+    office_cues_error(settings.notice);
 
     if (chosen >= 0) choose_theme(spaces, (size_t)chosen);
     if (toggled) toggle_sounds(spaces);
