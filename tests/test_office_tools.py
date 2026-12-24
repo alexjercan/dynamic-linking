@@ -4,7 +4,7 @@ from test_chat import GET, PROMPT, request, until
 from test_office_monitor import chat, close, desk_point, idle, monitor, open_desk, press_row
 from test_office_sim import HARNESSES, hire, office_window
 from test_office_theme import CLOCK, DEFAULT, GREEN, RETRO, center, click_at, settings
-from test_office_ui import move, tap
+from test_office_ui import SPOKEN, move, open_bubble, shown, tap
 
 USE_TOOLS = b"Use every tool"
 # The name of the call in the transcript, and what its card shows.
@@ -93,6 +93,17 @@ def test_cards(office):
             pass
         office.screenshot(f"tools-desk-{desk}.png")
         close(office)
+
+    # The bubble of both agents shows the message, without the calls.
+    for name in ("pi", "agy"):
+        open_bubble(office, ids[name])
+        spoken = len(SPOKEN.findall(request(office.build, GET, ids[name]).transcript))
+        shown(office, "memo in the bubble", memos=1, tools=0, messages=spoken, notice=None)
+        office.screenshot(f"bubble-memo-{name}.png")
+        tap(office, "Page_Up")
+        office.screenshot(f"bubble-memo-{name}-up.png")
+        tap(office, "Escape")
+        shown(office, "closed bubble", bubble=0)
 
     for theme in (GREEN, RETRO, DEFAULT):
         select_theme(office, theme)

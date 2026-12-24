@@ -737,6 +737,8 @@ static Office_Chat_Style chat_style(void) {
         .field = theme->input, .field_border = theme->border, .field_active = theme->border_active,
         .card = theme->panel, .card_border = theme->accent_border, .card_text = theme->text,
         .card_hover = theme->button, .card_chosen = theme->accent,
+        .memo_in = {theme->memo_in, theme->memo_in_border, theme->memo_in_head, theme->memo_in_text},
+        .memo_out = {theme->memo_out, theme->memo_out_border, theme->memo_out_head, theme->memo_out_text},
         .work = true, .button = chat_button, .icon = monitor.host->icon, .portrait = draw_face, .agent_name = agent_name,
         .agent_desk = agent_desk,
     };

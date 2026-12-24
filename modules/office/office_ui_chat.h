@@ -6,10 +6,15 @@
 #include "office_ui.h"
 
 /* The conversation with one agent: the messages, the open question, and the text field. A window
- * of the Office owns the frame around it and gives the colors of the messages. The tool calls and the
- * memos have the colors of the theme. Only one conversation is open at a time. */
+ * of the Office owns the frame around it and gives the colors of the messages. The tool calls have the
+ * colors of the theme. Only one conversation is open at a time. */
 
 typedef enum { OFFICE_CHAT_BUTTON, OFFICE_CHAT_BUTTON_PRIMARY, OFFICE_CHAT_BUTTON_DANGER } Office_Chat_Button;
+
+/* A message between two agents. */
+typedef struct {
+    Color fill, border, head, text;  // text is for the names. The message has the color of all other text.
+} Office_Memo_Colors;
 
 typedef struct {
     Color text, muted, strong, link;
@@ -18,7 +23,8 @@ typedef struct {
     Color user_fill, user_border, user_text, user_code;
     Color field, field_border, field_active;
     Color card, card_border, card_text, card_hover, card_chosen;  // A question.
-    bool work;         // Show tool calls, files, and messages between agents, and accept /btw.
+    Office_Memo_Colors memo_in, memo_out;
+    bool work;         // Show tool calls, files, and Copy buttons, and accept /btw.
     /* Draw a button. Returns true for a click. */
     bool (*button)(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind);
     /* Only for work. */

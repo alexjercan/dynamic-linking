@@ -369,7 +369,7 @@ static bool parse_entries(size_t changed_at) {
         const char *next = strchr(text + at + 1, AGENT_RECORD_SEPARATOR);
         size_t end = next != NULL ? (size_t)(next - text) : at + strlen(text + at);
         Entry entry = {.start = at, .end = end, .glyphs.item_size = sizeof(Markdown_Glyph), .items.item_size = sizeof(Office_Tool_Item)};
-        if (read_entry(&entry, text) && (chat.style.work || entry.kind == ENTRY_MESSAGE) &&
+        if (read_entry(&entry, text) && (chat.style.work || entry.kind == ENTRY_MESSAGE || entry.kind == ENTRY_MEMO) &&
             aids_array_append(&chat.entries, &entry) != AIDS_OK) return false;
         at = end;
     }
@@ -588,8 +588,10 @@ static int portrait_size(const Office_UI *ui) {
     return PORTRAIT_SIZE * max_int(ui->border / OFFICE_UI_BORDER, 1);
 }
 
+/* On the computer a memo has the face of the sender. */
 static int memo_head(const Office_UI *ui) {
-    return max_int(portrait_size(ui), ui->editing.line_height) + 2 * ui->border;
+    int line = ui->editing.line_height;
+    return (chat.style.work ? max_int(portrait_size(ui), line) : line) + 2 * ui->border;
 }
 
 static int item_height(const Office_UI *ui, const Office_Tool_Item *item) {
@@ -1169,25 +1171,28 @@ static void draw_details(const Office_UI *ui, const Entry *entry, Rectangle view
 
 /* A message between two agents. It is always open. */
 static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, int y, bool enabled) {
-    const Office_Theme *theme = office_theme();
-    bool out = entry->outgoing;
-    Color border = out ? theme->memo_out_border : theme->memo_in_border, accent = out ? theme->memo_out_text : theme->memo_in_text;
-    Color head = out ? theme->memo_out_head : theme->memo_in_head, fill = out ? theme->memo_out : theme->memo_in;
+    const Office_Chat_Style *style = &chat.style;
+    const Office_Memo_Colors *colors = entry->outgoing ? &style->memo_out : &style->memo_in;
     int cell = ui->editing.cell_width, line = ui->editing.line_height, height = memo_head(ui), b = ui->border, pad = text_pad(ui);
     Rectangle area = {view.x, y, view.width, entry_height(ui, entry)};
-    office_ui_box(ui, area, border, fill);
-    DrawRectangle((int)area.x + b, y + b, (int)area.width - 2 * b, height - 2 * b, head);
-    DrawRectangle((int)area.x + b, y + height - b, (int)area.width - 2 * b, max_int(b / 2, 1), border);
-    int size = portrait_size(ui), icon = icon_size(ui), x = (int)area.x + pad, right = (int)(area.x + area.width) - pad, cy = y + height / 2;
-    if (!chat.style.portrait(entry->tool.target, (Rectangle){x, y + b, size, size}))
-        chat.style.icon(OFFICE_ICON_MEMO, (Rectangle){x + (size - icon) / 2, cy - icon / 2, icon, icon});
-    x += size + cell;
-    const Badge tag = {out ? "SENT" : "MEMO", fill, border, accent};
+    office_ui_box(ui, area, colors->border, colors->fill);
+    DrawRectangle((int)area.x + b, y + b, (int)area.width - 2 * b, height - 2 * b, colors->head);
+    DrawRectangle((int)area.x + b, y + height - b, (int)area.width - 2 * b, max_int(b / 2, 1), colors->border);
+    int x = (int)area.x + pad, right = (int)(area.x + area.width) - pad, cy = y + height / 2;
+    if (style->work) {
+        int size = portrait_size(ui), icon = icon_size(ui);
+        if (!style->portrait(entry->tool.target, (Rectangle){x, y + b, size, size}))
+            style->icon(OFFICE_ICON_MEMO, (Rectangle){x + (size - icon) / 2, cy - icon / 2, icon, icon});
+        x += size + cell;
+    }
+    const Badge tag = {entry->outgoing ? "SENT" : "MEMO", colors->fill, colors->border, colors->text};
     int columns = office_ui_columns(tag.label) + 2;
     draw_badge(ui, &tag, x, cy, columns);
     x += (columns + 1) * cell;
-    draw_copy(ui, entry, right, cy - line / 2, view, enabled);
-    right -= (action_columns(COPY_LABEL) + 1) * cell;
+    if (style->work) {
+        draw_copy(ui, entry, right, cy - line / 2, view, enabled);
+        right -= (action_columns(COPY_LABEL) + 1) * cell;
+    }
     // A delivered message needs no more words.
     if (entry->state != AGENT_TOOL_COMPLETE) {
         const Badge state = state_badge(entry->state);
@@ -1195,8 +1200,8 @@ static void draw_memo(const Office_UI *ui, const Entry *entry, Rectangle view, i
         draw_badge(ui, &state, right, cy, STATE_COLUMNS);
         right -= cell;
     }
-    if (right > x) office_ui_text(ui, TextFormat("%s -> %s", entry->tool.target, entry->tool.note), x, cy - line / 2, (right - x) / cell, accent);
-    const Ink ink = {theme->text, theme->muted, accent, accent, head, border};
+    if (right > x) office_ui_text(ui, TextFormat("%s -> %s", entry->tool.target, entry->tool.note), x, cy - line / 2, (right - x) / cell, colors->text);
+    const Ink ink = {style->text, style->muted, colors->text, colors->text, colors->head, colors->border};
     draw_glyphs(ui, entry, &ink, view, (int)area.x + pad, y + height + TEXT_PAD, (int)(area.x + area.width) - pad);
 }
 

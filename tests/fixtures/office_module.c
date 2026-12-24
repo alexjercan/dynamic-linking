@@ -31,6 +31,7 @@ static void write_windows(FILE *output) {
     fprintf(output, "\"bubble\":%u,\"messages\":%zu,\"scroll\":%d,\"scroll_limit\":%d,\"question\":%u,\"notice\":%s%s%s,",
             office_bubble_agent(), bubble.chat.messages, bubble.chat.scroll, bubble.chat.scroll_limit, bubble.chat.question,
             bubble.chat.notice ? "\"" : "", bubble.chat.notice ? bubble.chat.notice : "null", bubble.chat.notice ? "\"" : "");
+    fprintf(output, "\"tools\":%zu,\"memos\":%zu,", bubble.chat.tools, bubble.chat.memos);
     write_area(output, "microphone", bubble.chat.microphone);
     write_area(output, "send", bubble.chat.send);
     fprintf(output, "\"stops\":%s,", bubble.chat.stops ? "true" : "false");

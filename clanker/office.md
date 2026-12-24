@@ -191,8 +191,9 @@ window. `office_tooltip.c` writes the text.
 ## Chat bubble
 
 Click an employee to talk to its agent. The bubble opens above the employee, or
-below it if there is more space, and moves with it. It shows only what you and
-the agent said. It does not show tool calls, files, or messages between agents.
+below it if there is more space, and moves with it. It shows what you and
+the agent said, and the messages between it and other agents: `SENT` is from
+this agent and `MEMO` is to it. It does not show tool calls or files.
 
 - Press Enter or click **Send** to send. Shift+Enter starts a new line. You can
   also send during a turn.

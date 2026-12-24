@@ -23,6 +23,8 @@ static const Color agent_fill = {0xf5, 0xf0, 0xe4, 255}, user_fill = {0xdb, 0xea
 static const Color user_ink = {0x1e, 0x3a, 0x8a, 255}, user_shade = {0xbf, 0xdb, 0xfe, 255};
 static const Color control = {0xef, 0xe9, 0xdc, 255}, gold = {0xfb, 0xbf, 0x24, 255};
 static const Color card = {0xfe, 0xf3, 0xc7, 255}, card_hover = {0xfd, 0xe6, 0x8a, 255}, card_chosen = {0xfc, 0xd3, 0x4d, 255};
+static const Office_Memo_Colors memo_in = {{0xec, 0xfd, 0xf5, 255}, {0x04, 0x78, 0x57, 255}, {0xd1, 0xfa, 0xe5, 255}, {0x06, 0x5f, 0x46, 255}};
+static const Office_Memo_Colors memo_out = {{0xf5, 0xf3, 0xff, 255}, {0x6d, 0x28, 0xd9, 255}, {0xed, 0xe9, 0xfe, 255}, {0x5b, 0x21, 0xb6, 255}};
 
 static struct {
     uint32_t agent, folder;
@@ -95,6 +97,7 @@ static const Office_Chat_Style chat_style = {
     .user_fill = user_fill, .user_border = user_ink, .user_text = user_ink, .user_code = user_shade,
     .field = WHITE, .field_border = faded_ink, .field_active = ink,
     .card = card, .card_border = ink, .card_text = ink, .card_hover = card_hover, .card_chosen = card_chosen,
+    .memo_in = memo_in, .memo_out = memo_out,
     .button = chat_button,
 };
 
