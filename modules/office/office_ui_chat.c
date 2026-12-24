@@ -128,6 +128,7 @@ static struct {
     Editor answer_editor;
     Text_Layout answer_layout;
 
+    bool voice_sends;    // Send the prompt after the last text of the dictation.
     uint32_t voice_question, voice_page;  // The field of the dictation. Without a question, it is the prompt.
     Office_Chat_Info info;
 
@@ -405,6 +406,7 @@ static void update_question(Office_UI *ui, const Agent_Question *question) {
     bool changed = question->id != chat.question.id;
     if (changed && office_voice_active()) {
         office_voice_cancel();
+        chat.voice_sends = false;
         chat.notice = FIELD_CHANGED;
     }
     chat.question = *question;
@@ -511,13 +513,19 @@ static void toggle_dictation(void) {
     chat.voice_page = chat.page;
 }
 
-static void poll_dictation(Office_UI *ui) {
+static void poll_dictation(Office_UI *ui, Agent_Namespaces *spaces) {
     if (!office_voice_active()) return;
     bool answer = chat.voice_question != 0;
     Text_Buffer field = {.grow = answer ? &chat.answers[chat.voice_page].text : &chat.draft};
     Editor *editor = !answer ? &chat.editor : chat.voice_page == chat.page ? &chat.answer_editor : NULL;
     const char *problem = office_voice_poll(ui, field, editor);
-    if (problem != NULL) chat.notice = problem;
+    if (problem != NULL) {
+        chat.notice = problem;
+        chat.voice_sends = false;
+    }
+    if (!chat.voice_sends || office_voice_active()) return;
+    chat.voice_sends = false;
+    if (office_voice_heard()) send_draft(ui, spaces);
 }
 
 /* Ctrl+R does the same as a click. */
@@ -1434,6 +1442,12 @@ static void draw_composer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     draw_microphone(ui, (Rectangle){right - send - GAP - microphone, bottom - row, microphone, row}, enabled);
     Aids_String_Slice prompt = builder_slice(&chat.draft);
     aids_string_slice_trim(&prompt);
+    bool enter = enabled && !editor_shift_down() && ui_enter_pressed();
+    if (enter && office_voice_recording()) {
+        toggle_dictation();
+        chat.voice_sends = true;
+        return;
+    }
     // The button stops the turn until there is a prompt to send.
     chat.info.stops = turn_running(agent) && !prompt.len;
     if (chat.info.stops) {
@@ -1444,7 +1458,7 @@ static void draw_composer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     }
     bool pressed = chat.style.button(ui, SEND_LABEL, chat.info.send, enabled && prompt.len && !office_voice_active(), OFFICE_CHAT_BUTTON_PRIMARY);
     if (pressed) chat.send_clicked_at = GetTime();
-    if (pressed || (enabled && !editor_shift_down() && ui_enter_pressed())) send_draft(ui, spaces);
+    if (pressed || enter) send_draft(ui, spaces);
 }
 
 /* Frame */
@@ -1454,7 +1468,7 @@ void office_chat_begin(Office_UI *ui, Agent_Namespaces *spaces, const Office_Cha
     chat.info = (Office_Chat_Info){0};
     if (GetTime() >= chat.next_refresh)
         send_request(ui, spaces, (Agent_Request){.command = AGENT_LIST});
-    poll_dictation(ui);
+    poll_dictation(ui, spaces);
 }
 
 int office_chat_input_height(Office_UI *ui, int width) {

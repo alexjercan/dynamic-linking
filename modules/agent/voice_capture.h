@@ -13,6 +13,7 @@ typedef struct {
     Voice_Transcription *request;
     Voice_Settings settings;
     bool recording, capture;
+    bool heard; // This recording gave some text.
     unsigned char pcm[VOICE_CHUNK_BYTES * VOICE_BUFFER_CHUNKS];
     size_t used;
 } Voice_Capture;

@@ -443,7 +443,12 @@ Select an agent and click the microphone beside Send or press Ctrl+R to record
 from the default microphone. The button turns red during recording. Click it
 or press Ctrl+R to stop. Text is appended to the draft as each
 three-second audio chunk is transcribed. Wait for the final chunk to finish,
-then review the text and press Enter to send. Dictation never sends the prompt.
+then review the text and press Enter to send.
+
+Press Enter during the recording to stop it and send the prompt after the final
+chunk. Clanker keeps the text and does not send it if the transcription fails or
+gives no text, or if you press Esc before the end. In an answer to a question,
+Enter does not stop the recording or send.
 
 Dictation needs a configured [speech-to-text endpoint](agent-settings.md#dictation).
 Linux also needs `pw-record` on `PATH`. Windows uses built-in audio capture.

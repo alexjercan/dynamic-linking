@@ -386,8 +386,14 @@ def test_microphone(office, clip):
     press(office, "Rec")
     chat(office, "last text", lambda chat: not chat["dictating"] and chat["draft"] == "hello world again")
     assert monitor(office)["chat"]["messages"] == messages
-    # Closing the computer stops the recorder.
+    # Enter during a recording stops it, and sends after the last text.
     write_field(office, "")
+    press(office, "Mic")
+    chat(office, "text before Enter", lambda chat: chat["recording"] and chat["draft"] == "send this")
+    tap(office, "Return")
+    chat(office, "sent dictation", lambda chat: not chat["dictating"] and chat["draft"] == "" and chat["messages"] > messages)
+    assert b"You: send this now" in request(office.build, GET, 1).transcript
+    # Closing the computer stops the recorder.
     press(office, "Mic")
     chat(office, "recording", lambda chat: chat["recording"])
     recorder = int(until(lambda: Path(f"{clip}.pid").exists() and Path(f"{clip}.pid").read_text(), "recorder"))
@@ -481,7 +487,7 @@ def test_start(open_office):
 
 @contextmanager
 def speech(*replies):
-    """A speech-to-text service with fixed replies, and the settings that use it."""
+    """A speech-to-text service with fixed replies, and the settings that use it. A reply can be a function."""
     texts = iter(replies)
 
     class Speech(BaseHTTPRequestHandler):
@@ -490,9 +496,11 @@ def speech(*replies):
 
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
+            text = next(texts, "")
+            text = text() if callable(text) else text
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps({"text": next(texts, "")}).encode())
+            self.wfile.write(json.dumps({"text": text}).encode())
 
     with HTTPServer(("127.0.0.1", 0), Speech) as server:
         thread = Thread(target=server.serve_forever)
@@ -523,7 +531,7 @@ def test_talk():
 def test_speech():
     clip = Path(os.environ[PCM_PATH])
     clip.write_bytes(PCM + TAIL)
-    with office_window() as open_office, speech("hello world", "again") as service, open_office() as office:
+    with office_window() as open_office, speech("hello world", "again", "send this", "now") as service, open_office() as office:
         settings = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
         settings.parent.mkdir(mode=0o700, exist_ok=True)
         settings.write_text(json.dumps(service))

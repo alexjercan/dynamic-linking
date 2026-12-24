@@ -20,6 +20,7 @@ int voice_start(Voice_Capture *v, const Voice_Settings *settings) {
     if (!v->recorder) return errno;
     v->settings = *settings;
     v->capture = v->recording = true;
+    v->heard = false;
     return 0;
 }
 
@@ -31,6 +32,7 @@ void voice_stop(Voice_Capture *v) {
 const char *voice_poll(Voice_Capture *v, Voice_Reply *reply) {
     const char *error = voice_transcription_poll(&v->request, reply);
     if (error) return error;
+    if (reply->ok && reply->text[strspn(reply->text, " \t\r\n")]) v->heard = true;
     if (v->capture && v->used < sizeof v->pcm) {
         ptrdiff_t size = voice_recorder_read(v->recorder, v->pcm + v->used, sizeof v->pcm - v->used);
         if (size > 0) v->used += (size_t)size;

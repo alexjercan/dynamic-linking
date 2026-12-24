@@ -18,6 +18,10 @@ bool office_voice_recording(void) {
     return capture.recording;
 }
 
+bool office_voice_heard(void) {
+    return capture.heard;
+}
+
 const char *office_voice_toggle(void) {
     if (capture.recording) {
         voice_stop(&capture);

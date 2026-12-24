@@ -267,7 +267,7 @@ def test_windows():
 
 
 def test_dictation(office, id, clip, replies):
-    """The microphone writes into the prompt or the answer, and never sends."""
+    """The microphone writes into the prompt or the answer. Only Enter sends the prompt."""
     build = office.build
     open_bubble(office, id)
     press(office, "microphone")
@@ -280,7 +280,6 @@ def test_dictation(office, id, clip, replies):
     press(office, "microphone")
     shown(office, "first text", recording=True, draft="Typed hello world", notice=None)
     office.screenshot("chat-recording.png")
-    office.xdo("key", "Return")
     press(office, "send")
     office.xdo("sleep", "0.2")
     shown(office, "unsent prompt", draft="Typed hello world", messages=0)
@@ -289,6 +288,25 @@ def test_dictation(office, id, clip, replies):
     press(office, "send")
     reply_to(office, id, b"Typed hello world again")
     shown(office, "empty field", draft="")
+
+    # Enter during a recording stops it, and sends after the last text.
+    office.settled(id)
+    press(office, "microphone")
+    shown(office, "text before Enter", recording=True, draft="send this")
+    tap(office, "Return")
+    reply_to(office, id, b"send this now")
+    shown(office, "sent dictation", draft="", dictating=False)
+    # Without speech there is nothing to send.
+    write(office, "Typed")
+    office.settled(id)
+    press(office, "microphone")
+    shown(office, "recording without speech", recording=True)
+    tap(office, "Return")
+    shown(office, "unsent text", dictating=False, draft="Typed")
+    office.xdo("sleep", "0.3")
+    assert windows(office)["draft"] == "Typed"
+    tap(office, *["BackSpace"] * 5)
+    shown(office, "cleared field", draft="")
 
     # The text goes to the question where the recording started, also when another question is visible.
     client = Mcp(build, 0, "pi")
@@ -324,7 +342,7 @@ def test_dictation(office, id, clip, replies):
 
 
 def test_microphone():
-    replies = iter(((200, "hello world"), (200, "again"), (200, "dark blue"), (200, "sky"), (503, ""), (200, "lost")))
+    replies = iter(((200, "hello world"), (200, "again"), (200, "send this"), (200, "now"), (200, ""), (200, " "), (200, "dark blue"), (200, "sky"), (503, ""), (200, "lost")))
 
     class Speech(BaseHTTPRequestHandler):
         def log_message(self, *_):

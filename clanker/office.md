@@ -225,8 +225,10 @@ windows of the Office.
 
 The button shows `Rec` during a recording, and `...` while it waits for the last
 text. The text goes to the end of the prompt, or of the answer where the
-recording started. You cannot send before the last text is there, and dictation
-never sends. The recording stops without the last text when the window closes,
+recording started. You cannot send before the last text is there. Press Enter
+during a recording of a prompt to stop it, and to send the prompt after the last
+text. If there is an error or no text, the prompt stays in the field. In an
+answer, Enter goes to the next question. The recording stops without the last text when the window closes,
 at a reload, and when a question opens or ends.
 
 The Office uses the recorder and the speech-to-text service of Clanker. Set the

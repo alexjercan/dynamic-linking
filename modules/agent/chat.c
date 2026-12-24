@@ -201,6 +201,7 @@ static char action_status[AGENT_STATUS_CAP];
 static double next_refresh;
 static Agent_Request queued;
 static Voice_Capture voice;
+static bool voice_sends; // Send the prompt after the last text of the dictation.
 static uint32_t voice_question_id, voice_question_page;
 static char voice_notice[AGENT_STATUS_CAP];
 
@@ -627,11 +628,16 @@ static void reset_transcript_view(void) {
     follow_transcript();
 }
 
+static void cancel_dictation(void) {
+    voice_cancel(&voice);
+    voice_sends = false;
+}
+
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, Aids_String_Slice unsent, double now) {
     bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
     if (switched || strcmp(reply->status, view.status) != 0) provider_error_expanded = false;
     if (voice_active(&voice) && (switched || reply->question.id != view.question.id)) {
-        voice_cancel(&voice);
+        cancel_dictation();
         notice = "Dictation stopped because the active text field changed.";
     }
     // Committed history becomes empty only when the conversation is cleared.
@@ -826,7 +832,7 @@ static void poll_voice(void) {
     if (error) {
         snprintf(voice_notice, sizeof voice_notice, "%s", error);
         notice = voice_notice;
-        voice_cancel(&voice);
+        cancel_dictation();
     }
 }
 
@@ -4799,8 +4805,9 @@ static int prompt_metadata(int bottom, const Agent_Summary *agent, bool draw) {
 }
 
 static const char *dictation_status(void) {
-    if (voice.recording) return "Recording voice... Ctrl+R to stop";
-    if (voice_active(&voice)) return "Finishing dictation...";
+    if (voice.recording) return voice_question_id ? "Recording voice... Ctrl+R to stop" :
+                                                    "Recording voice... Enter to send, Ctrl+R to stop";
+    if (voice_active(&voice)) return voice_sends ? "Finishing dictation, then sending..." : "Finishing dictation...";
     return NULL;
 }
 
@@ -5034,7 +5041,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     send = !has_next && can_send && (send || enter);
     if (dismiss || send) {
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
-            if (dismiss && voice_active(&voice)) voice_cancel(&voice);
+            if (dismiss) cancel_dictation();
             queued.question_id = view.question.id;
             for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
                 queued.answers[i] = (Agent_Question_Answer){question_answers[i].choices,
@@ -5183,6 +5190,17 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     if (view.id) {
         Rectangle microphone = {send.x - COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
         if (draw_dictation_button(microphone, controls || (!modal && voice.recording))) editor->focused |= was_focused;
+    }
+    if (voice_sends && controls && escape_for_chat()) {
+        // This Escape keeps the text in the field, and does not stop the turn.
+        voice_sends = can_cancel = false;
+    }
+    if (voice.recording && controls && focused && !editor_shift_down() && ui_enter_pressed()) {
+        voice_stop(&voice);
+        voice_sends = true;
+    } else if (voice_sends && !voice_active(&voice) && !action_pending()) {
+        voice_sends = false;
+        send_clicked = voice.heard;
     }
     composer_action(can_send, can_cancel, focused, send_clicked, stop_clicked);
 }

@@ -264,7 +264,10 @@ static void test_question_keys(void) {
     strcpy(view.status, AGENT_STATUS_QUESTION);
     assert(!chat_status() && !strcmp(agent_activity(selected_agent()).label, "Waiting"));
     voice.recording = true;
+    assert(!strcmp(chat_status(), "Recording voice... Enter to send, Ctrl+R to stop"));
+    voice_question_id = 1;  // Enter does not send an answer.
     assert(!strcmp(chat_status(), "Recording voice... Ctrl+R to stop"));
+    voice_question_id = 0;
     voice.recording = false;
     const Agent_Question_Item *options = &view.question.items[0];
     assert(!question_edit.focused && question_cursor == 0);
