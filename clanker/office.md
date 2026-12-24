@@ -212,11 +212,12 @@ as in Clanker, with the context use above it.
 
 The page does not start the CLI of a stopped agent, but a prompt does.
 
-**Settings.** This page changes the agent and keeps its chat. The harness is
-fixed: fire the agent and hire a new one to change it. "Reports to" does not
-list the agents below this agent, so a loop is not possible. **Fire...** asks
-first, then deletes the agent, all agents below it, and their chats. Their desks
-are free again. The buttons that delete are away from the others.
+**Settings.** This page changes the agent and keeps its chat. The name, the
+look, and the harness are locked. They have a padlock, and only the hire form
+can set them. "Reports to" does not list the agents below this agent, so a loop
+is not possible. **Fire...** asks first, then deletes the agent, all agents
+below it, and their chats. Their desks are free again. The buttons that delete
+are away from the others.
 
 A module reload closes the computer. The unsent text of the chat is saved.
 Settings that you did not save are lost.

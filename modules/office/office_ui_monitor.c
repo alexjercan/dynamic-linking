@@ -20,6 +20,8 @@
 #define FIRE_GAP_COLUMNS 12     // Between Keep and Yes, fire. A wrong click deletes an agent.
 #define HOVER_LIGHT 0.12f
 #define EDGE_SHADE -0.35f
+#define LOCK_LINE_PARTS 9       // A padlock is 7 parts of the line height.
+#define LOCKED_FADE 0.45f       // Of the panel color over a locked picture.
 #define CONTEXT_HIGH 90
 #define CONTEXT_WARNING 70
 #define MENU_ROWS 8
@@ -146,7 +148,7 @@ static void choose_harness(size_t harness) {
 
 static void fill_form(const Agent_Namespaces *spaces, const Agent_Summary *agent) {
     Form *form = &monitor.form;
-    *form = (Form){.avatar = agent ? agent->avatar : monitor.desk};
+    *form = (Form){.avatar = monitor.desk};
     agent_threshold_text(form->threshold, sizeof form->threshold, agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT);
     if (agent && !agent->compact_threshold) form->threshold[0] = '\0';
     form->threshold_edit.caret = form->threshold_edit.anchor = strlen(form->threshold);
@@ -158,8 +160,6 @@ static void fill_form(const Agent_Namespaces *spaces, const Agent_Summary *agent
         form->name_edit = (Editor){.focused = true, .blink_start = GetTime()};
         return;
     }
-    memcpy(form->name, agent->name, sizeof form->name);
-    form->name_edit.caret = form->name_edit.anchor = strlen(form->name);
     form->parent = agent->parent_id;
     form->auto_claim = agent->auto_claim_todos;
     form->harness = agent_harness_index(agent->provider);
@@ -203,17 +203,22 @@ static bool command(Agent_Namespaces *spaces, Agent_Request request, const char 
     return reply.ok;
 }
 
-static bool submit(Agent_Namespaces *spaces) {
+/* agent is NULL for a new agent. An edit keeps the name, the look, and the harness. */
+static bool submit(Agent_Namespaces *spaces, const Agent_Summary *agent) {
     Form *form = &monitor.form;
     Agent_Request request = {
-        .command = monitor.agent ? AGENT_EDIT : AGENT_CREATE, .id = monitor.agent,
+        .command = agent ? AGENT_EDIT : AGENT_CREATE, .id = monitor.agent,
         .auto_claim_todos = form->auto_claim, .initial_prompt = form->prompt, .skills = &form->skills,
-        .set_parent = 1, .parent_id = form->parent, .avatar = form->avatar, .desk = monitor.agent ? 0 : monitor.desk,
+        .set_parent = 1, .parent_id = form->parent, .avatar = agent ? 0 : form->avatar, .desk = agent ? 0 : monitor.desk,
     };
-    Aids_String_Slice name = aids_string_slice_from_cstr(form->name);
+    Aids_String_Slice name = aids_string_slice_from_cstr(agent ? agent->name : form->name);
     aids_string_slice_trim(&name);
     if (!name.len) {
         say("Enter a name.", false);
+        return false;
+    }
+    if (agent && agent_harness_index(agent->provider) != form->harness) {
+        say("The harness changed. Open the computer again.", false);
         return false;
     }
     if (form->harness >= MODEL_HARNESS_COUNT || form->model >= model_count() ||
@@ -225,12 +230,12 @@ static bool submit(Agent_Namespaces *spaces) {
         say("Enter a token count such as 250K, or leave it blank.", false);
         return false;
     }
-    memcpy(request.name, form->name, sizeof request.name);
+    memcpy(request.name, agent ? agent->name : form->name, sizeof request.name);
     const Agent_Harness *harness = &agent_harnesses[form->harness];
     snprintf(request.provider, sizeof request.provider, "%s", harness->id);
     snprintf(request.model, sizeof request.model, "%s", model_id(form->model));
     snprintf(request.thinking, sizeof request.thinking, "%s", harness->levels[form->thinking]);
-    return command(spaces, request, monitor.agent ? "Saved." : "");
+    return command(spaces, request, agent ? "Saved." : "");
 }
 
 /* Controls */
@@ -584,18 +589,49 @@ static Rectangle next_row(Column *column, const char *label, float height) {
 static void focus_next(void) {
     Form *form = &monitor.form;
     Editor *order[] = {&form->name_edit, &form->threshold_edit, &form->prompt_edit};
-    size_t count = sizeof order / sizeof *order, at = count - 1;
-    for (size_t i = 0; i < count; ++i) {
+    size_t first = monitor.agent ? 1 : 0, count = sizeof order / sizeof *order, at = count - 1;
+    for (size_t i = first; i < count; ++i) {
         if (order[i]->focused) at = i;
         order[i]->focused = false;
     }
-    Editor *next = order[(at + 1) % count];
+    Editor *next = order[at + 1 < count ? at + 1 : first];
     next->focused = true;
     next->blink_start = GetTime();
 }
 
-/* The same form hires and edits. Only a new agent can choose its harness. */
-static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Office_Sim *sim, Rectangle area, Rectangle screen) {
+/* A small padlock in the middle of a text line. */
+static void draw_lock(const Office_UI *ui, float x, float y, Color color) {
+    int p = ui->editing.line_height / LOCK_LINE_PARTS, left = (int)x, top = (int)y + (ui->editing.line_height - 7 * p) / 2;
+    DrawRectangle(left + p, top, 3 * p, p, color);
+    DrawRectangle(left + p, top + p, p, 2 * p, color);
+    DrawRectangle(left + 3 * p, top + p, p, 2 * p, color);
+    DrawRectangle(left, top + 3 * p, 5 * p, 4 * p, color);
+    DrawRectangle(left + 2 * p, top + 4 * p, p, 2 * p, office_theme()->screen);
+}
+
+/* A row that the user can only read, with a padlock after its label. */
+static Rectangle locked_row(Column *column, const char *label, float height) {
+    const Editor_Context *editing = &column->ui->editing;
+    draw_lock(column->ui, column->x + (office_ui_columns(label) + 1) * editing->cell_width, column->y, office_theme()->muted);
+    return next_row(column, label, height);
+}
+
+static void locked_text(Column *column, const char *label, const char *value, float height) {
+    Rectangle row = locked_row(column, label, height);
+    int pad = column->ui->border + FIELD_PAD;
+    office_ui_box(column->ui, row, office_theme()->border, office_theme()->panel);
+    text(column->ui, value, (Rectangle){row.x + pad, row.y, row.width - 2 * pad, row.height}, office_theme()->muted);
+}
+
+static void locked_avatar(Column *column, uint32_t avatar, float size) {
+    Rectangle row = locked_row(column, "Look", size), box = {row.x, row.y, size, size};
+    office_ui_box(column->ui, box, office_theme()->border, office_theme()->panel);
+    monitor.host->portrait(avatar, box);
+    DrawRectangleRec(box, Fade(office_theme()->panel, LOCKED_FADE));
+}
+
+/* The same form hires and edits. agent is NULL for a new agent. Only a new agent can choose its name, look, and harness. */
+static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Office_Sim *sim, const Agent_Summary *agent, Rectangle area, Rectangle screen) {
     Form *form = &monitor.form;
     int line = ui->editing.line_height, field_height = line + 2 * FIELD_PAD, avatar = PORTRAIT_SIZE * ui->scale;
     int left_height = 5 * (line + GAP + field_height) + line + GAP + avatar;
@@ -609,13 +645,18 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     Column left = {ui, area.x, area.y - form->scroll, half}, right = {ui, area.x + half + 2 * GAP, area.y - form->scroll, half - GAP};
     Rectangle boxes[MENU_PROMPT + 1] = {0};
 
-    field(ui, "Name", &form->name_edit, form->name, sizeof form->name, next_row(&left, "Name", field_height), "Employee name");
+    if (agent) locked_text(&left, "Name", agent->name, field_height);
+    else field(ui, "Name", &form->name_edit, form->name, sizeof form->name, next_row(&left, "Name", field_height), "Employee name");
     boxes[MENU_PARENT] = next_row(&left, "Reports to", field_height);
     select_box(ui, "Reports to", parent_label(sim, form->parent), boxes[MENU_PARENT], MENU_PARENT, true);
-    draw_avatars(ui, next_row(&left, "Look", avatar));
-    boxes[MENU_HARNESS] = next_row(&left, monitor.agent ? "Harness (fire and hire again to change it)" : "Harness", field_height);
-    select_box(ui, "Harness", form->harness < MODEL_HARNESS_COUNT ? agent_harnesses[form->harness].label : "No harness CLI found",
-               boxes[MENU_HARNESS], MENU_HARNESS, !monitor.agent);
+    if (agent) locked_avatar(&left, agent->avatar, avatar);
+    else draw_avatars(ui, next_row(&left, "Look", avatar));
+    const char *harness = form->harness < MODEL_HARNESS_COUNT ? agent_harnesses[form->harness].label : "No harness CLI found";
+    if (agent) locked_text(&left, "Harness", harness, field_height);
+    else {
+        boxes[MENU_HARNESS] = next_row(&left, "Harness", field_height);
+        select_box(ui, "Harness", harness, boxes[MENU_HARNESS], MENU_HARNESS, true);
+    }
     boxes[MENU_MODEL] = next_row(&left, "Model", field_height);
     size_t models = model_count();
     select_box(ui, "Model", form->model < models ? model_label(form->model) : "Add models in the Clanker settings",
@@ -715,7 +756,7 @@ static float draw_header(Office_UI *ui, const Agent_Summary *agent, Rectangle sc
     int line = ui->editing.line_height, cell = ui->editing.cell_width;
     float height = 2 * line, right = screen.x + screen.width, row = office_ui_button_height(ui);
     Rectangle portrait = {screen.x, screen.y, height, height};
-    monitor.host->portrait(monitor.form.avatar, portrait);
+    monitor.host->portrait(agent ? agent->avatar : monitor.form.avatar, portrait);
     *closed = button(ui, "X", from_right(ui, &right, screen.y, "X"), true, BUTTON_PLAIN);
     if (agent) {
         static const char *const labels[] = {[PAGE_ACTIVITY] = "Activity", [PAGE_SETTINGS] = "Settings"};
@@ -750,7 +791,7 @@ static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Sum
     Color color = monitor.notice_good ? office_theme()->heading : office_theme()->danger_text;
     bool close = false;
     if (!agent) {
-        if (button(ui, "Hire", from_right(ui, &right, row.y, "Hire"), true, BUTTON_PRIMARY)) close = submit(spaces);
+        if (button(ui, "Hire", from_right(ui, &right, row.y, "Hire"), true, BUTTON_PRIMARY)) close = submit(spaces, agent);
     } else if (form->confirm_fire) {
         if (button(ui, "Yes, fire", from_right(ui, &right, row.y, "Yes, fire"), true, BUTTON_DANGER_SOLID)) {
             close = command(spaces, (Agent_Request){.command = AGENT_DELETE, .id = agent->id}, "");
@@ -761,7 +802,7 @@ static bool draw_footer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Sum
         message = TextFormat("Fire %s?", agent->name);
         color = office_theme()->danger_text;
     } else {
-        if (button(ui, "Save", from_right(ui, &right, row.y, "Save"), true, BUTTON_PRIMARY)) submit(spaces);
+        if (button(ui, "Save", from_right(ui, &right, row.y, "Save"), true, BUTTON_PRIMARY)) submit(spaces, agent);
         Rectangle fire = {row.x, row.y, office_ui_button_width(ui, "Fire..."), row.height};
         left += fire.width + 2 * GAP;
         if (button(ui, "Fire...", fire, true, BUTTON_DANGER)) {
@@ -831,7 +872,7 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     Rectangle body = {content.x, content.y + header, content.width, content.height - header - footer - rule};
     // The header can change the page.
     if (chatting) draw_activity(ui, spaces, agent, body);
-    else draw_form(ui, spaces, sim, body, screen);
+    else draw_form(ui, spaces, sim, agent, body, screen);
     if (*ui->editing.notice) {
         say(*ui->editing.notice, false);
         *ui->editing.notice = NULL;

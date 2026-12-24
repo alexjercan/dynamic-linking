@@ -166,28 +166,46 @@ def test_one_window(office):
 
 
 def test_settings(office):
-    """Edits keep the conversation. The harness is locked, and the hierarchy cannot have a loop."""
+    """Edits keep the conversation. Name, look, and harness are locked, and the hierarchy cannot have a loop."""
+    # The free desk has the same form. It shows where the locked rows are.
+    open_desk(office, desk_point(8), 8)
+    base = control(office, "Reports to")
+    spots = [(spot["x"] - base["x"], spot["y"] - base["y"]) for spot in (
+        control(office, "Name"), control(office, "Avatar", "2"), control(office, "Harness"))]
+    close(office)
     team = agents(office)
     ada, claude = team["Ada"], team["claude"]
     assert open_desk(office, DESK_1, 1)["agent"] == ada.id
     press(office, "Settings")
     names = {control["name"] for control in shown(office, "settings", lambda state: any(
         control["name"] == "Save" for control in state["controls"]))["controls"]}
-    assert "Harness" not in names and {"Name", "Reports to", "Model", "Fire..."} <= names
+    assert not names & {"Name", "Avatar", "Harness"}, "locked"
+    assert {"Reports to", "Model", "Thinking", "Preset", "Skill", "Fire..."} <= names
     press(office, "Reports to")
     choices = shown(office, "bosses", lambda state: any(control["name"] == "Choice" for control in state["controls"]))
     assert [control["item"] for control in choices["controls"]] == ["Nobody (Boss)"], "everybody else is below Ada"
     office.xdo("key", "Escape")
     # The first Escape closed only the menu.
-    write(office, "Name", "Grace")
-    press(office, "Avatar", "2")
+    # Clicks and typing do nothing on the locked rows.
+    shown(office, "closed menu", lambda state: any(control["name"] == "Reports to" for control in state["controls"]))
+    base = control(office, "Reports to")
+    for x, y in spots:
+        move(office, (base["x"] + x, base["y"] + y))
+        office.xdo("sleep", "0.05")
+        click(office)
+        office.xdo("type", "--delay", "15", "Grace")
+        assert not any(control["name"] == "Choice" for control in monitor(office)["controls"]), "no menu"
+    write(office, "Auto-compact at", "80K")
+    press(office, "Auto-claim to-dos")
+    write(office, "Instructions", "Lead the team.")
     press(office, "Skill", "todos")
     office.screenshot("3-settings.png")
     pids = (office.build / "chat-cli-launches").read_text()
     press(office, "Save")
     shown(office, "saved", lambda state: state["notice"] == "Saved.")
-    grace = agents(office)["Grace"]
-    assert (grace.id, grace.avatar, grace.desk, grace.compact_threshold, grace.auto_claim_todos) == (ada.id, 2, 1, 90000, 1)
+    saved = agents(office)["Ada"]
+    assert (saved.id, saved.avatar, saved.provider, saved.desk) == (ada.id, ada.avatar, ada.provider, 1)
+    assert (saved.compact_threshold, saved.auto_claim_todos) == (80000, 0)
     assert (office.build / "chat-cli-launches").read_text() == pids, "no restart"
     close(office)
 
@@ -198,11 +216,12 @@ def test_settings(office):
     shown(office, "saved", lambda state: state["notice"] == "Saved.")
     assert agents(office)["claude"].parent_id == team["codex"].id
     close(office)
-    return grace.id, claude.id
+    return ada.id, claude.id
 
 
-def control(office, name):
-    return next(control for control in monitor(office)["controls"] if control["name"] == name)
+def control(office, name, item=None):
+    return next(control for control in monitor(office)["controls"]
+                if control["name"] == name and (item is None or control.get("item") == item))
 
 
 def chat(office, label, check):
@@ -341,7 +360,7 @@ def test_fire(office, boss, claude):
     until(lambda: b"First" in (reply := request(office.build, GET, boss)).transcript and not reply.agent(boss).busy, "first turn")
     # A busy agent stays, and the computer says why.
     assert request(office.build, PROMPT, boss, prompt=HOLD).ok
-    until(lambda: agents(office)["Grace"].busy, "turn")
+    until(lambda: agents(office)["Ada"].busy, "turn")
     open_desk(office, DESK_1, 1)
     press(office, "Settings")
     press(office, "Fire...")
@@ -368,7 +387,7 @@ def test_stopped(open_office):
         open_desk(office, DESK_1, 1)
         press(office, "Settings")
         office.xdo("windowsize", "--sync", office.window, "640", "360")
-        press(office, "Name")
+        press(office, "Auto-compact at")
         office.screenshot("6-small.png")
         press(office, "Save")
         shown(office, "saved", lambda state: state["notice"] == "Saved.")
@@ -376,7 +395,7 @@ def test_stopped(open_office):
         assert agent.model == config["model"] and not agent.running
         assert (office.build / "chat-cli-launches").read_text() == launches
         office.xdo("windowsize", "--sync", office.window, "1920", "1080")
-        press(office, "Name")
+        press(office, "Auto-compact at")
         office.screenshot("7-large.png")
 
 
