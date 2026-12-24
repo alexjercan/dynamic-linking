@@ -8,8 +8,7 @@
 
 #define LIST_PERCENT 52
 #define OWNER_COLUMNS 10
-#define DETACH "Detach"
-#define DETACH_COLUMNS 7
+#define DETACH "\u00d7 Detach"
 #define DETACHED "Detached. The file is still on the disk."
 #define REFRESH_SECONDS 0.5
 #define OPEN_ERROR "Could not open the file in its default application."
@@ -163,26 +162,24 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
     office_window_text(window, TextFormat("Files from the agents: %d", count), header, office_theme()->heading);
 
     Rectangle left = {body.x, body.y, (int)(body.width * LIST_PERCENT / 100), body.height};
-    Office_Window_List list = office_window_list(window, left, count, &printer.scroll, &selected, !printer.viewer.focused);
+    Office_Window_List list = office_window_list(window, left, count, true, &printer.scroll, &selected, !printer.viewer.focused);
     if (count == 0) {
-        Rectangle row = office_window_row(window, &list, 0);
+        Rectangle row = office_window_row(&list, 0);
         row.x += cell;
         office_window_text(window, "No agent has presented a file.", row, office_theme()->muted);
         return;
     }
     int detach = -1;
     for (int i = list.first; i < list.end; ++i) {
-        Rectangle row = office_window_row(window, &list, i);
+        Rectangle row = office_window_row(&list, i), button = office_window_cut_button(window, &row, DETACH);
         office_window_draw_row(window, row, i == selected);
         const char *name = chat_file_name(rows[i].path);
-        Rectangle button = {row.x + row.width - DETACH_COLUMNS * cell, row.y, DETACH_COLUMNS * cell, row.height};
-        Rectangle owner = {button.x - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
+        Rectangle owner = {row.x + row.width - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
         office_window_text(window, name, (Rectangle){row.x + cell, row.y, owner.x - row.x - 2 * cell, row.height}, color);
         office_window_text(window, owner_name(window, rows[i].agent), owner, i == selected ? color : office_theme()->muted);
-        office_window_text(window, DETACH, button, office_window_hover(window, button) ? office_theme()->heading : color);
-        if (office_window_clicked(window, DETACH, name, button)) detach = i;
-        if (office_window_clicked(window, "File", name, (Rectangle){row.x, row.y, button.x - row.x - 1, row.height})) selected = i;
+        if (office_window_row_button(window, DETACH, name, button)) detach = i;
+        if (office_window_clicked(window, "File", name, row)) selected = i;
     }
     if (detach >= 0) {
         const char *problem = agent_namespaces_detach_file(window->spaces, window->folder, rows[detach].agent, rows[detach].path);

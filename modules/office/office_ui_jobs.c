@@ -11,6 +11,8 @@
 #define LIST_PERCENT 52
 #define OWNER_COLUMNS 10
 #define DOT_SIZE 6
+#define STOP "Stop"
+#define DELETE "\u00d7 Delete"
 #define CUT_START "(The start of the output is not available.)\n"
 #define JOB_LIMIT (OFFICE_DESK_COUNT * BACKGROUND_HISTORY_LIMIT)
 
@@ -126,11 +128,11 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
     if (selected < 0 && count > 0) selected = 0;
     office_window_text(window, TextFormat("Background jobs: %d active, %d finished", active, count - active), header, office_theme()->heading);
 
-    int cell = window->ui->editing.cell_width, line = window->ui->editing.line_height;
+    int cell = window->ui->editing.cell_width;
     Rectangle left = {body.x, body.y, (int)(body.width * LIST_PERCENT / 100), body.height};
-    Office_Window_List list = office_window_list(window, left, count, &rack.scroll, &selected, !rack.viewer.focused);
+    Office_Window_List list = office_window_list(window, left, count, true, &rack.scroll, &selected, !rack.viewer.focused);
     if (count == 0) {
-        Rectangle row = office_window_row(window, &list, 0);
+        Rectangle row = office_window_row(&list, 0);
         row.x += cell;
         office_window_text(window, "No agent has a background job.", row, office_theme()->muted);
         rack.output_job = 0;
@@ -139,24 +141,21 @@ void office_jobs_update(const Office_Window *window, Rectangle header, Rectangle
     const Row *act_on = NULL;
     for (int i = list.first; i < list.end; ++i) {
         const Row *job = &rows[i];
-        Rectangle row = office_window_row(window, &list, i);
+        // Both buttons have the same width.
+        Rectangle row = office_window_row(&list, i), button = office_window_cut_button(window, &row, DELETE);
         bool running = office_job_active(job->view.state);
-        const char *action = running ? "Stop" : "Delete";
         office_window_draw_row(window, row, i == selected);
-        DrawRectangle((int)row.x + cell / 2, (int)row.y + (line - DOT_SIZE) / 2, DOT_SIZE, DOT_SIZE, job_color(&job->view));
-        Rectangle button = {row.x + row.width - 7 * cell, row.y, 7 * cell, row.height};
+        DrawRectangle((int)row.x + cell / 2, (int)(row.y + (row.height - DOT_SIZE) / 2), DOT_SIZE, DOT_SIZE, job_color(&job->view));
         Rectangle owner = {row.x + 2 * cell, row.y, OWNER_COLUMNS * cell, row.height};
-        Rectangle text = {owner.x + owner.width + cell, row.y, button.x - owner.x - owner.width - 2 * cell, row.height};
+        Rectangle text = {owner.x + owner.width + cell, row.y, row.x + row.width - owner.x - owner.width - 2 * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
         office_window_text(window, job->agent->name, owner, i == selected ? color : office_theme()->muted);
         int64_t seconds = job->view.duration_ms > 0 ? job->view.duration_ms / 1000 : 0;
         office_window_text(window, TextFormat("%s %" PRId64 "s  %s", office_job_state(job->view.state), seconds, job->view.command), text, color);
         // A job that already stops has no button.
-        if (!running || job->view.state == BACKGROUND_RUNNING) {
-            office_window_text(window, action, button, office_window_hover(window, button) ? office_theme()->heading : color);
-            if (office_window_clicked(window, action, job->view.command, button)) act_on = job;
-        }
-        if (office_window_clicked(window, "Job", job->view.command, (Rectangle){row.x, row.y, button.x - row.x - 1, row.height})) selected = i;
+        if ((!running || job->view.state == BACKGROUND_RUNNING) &&
+            office_window_row_button(window, running ? STOP : DELETE, job->view.command, button)) act_on = job;
+        if (office_window_clicked(window, "Job", job->view.command, row)) selected = i;
     }
     rack.agent = rows[selected].agent->id;
     rack.job = rows[selected].view.id;

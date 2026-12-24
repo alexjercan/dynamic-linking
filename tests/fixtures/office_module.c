@@ -11,6 +11,7 @@
 #define SIM_REPLY "build/office-sim.json"
 #define SIM_REPLY_TEMP SIM_REPLY ".tmp"
 #define TEST_SPEED 4 // The rules have their own test at normal speed.
+#define FILL_ROWS 5
 
 static void write_area(FILE *output, const char *name, Rectangle area) {
     fprintf(output, "\"%s\":[%d,%d,%d,%d],", name, (int)area.x, (int)area.y, (int)area.width, (int)area.height);
@@ -132,6 +133,18 @@ static void write_settings(FILE *output) {
     json_object_put(json);
 }
 
+/* The color at the left edge of a button. The scan lines make some rows darker, so this takes the brightest one. */
+static const char *fill_color(const unsigned char *pixels, Rectangle area) {
+    int x = (int)area.x + 2 * OFFICE_UI_BORDER, middle = (int)(area.y + area.height / 2), best = -1;
+    const unsigned char *color = pixels;
+    for (int y = middle - FILL_ROWS / 2; y <= middle + FILL_ROWS / 2; ++y) {
+        const unsigned char *at = &pixels[4 * (y * GetRenderWidth() + x)];
+        int sum = at[0] + at[1] + at[2];
+        if (sum > best) { best = sum; color = at; }
+    }
+    return TextFormat("#%02x%02x%02x", color[0], color[1], color[2]);
+}
+
 /* The windows behind the whiteboard, the printer, and the server rack. */
 static void write_props(FILE *output) {
     const Office_Window_Info *window = office_window_info();
@@ -141,15 +154,23 @@ static void write_props(FILE *output) {
     json_object_object_add(json, "notice", json_object_new_string(office_window_notice()));
     json_object_object_add(json, "detail", json_object_new_string(props.detail ? props.detail : ""));
     json_object_object_add(json, "image", json_object_new_int(props.image_width));
+    unsigned char *pixels = NULL;
+    if (window->control_count > 0) {
+        rlDrawRenderBatchActive();
+        pixels = rlReadScreenPixels(GetRenderWidth(), GetRenderHeight());
+    }
     for (size_t i = 0; i < window->control_count; ++i) {
         Rectangle area = window->controls[i].area;
         struct json_object *control = json_object_new_object();
         json_object_object_add(control, "name", json_object_new_string(window->controls[i].name));
         json_object_object_add(control, "item", json_object_new_string(window->controls[i].item));
+        json_object_object_add(control, "fill", json_object_new_string(fill_color(pixels, area)));
+        json_object_object_add(control, "left", json_object_new_int((int)area.x));
         json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
         json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
         json_object_array_add(controls, control);
     }
+    if (pixels != NULL) MemFree(pixels);
     json_object_object_add(json, "controls", controls);
     fprintf(output, "\"props\":%s,", json_object_to_json_string(json));
     json_object_put(json);

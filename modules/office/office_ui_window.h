@@ -42,6 +42,8 @@ bool office_window_hover(const Office_Window *window, Rectangle area);
 /* An invisible button. item can be NULL. */
 bool office_window_clicked(const Office_Window *window, const char *name, const char *item, Rectangle area);
 bool office_window_button(const Office_Window *window, const char *label, Rectangle area, bool enabled, Office_Button_Kind kind);
+/* A red button for one row of a list. item is the name of the row. */
+bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area);
 /* The area of a button at the right end of a row. Moves the end to the left. */
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label);
 /* One line in the middle of the height, cut to the width. */
@@ -49,14 +51,19 @@ void office_window_text(const Office_Window *window, const char *text, Rectangle
 /* One of several choices. Returns true for a click. */
 bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen);
 
-/* A framed list of rows with the height of one line. */
+/* A framed list of rows. */
 typedef struct {
     Rectangle rows;
+    int row_height;
     int first, end;  // Visible rows.
 } Office_Window_List;
-/* Scrolls with the wheel. Up and Down move *selected if keys is true. -1 means that no row is selected. */
-Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, int *scroll, int *selected, bool keys);
-Rectangle office_window_row(const Office_Window *window, const Office_Window_List *list, int index);
+/* The rows are higher if buttons is true, for office_window_row_button. Scrolls with the wheel.
+ * Up and Down move *selected if keys is true. -1 means that no row is selected. */
+Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, bool buttons,
+                                      int *scroll, int *selected, bool keys);
+Rectangle office_window_row(const Office_Window_List *list, int index);
+/* Cut the area of a button with this label off the right end of a row. A click in the gap between them does nothing. */
+Rectangle office_window_cut_button(const Office_Window *window, Rectangle *row, const char *label);
 /* Draw the background of a row. */
 void office_window_draw_row(const Office_Window *window, Rectangle row, bool selected);
 

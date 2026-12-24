@@ -11,15 +11,17 @@ import zlib
 
 from test_chat import GET, LIST, RESET, request, until
 from test_mcp import (
-    ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, PREVIEW_FILE, TODO_CREATE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
+    ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, PREVIEW_FILE, TODO_CREATE, TODO_GET,
+    TODO_LIST, TODO_UPDATE, Mcp, launches,
 )
 from test_office_sim import MODULE, hire, office_window
-from test_office_theme import click_at
-from test_office_ui import POINTS, open_bubble, tap, tooltip, windows
+from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at, colors, open_clock, settings
+from test_office_ui import POINTS, move, open_bubble, tap, tooltip, windows
 from test_reload import publish, wait_for
 from test_workspace import CONFIGS
 
 WHITEBOARD, RACK, PRINTER = POINTS["whiteboard"], POINTS["server rack"], (704, 80)
+DETACH, DELETE, STOP = "\u00d7 Detach", "\u00d7 Delete", "Stop"
 
 
 def props(office):
@@ -170,16 +172,16 @@ def test_rack(office, clients):
     # The active job is first and selected. Its output is live.
     shown(office, "live output", lambda state: len(controls(state, "Job")) == 2 and "late" in state["detail"])
     office.screenshot("props-rack.png")
-    finished = shown(office, "finished job", lambda state: controls(state, "Delete"))
-    assert len(controls(finished, "Stop")) == 1
+    finished = shown(office, "finished job", lambda state: controls(state, DELETE))
+    assert len(controls(finished, STOP)) == 1
     tap(office, "Down")
     shown(office, "job of the other agent", lambda state: "bob was here" in state["detail"] and "late" not in state["detail"])
-    press(office, "Delete")
+    press(office, DELETE)
     until(lambda: not bob.tool(BACKGROUND_LIST, {})["jobs"], "deleted job")
-    press(office, "Stop")
-    shown(office, "stopped job", lambda state: controls(state, "Delete") and not controls(state, "Stop"))
+    press(office, STOP)
+    shown(office, "stopped job", lambda state: controls(state, DELETE) and not controls(state, STOP))
     assert ada.tool(BACKGROUND_LIST, {})["jobs"][0]["state"] == "cancelled"
-    press(office, "Delete")
+    press(office, DELETE)
     shown(office, "empty rack", lambda state: not controls(state, "Job"))
     close(office)
     tooltip(office, RACK, "No jobs")
@@ -213,11 +215,11 @@ def test_printer(office, clients, folder):
     shown(office, "image", lambda state: state["image"] == 120)
     office.screenshot("props-printer-image.png")
     # Detach removes one entry of one agent. The file stays on the disk.
-    press(office, "Detach", "report.md")
+    press(office, DETACH, "report.md")
     state = shown(office, "detached report", lambda state: not controls(state, "File", "report.md"))
     assert len(controls(state, "File", "picture.png")) == 2 and "still on the disk" in state["notice"]
     assert report.is_file()
-    press(office, "Detach", "picture.png")
+    press(office, DETACH, "picture.png")
     shown(office, "one entry", lambda state: len(controls(state, "File")) == 1 and state["image"] == 120)
     office.screenshot("props-printer-detach.png")
     close(office)
@@ -236,6 +238,47 @@ def test_printer(office, clients, folder):
     report.unlink()
     shown(office, "missing file", lambda state: not state["detail"] and not controls(state, "Open"))
     close(office)
+
+
+def test_danger(office, clients):
+    """In each theme, the buttons that remove something are red. A click next to a button does nothing."""
+    ada, bob = clients
+    running = ada.tool(BACKGROUND_START, {"argv": ["sleep", "300"]})["job_id"]
+    finished = bob.tool(BACKGROUND_START, {"argv": ["true"]})["job_id"]
+    for theme in (GREEN, RETRO, DEFAULT):
+        click_at(office, center(open_clock(office)["themes"][theme]))
+        settings(office, theme, theme=theme)
+        tap(office, "Escape")
+        settings(office, "closed settings", open=False)
+        palette = colors(office, theme)
+        for point, window, row, labels in ((RACK, "Server rack", "Job", (STOP, DELETE)), (PRINTER, "Printer", "File", (DETACH,))):
+            open_prop(office, point, window)
+            move(office, (5, 5))
+            for label in labels:
+                state = shown(office, f"red {label}", lambda state: controls(state, label) and all(
+                    button["fill"] == palette["danger"] for button in controls(state, label)))
+                button = controls(state, label)[0]
+                rows = len(controls(state, row))
+                click_at(office, (button["left"] - 3, button["y"]))
+                office.xdo("sleep", "0.2")
+                state = props(office)
+                assert len(controls(state, row)) == rows and state["open"] == window and not state["notice"], state
+                move(office, (button["x"], button["y"]))
+                shown(office, f"solid {label}", lambda state: controls(state, label)[0]["fill"] == palette["danger_solid"])
+                office.screenshot(f"danger-{theme}-{label.split()[-1].lower()}.png")
+            close(office)
+    # A large window has larger buttons in the same style.
+    open_prop(office, RACK, "Server rack")
+    office.xdo("windowsize", "--sync", office.window, "1920", "1080")
+    move(office, (5, 5))
+    shown(office, "large buttons", lambda state: state["controls"][0]["x"] > 960 and controls(state, DELETE)[0]["fill"] == palette["danger"])
+    office.screenshot("danger-large.png")
+    office.xdo("windowsize", "--sync", office.window, "960", "540")
+    close(office)
+    ada.tool(BACKGROUND_STOP, {"job_id": running})
+    until(lambda: ada.tool(BACKGROUND_LIST, {})["jobs"][0]["state"] == "cancelled", "stopped job")
+    ada.tool(BACKGROUND_DELETE, {"job_id": running})
+    bob.tool(BACKGROUND_DELETE, {"job_id": finished})
 
 
 def test_windows(office, ada):
@@ -303,6 +346,7 @@ def main():
                 test_whiteboard(office, ids[0], clients[0])
                 test_rack(office, clients)
                 test_printer(office, clients, folder)
+                test_danger(office, clients)
                 test_windows(office, ids[0])
             with open_office() as office:
                 test_restart(office, ids[0], folder / "picture.png")

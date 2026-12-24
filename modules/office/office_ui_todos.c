@@ -118,17 +118,17 @@ static void draw_list(const Office_Window *window, const Todo_Tree *tree, Rectan
         order[count++] = todo;
     }
     int next = selected;
-    Office_Window_List list = office_window_list(window, area, count, &board.scroll, &next,
+    Office_Window_List list = office_window_list(window, area, count, false, &board.scroll, &next,
                                                  !board.title.focused && !board.description.focused);
     if (count == 0) {
-        Rectangle row = office_window_row(window, &list, 0);
+        Rectangle row = office_window_row(&list, 0);
         row.x += cell;
         office_window_text(window, "The board is empty.", row, office_theme()->muted);
     }
     uint32_t toggled = 0;
     for (int i = list.first; i < list.end; ++i) {
         const Todo *todo = order[i];
-        Rectangle row = office_window_row(window, &list, i), mark = row;
+        Rectangle row = office_window_row(&list, i), mark = row;
         office_window_draw_row(window, row, i == selected);
         mark.x += cell * (1 + 2 * (int)todo->depth);
         mark.width = MARK_COLUMNS * cell;

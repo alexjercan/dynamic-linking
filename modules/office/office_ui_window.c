@@ -55,7 +55,8 @@ void office_window_text(const Office_Window *window, const char *text, Rectangle
                    (int)area.width / ui->editing.cell_width, color);
 }
 
-bool office_window_button(const Office_Window *window, const char *label, Rectangle area, bool enabled, Office_Button_Kind kind) {
+static bool draw_button(const Office_Window *window, const char *label, const char *item, Rectangle area,
+                        bool enabled, Office_Button_Kind kind) {
     const Office_Theme *theme = office_theme();
     const struct { Color fill, border, text; } looks[] = {
         [OFFICE_BUTTON_PLAIN] = {theme->button, theme->button_border, theme->text},
@@ -63,13 +64,25 @@ bool office_window_button(const Office_Window *window, const char *label, Rectan
         [OFFICE_BUTTON_DANGER] = {theme->danger, theme->danger_border, theme->danger_text},
     }, *look = &looks[enabled ? kind : OFFICE_BUTTON_PLAIN];
     int b = window->ui->border, width = office_ui_columns(label) * window->ui->editing.cell_width;
-    Color fill = enabled && office_window_hover(window, area) ? ColorBrightness(look->fill, HOVER_LIGHT) : look->fill;
+    Color fill = look->fill, text = enabled ? look->text : theme->button_border;
+    if (enabled && office_window_hover(window, area)) {
+        bool danger = kind == OFFICE_BUTTON_DANGER;
+        fill = danger ? theme->danger_solid : ColorBrightness(fill, HOVER_LIGHT);
+        if (danger) text = theme->primary_text;
+    }
     office_ui_box(window->ui, area, look->border, fill);
     // A dark lower edge, as on a real key.
     DrawRectangle((int)area.x + b, (int)(area.y + area.height) - 2 * b, (int)area.width - 2 * b, b, ColorBrightness(fill, EDGE_SHADE));
-    office_window_text(window, label, (Rectangle){area.x + (int)(area.width - width) / 2, area.y, width, area.height},
-                       enabled ? look->text : theme->button_border);
-    return enabled && office_window_clicked(window, label, NULL, area);
+    office_window_text(window, label, (Rectangle){area.x + (int)(area.width - width) / 2, area.y, width, area.height}, text);
+    return enabled && office_window_clicked(window, label, item, area);
+}
+
+bool office_window_button(const Office_Window *window, const char *label, Rectangle area, bool enabled, Office_Button_Kind kind) {
+    return draw_button(window, label, NULL, area, enabled, kind);
+}
+
+bool office_window_row_button(const Office_Window *window, const char *label, const char *item, Rectangle area) {
+    return draw_button(window, label, item, area, true, OFFICE_BUTTON_DANGER);
 }
 
 Rectangle office_window_from_right(const Office_Window *window, float *right, float y, const char *label) {
@@ -93,10 +106,12 @@ bool office_window_choice(const Office_Window *window, const char *name, const c
     return office_window_clicked(window, name, label, area);
 }
 
-Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, int *scroll, int *selected, bool keys) {
-    int b = window->ui->border, line = window->ui->editing.line_height;
-    Office_Window_List list = {.rows = {area.x + b, area.y + b, area.width - 2 * b, area.height - 2 * b}};
-    int visible = limit_int((int)list.rows.height / line, 1, count > 1 ? count : 1);
+Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, bool buttons,
+                                      int *scroll, int *selected, bool keys) {
+    int b = window->ui->border;
+    Office_Window_List list = {.rows = {area.x + b, area.y + b, area.width - 2 * b, area.height - 2 * b},
+                               .row_height = buttons ? office_ui_button_height(window->ui) + 2 * b : window->ui->editing.line_height};
+    int visible = limit_int((int)list.rows.height / list.row_height, 1, count > 1 ? count : 1);
     sunken_box(window->ui, area, false);
     if (office_window_hover(window, area)) *scroll -= (int)ui_mouse_wheel();
     int step = window->accept && keys && count > 0 ? editor_key_step(KEY_DOWN) - editor_key_step(KEY_UP) : 0;
@@ -117,9 +132,15 @@ Office_Window_List office_window_list(const Office_Window *window, Rectangle are
     return list;
 }
 
-Rectangle office_window_row(const Office_Window *window, const Office_Window_List *list, int index) {
-    int line = window->ui->editing.line_height;
-    return (Rectangle){list->rows.x, list->rows.y + (index - list->first) * line, list->rows.width, line};
+Rectangle office_window_row(const Office_Window_List *list, int index) {
+    return (Rectangle){list->rows.x, list->rows.y + (index - list->first) * list->row_height, list->rows.width, list->row_height};
+}
+
+Rectangle office_window_cut_button(const Office_Window *window, Rectangle *row, const char *label) {
+    int b = window->ui->border, width = office_ui_button_width(window->ui, label);
+    Rectangle area = {row->x + row->width - width - b, row->y + b, width, row->height - 2 * b};
+    row->width = area.x - OFFICE_WINDOW_GAP * window->ui->scale - row->x;
+    return area;
 }
 
 void office_window_draw_row(const Office_Window *window, Rectangle row, bool selected) {

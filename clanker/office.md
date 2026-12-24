@@ -283,6 +283,10 @@ list.
 their live output. **Stop** ends a job. **Delete** removes a finished job from
 the list of its agent.
 
+The buttons that remove or stop something are red, at the right end of each row,
+and solid red under the mouse. A click in the gap next to them does nothing.
+**Open** and the output are in the panel on the right.
+
 `office_ui_props.c` opens and closes the windows. `office_ui_todos.c`,
 `office_ui_files.c`, and `office_ui_jobs.c` have their content, and
 `office_ui_window.c` has their controls.
