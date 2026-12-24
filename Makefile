@@ -74,6 +74,7 @@ OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip tool ui_bubble
 OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript file) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
 OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/themes/*.json))
+OFFICE_CONTENT = $(wildcard assets/office/skills/*/SKILL.md assets/office/prompts/*.md)
 OFFICE_WATCH = $(OFFICE_SRC) modules/office/office.h $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) modules/agent/voice_recorder.h $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
 OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(FILE_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 OFFICE_FLAGS = $(OFFICE_CFLAGS) -fPIC -shared -Wl,-z,defs
@@ -141,6 +142,10 @@ build/clanker-review-%.zip: build/extensions/%/manifest.json
 build/agents.so: $(CHAT_MODULE) $(CHAT_WATCH) Makefile
 	mkdir -p build
 	$(CC) $(CHAT_FLAGS) $(LDFLAGS) $(CHAT_MODULE) $(CHAT_SRC) -o $@ $(CHAT_LIBS)
+
+build/office.so: $(OFFICE_MODULE) $(OFFICE_WATCH) Makefile
+	mkdir -p build
+	$(CC) $(OFFICE_FLAGS) $(LDFLAGS) $(OFFICE_MODULE) $(OFFICE_SRC) -o $@ $(OFFICE_LIBS)
 
 $(WINDOWS_LLHTTP_OBJ): build/windows/llhttp-%.o: $(WINDOWS_LLHTTP_DIR)/src/%.c $(WINDOWS_LLHTTP_DIR)/include/llhttp.h
 	mkdir -p build/windows

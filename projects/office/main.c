@@ -11,8 +11,7 @@
 #define WINDOW_MIN_WIDTH 640
 #define WINDOW_MIN_HEIGHT 360
 #define TARGET_FPS 60
-/* The repository, seen from build/office. */
-#define RESOURCE_DIR ".."
+#define RESOURCE_DIR "../share/office"
 #define PATH_CAP 4096
 
 int main(int argc, char **argv) {
@@ -27,9 +26,15 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     // The folder is absolute now. The art, the font, and the agent files have paths relative to the resources.
-    int length = snprintf(resources, sizeof resources, "%s/%s", GetApplicationDirectory(), RESOURCE_DIR);
-    if (length < 0 || (size_t)length >= sizeof resources || ChangeDirectory(resources) != 0 || !FileExists(CLANKER_FONT_PATH)) {
-        fputs("Office: Could not find its resources. Run it from the build folder of the repository.\n", stderr);
+    const char *app = GetApplicationDirectory();
+    int length = app && *app ? snprintf(resources, sizeof resources, "%s/%s", app, RESOURCE_DIR) : -1;
+    if (length < 0 || (size_t)length >= sizeof resources || !DirectoryExists(resources) || ChangeDirectory(resources) != 0) {
+        fputs("Office: Could not locate the installed resources.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    const struct ClankerModule *office = clanker_module();
+    if (!office || office->abi != CLANKER_ABI || !office->update) {
+        fputs("Office: Incompatible office library.\n", stderr);
         return EXIT_FAILURE;
     }
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
@@ -41,7 +46,6 @@ int main(int argc, char **argv) {
     bool started = true;
     if (argc == 2) started = clanker_office_start(folder);
     else clanker_office_choose(folder);
-    const struct ClankerModule *office = clanker_module();
     while (started && !WindowShouldClose()) {
         BeginDrawing();
         ClearBackground(clanker_gruber.bg);
