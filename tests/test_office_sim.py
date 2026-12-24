@@ -102,6 +102,7 @@ def test_events(office):
     team = [id for id in clients if id != boss]
     for id in clients:
         office.at(id, "lounge", running=1)
+    assert not any(worker["box"] for worker in office.workers().values())
     office.screenshot("1-lounge.png")
 
     # A quick reply without a tool needs no desk.
@@ -194,7 +195,8 @@ def test_reload(office, boss, team):
     wait_for(office.app, office.log, "OFFICE: Kept the office state", start)
     wait_for(office.app, office.log, "OFFICE: Loaded", start)
     after = office.workers()
-    assert after[boss] == before[boss] and after[boss]["place"] == "desk"
+    assert not any(worker["box"] and not before[id]["box"] for id, worker in after.items()), "nobody arrives again"
+    assert after[boss] == before[boss] and after[boss]["place"] == "desk", (before[boss], after[boss])
     assert {id: worker["desk"] for id, worker in after.items()} == {id: worker["desk"] for id, worker in before.items()}
     assert request(office.build, LIST).agent(boss).busy
     assert (office.build / "chat-cli-launches").read_text() == pids
@@ -231,7 +233,14 @@ def test_desks(office, boss, team):
     assert not refused.ok and refused.status == b"The office does not have this desk."
     refused = request(build, CREATE, name=b"Strange", avatar=9, **pi)
     assert not refused.ok and refused.status == b"The office does not have this avatar."
-    chosen = hire(build, b"Chosen", pi, boss, desk=8, avatar=3)
+    chosen = request(build, CREATE, name=b"Chosen", set_parent=1, parent_id=boss, desk=8, avatar=3, **pi).id
+    # The new employee brings its things to its desk.
+    until(lambda: chosen in office.workers(), "new employee")
+    assert office.workers()[chosen]["box"]
+    office.screenshot("6-hired-box.png")
+    until(lambda: office.workers()[chosen]["unpacks"], "employee unpacks", timeout=WALK)
+    until(lambda: not office.workers()[chosen]["box"], "box is unpacked")
+    until(lambda: request(build, GET, chosen).status == b"Ready", "Chosen ready")
     assert request(build, LIST).agent(chosen).avatar == 3
     assert request(build, EDIT, chosen, name=b"Chosen", avatar=5, **pi).ok
     assert request(build, EDIT, chosen, name=b"Chosen", **pi).ok
@@ -327,7 +336,7 @@ def test_lifetime():
             workers = office.workers()
             assert {agent.id: (agent.desk, agent.avatar)
                     for agent in request(office.build, LIST).agents[:len(workers)]} == desks
-            assert not any(worker["running"] or worker["walking"] for worker in workers.values())
+            assert not any(worker["running"] or worker["walking"] or worker["box"] for worker in workers.values())
             office.screenshot("8-restart.png")
 
 

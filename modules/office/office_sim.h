@@ -37,12 +37,14 @@ typedef struct {
     float desk_left;     // Seconds to stay at the desk when idle. Zero means that the worker does not belong there.
     Office_Errand errands[OFFICE_ERRAND_LIMIT];
     size_t errand_count;
+    bool carrying_box;   // A new employee brings its things. It does nothing else until they are on the desk.
+    float unpack_left;   // Seconds to unpack. Not zero only while the box stands on the desk.
 } Office_Worker;
 
 /* A fired employee. Its agent is gone already. It packs its things and leaves through the door. */
 typedef enum {
     OFFICE_LEAVER_NONE,
-    OFFICE_LEAVER_TO_DESK,
+    OFFICE_LEAVER_TO_DESK,  // An employee that still carries its box skips the desk.
     OFFICE_LEAVER_PACKS,    // The box stands on the desk.
     OFFICE_LEAVER_TO_DOOR,  // Carries the box.
     OFFICE_LEAVER_EXITS,    // Walks through the door.
@@ -59,7 +61,7 @@ typedef struct {
 typedef struct {
     Office_Worker workers[OFFICE_DESK_COUNT];  // Worker i has desk i + 1.
     Office_Leaver leavers[OFFICE_DESK_COUNT];  // In no order. They use no desk and block nobody.
-    bool opened;  // Later agents walk in through the door.
+    bool opened;  // Later agents are new employees. They bring a box through the door.
 } Office_Sim;
 
 /* Take the current agents. New ones get a worker and missing ones leave. */
@@ -77,7 +79,9 @@ bool office_worker_walking(const Office_Worker *worker);
 /* Has a turn and stands where the turn found it. */
 bool office_worker_thinking(const Office_Worker *worker);
 bool office_worker_typing(const Office_Worker *worker);
-/* From 1 to 0 on the way through the door. */
+/* From 0 to 1 on the way in through the door. */
+float office_worker_alpha(const Office_Worker *worker);
+/* From 1 to 0 on the way out through the door. */
 float office_leaver_alpha(const Office_Leaver *leaver);
 
 #endif

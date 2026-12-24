@@ -122,14 +122,20 @@ A reload keeps the agents, their turns, and their positions. Change
 `Office_Sim`. The old module then refuses the reload and continues to run.
 Restart the loader to use the new one.
 
-### Fired employees
+### New and fired employees
+
+When you hire an agent, its employee enters through the door with a box, walks to
+its desk, and unpacks. Then it starts its normal behavior. A message or an errand
+waits until the box is unpacked. Only new agents do this: after a restart, all
+employees are in the lounge, and a reload keeps their positions.
 
 When you fire an agent, it is deleted at once and its desk is free. Its employee
 walks to the desk, packs its things in a box, and carries the box out through the
 door. The agents below it are deleted too, so their employees leave in the same
-way. You cannot click an employee that leaves. It packs beside the chair, so a
-new agent can use the desk at the same time. `Office_Leaver` in `office_sim.h`
-has the steps.
+way. An employee that still carries its box goes back to the door at once. You
+cannot click an employee that leaves. It packs beside the chair, so a new agent
+can use the desk at the same time. `Office_Leaver` in `office_sim.h` has the
+steps.
 
 ## Tooltips
 

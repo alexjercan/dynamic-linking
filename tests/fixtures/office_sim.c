@@ -94,6 +94,25 @@ static void expect_exit(uint32_t id, uint32_t desk) {
     CHECK(!leaver(id) && stage == OFFICE_LEAVER_EXITS && packed >= SECONDS(1));
 }
 
+/* A new employee enters through the door, brings its box to its desk, and unpacks it, without a jump. */
+static void expect_entry(uint32_t id, uint32_t desk) {
+    size_t count;
+    Office_Tile seat = office_map_spots(OFFICE_ZONE_DESKS, &count)[desk - 1].tile;
+    CHECK(worker(id)->carrying_box && worker(id)->tile.y == OFFICE_WALL_ROWS);
+    CHECK(office_worker_area(worker(id)).y < OFFICE_WALL_ROWS * OFFICE_TILE_SIZE && office_worker_alpha(worker(id)) == 0);
+    int unpacked = 0;
+    for (int i = 0; i < SECONDS(20) && worker(id)->carrying_box; ++i) {
+        frame();
+        const Office_Worker *now = worker(id);
+        CHECK(!office_worker_seated(now) && !office_worker_thinking(now));
+        if (now->unpack_left <= 0) continue;
+        ++unpacked;
+        CHECK(now->facing == OFFICE_UP && now->tile.y == seat.y && now->tile.x == seat.x + 1 && now->offset <= 0);
+        CHECK(office_worker_alpha(now) == 1);
+    }
+    CHECK(!worker(id)->carrying_box && unpacked >= SECONDS(0.7) && unpacked <= SECONDS(1));
+}
+
 static void run(int frames) {
     while (frames-- > 0) frame();
 }
@@ -124,7 +143,7 @@ static void hire(uint32_t id, uint32_t desk) {
 int main(void) {
     office_sim_sync(&sim, agents, 0);
     hire(11, 1);
-    CHECK(worker(11)->tile.y == OFFICE_WALL_ROWS && !worker(11)->arrived);  // Walks in through the door.
+    expect_entry(11, 1);
     expect(11, OFFICE_AT_LOUNGE, 15);
 
     // A quick reply needs no desk. The worker thinks where it stands and looks at the user.
@@ -305,6 +324,23 @@ int main(void) {
     agents[agent_count - 1].busy = 1;
     expect_exit(25, 5);
     expect(35, OFFICE_AT_DESK, 20);
+    // Work on the way in waits until the box is unpacked.
+    fire(24);
+    hire(34, 4);
+    agents[agent_count - 1].busy = 1;
+    event(AGENT_EVENT_TODO, 34, 0);
+    expect_entry(34, 4);
+    expect(34, OFFICE_AT_WHITEBOARD, 15);
+    expect(34, OFFICE_AT_DESK, 15);
+    // An employee that is fired on the way in turns around with its box.
+    fire(34);
+    hire(44, 4);
+    run(SECONDS(1));
+    fire(44);
+    CHECK(leaver(44) && leaver(44)->stage == OFFICE_LEAVER_TO_DOOR);
+    run(SECONDS(10));
+    CHECK(!leaver(44));
+    hire(54, 4);
     // It also leaves from its chair, and a new agent can have its desk in the same moment.
     fire(35);
     hire(45, 5);
@@ -339,5 +375,6 @@ int main(void) {
     office_sim_sync(&sim, agents, agent_count);
     frame();
     CHECK(at(122, OFFICE_AT_LOUNGE));
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) CHECK(!sim.workers[i].carrying_box);
     return EXIT_SUCCESS;
 }
