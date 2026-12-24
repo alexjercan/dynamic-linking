@@ -169,6 +169,7 @@ typedef struct {
 #define STATE_TOOL_SERIAL "toolSerial"
 #define STATE_TRANSCRIPT "transcript"
 #define STATE_PARENT "parentId"
+#define STATE_DESK "desk" // Office only.
 #define STATE_COLLAPSED "collapsed"
 #define STATE_INITIAL_PROMPT "initialPrompt"
 #define STATE_PROMPT_TEXT "text"
@@ -1107,6 +1108,7 @@ static void stop_agent(Agent *a) {
     free(a->opening_prompt);
     a->opening_prompt = NULL;
     a->info.running = 0;
+    a->info.failed = a->failed;
     context_usage(a, 0, 0);
     a->failed = false;
     a->starting = a->resuming = false;
@@ -1165,7 +1167,7 @@ static bool new_session_uuid(char id[AGENT_SESSION_CAP]) {
     return true;
 }
 
-static bool start_agent(Agent *a) {
+static bool launch_cli(Agent *a) {
     a->start_on_select = false;
     const char *unavailable = agent_protocol_unavailable(a->info.provider, a->manager->resources);
     if (unavailable) {
@@ -1223,6 +1225,12 @@ static bool start_agent(Agent *a) {
     if (!a->failed) return true;
     stop_agent(a);
     return false;
+}
+
+static bool start_agent(Agent *a) {
+    bool started = launch_cli(a);
+    a->info.failed = !started;
+    return started;
 }
 
 static bool accept_line_bytes(Agent *a, const char *bytes, size_t len) {
@@ -1534,6 +1542,26 @@ static const char *parent_error(const Agent_Manager *manager, uint32_t id, const
     return agent_in_subtree(manager, parent, id) ? "An agent cannot report to itself or to an agent below it." : NULL;
 }
 
+static const Agent *agent_at_desk(const Agent_Manager *manager, uint32_t desk) {
+    Agent *const *items = (Agent *const *)manager->agents.items;
+    for (size_t i = 0; i < manager->agents.count; ++i)
+        if (items[i]->info.desk == desk) return items[i];
+    return NULL;
+}
+
+static uint32_t free_desk(const Agent_Manager *manager) {
+    for (uint32_t desk = 1; desk <= AGENT_OFFICE_DESKS; ++desk)
+        if (!agent_at_desk(manager, desk)) return desk;
+    return 0;
+}
+
+static const char *desk_error(const Agent_Manager *manager, uint32_t desk) {
+    if (!manager->office) return desk ? "Only an office has desks." : NULL;
+    if (!free_desk(manager)) return "All desks of the office are taken.";
+    if (desk > AGENT_OFFICE_DESKS) return "The office does not have this desk.";
+    return desk && agent_at_desk(manager, desk) ? "This desk is taken." : NULL;
+}
+
 static const char *validate_create(const Agent_Manager *manager, const Agent_Request *r) {
     if (manager->overseer && manager->agents.count) return OVERSEER_EXISTS;
     if (manager->agents.count >= AGENT_LIMIT || manager->last_id == UINT32_MAX) {
@@ -1545,16 +1573,19 @@ static const char *validate_create(const Agent_Manager *manager, const Agent_Req
     if (r->compact_threshold > AGENT_AUTO_COMPACT_MAX) return "Auto-compact threshold is too large.";
     if (!valid_initial_prompt(r->initial_prompt)) return INITIAL_PROMPT_INVALID;
     if (r->skills && !agent_skill_set_valid(r->skills)) return INVALID_SKILLS;
-    return parent_error(manager, 0, r);
+    const char *taken = desk_error(manager, r->desk);
+    return taken ? taken : parent_error(manager, 0, r);
 }
 
 static Agent *create_agent(Agent_Manager *manager, const Agent_Request *r, uint32_t id) {
+    uint32_t desk = !manager->office ? 0 : r->desk ? r->desk : free_desk(manager);
     Agent *a = calloc(1, sizeof *a);
     if (!a || aids_array_append(&manager->agents, &a) != AIDS_OK) {
         free(a);
         return NULL;
     }
     a->info.id = id;
+    a->info.desk = desk;
     if (r->set_parent) a->info.parent_id = r->parent_id;
     a->manager = manager;
     aids_string_builder_init(&a->line);
@@ -2268,7 +2299,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
     for (size_t i = 0; i < json_object_array_length(agents); ++i) {
         Json *entry = json_object_array_get_idx(agents, i), *session = NULL;
         Agent_Request r = {0};
-        uint64_t id, serial, threshold, parent;
+        uint64_t id, serial, threshold, parent, desk = 0;
         Json *auto_claim = json_field(entry, STATE_AUTO_CLAIM_TODOS);
         Json *collapsed = json_field(entry, STATE_COLLAPSED);
         const char *transcript;
@@ -2283,9 +2314,11 @@ static bool load_state(Agent_Manager *manager, Json *state) {
             !read_string(json_field(entry, STATE_TRANSCRIPT), &transcript, &length) ||
             !read_uint(entry, STATE_COMPACT_THRESHOLD, AGENT_AUTO_COMPACT_MAX, &threshold) ||
             !read_uint(entry, STATE_PARENT, last_id, &parent) ||
+            (manager->office && (!read_uint(entry, STATE_DESK, AGENT_OFFICE_DESKS, &desk) || !desk)) ||
             !json_object_is_type(auto_claim, json_type_boolean) ||
             !json_object_is_type(collapsed, json_type_boolean)) return false;
         r.compact_threshold = (uint32_t)threshold;
+        r.desk = (uint32_t)desk;
         r.auto_claim_todos = json_object_get_boolean(auto_claim);
         if (validate_create(manager, &r)) return false;
         Agent *a = create_agent(manager, &r, (uint32_t)id);
@@ -2380,6 +2413,7 @@ static bool save_agent(Json *agents, const Agent *a) {
     if (entry && a->transcript.items.count < INT_MAX &&
         put(entry, STATE_ID, json_object_new_uint64(a->info.id)) &&
         put(entry, STATE_PARENT, json_object_new_uint64(a->info.parent_id)) &&
+        (!a->info.desk || put(entry, STATE_DESK, json_object_new_uint64(a->info.desk))) &&
         put(entry, STATE_COLLAPSED, json_object_new_boolean(a->info.collapsed)) &&
         put(entry, STATE_NAME, json_object_new_string(a->info.name)) &&
         put(entry, STATE_PROVIDER, json_object_new_string(a->info.provider)) &&

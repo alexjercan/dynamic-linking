@@ -83,6 +83,8 @@ bool office_map_walkable(Office_Tile tile);
 
 Office_View office_view_fit(int screen_width, int screen_height);
 Rectangle office_view_area(Office_View view, Office_Area area);
+/* Convert a rectangle in room pixels to the screen. */
+Rectangle office_view_rectangle(Office_View view, Rectangle room);
 /* Convert a screen point to room pixels. Returns false outside the room. */
 bool office_view_point(Office_View view, Vector2 screen, Vector2 *room);
 bool office_view_tile(Office_View view, Vector2 screen, Office_Tile *tile);

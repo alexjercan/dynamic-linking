@@ -2,24 +2,46 @@
 
 #include "../../src/module.h"
 #include "../../src/ui.h"
+#include "../agent/state_writer.h"
 #include "office_map.h"
+#include "office_sim.h"
 
 #include <math.h>
 #include <stdlib.h>
 
 #define OFFICE_ASSETS "assets/office/"
-#define OFFICE_STATE_VERSION 1u
+#define OFFICE_RESOURCES "."
+/* The folder where the agents of this office work. */
+#define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
+/* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
+#define OFFICE_LAYOUT_VERSION 2u
+#define OFFICE_LAYOUT_LIMIT 1000u
+#define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
+#define EVENT_BATCH 16
 
 #define EMPLOYEE_COUNT 8
 #define EMPLOYEE_FRAMES 4
 #define EMPLOYEE_POSES 13
 #define TYPE_FRAME_RATE 6
 #define PROP_FRAME_RATE 3
-/* A seated employee moves up to reach the keyboard. The chair back covers the legs. */
-#define SEATED_RISE 10
+#define WALK_FRAME_RATE 8
+#define IDLE_FRAME_RATE 2
+#define TALK_FRAME_RATE 5
+#define SPEECH_FRAME_RATE 3
+/* The chair back covers the legs of a seated employee. */
 #define CHAIR_RISE 2
 #define ERROR_TEXT_SIZE 20
 #define HIGHLIGHT_ALPHA 0.8f
+#define LINE_ALPHA 0.9f
+#define LINE_WIDTH 2
+/* Position of overhead art above the image of an employee, in room pixels. */
+#define CROWN_RISE 26
+#define BADGE_RISE 24
+#define BADGE_CROWN_RISE 31
+#define BADGE_PULSE_RATE 5.0
+#define BADGE_PULSE 2.0
+/* Stopped employees are dim. */
+static const Color stopped_tint = {120, 120, 140, 255};
 
 typedef enum {
     TEXTURE_ROOM,
@@ -28,6 +50,7 @@ typedef enum {
     TEXTURE_LIGHT,
     TEXTURE_CHAIR,
     TEXTURE_DESK_NUMBERS,
+    TEXTURE_BADGES,
     TEXTURE_PROPS,
     TEXTURE_EMPLOYEES = TEXTURE_PROPS + OFFICE_PROP_KIND_COUNT,
     TEXTURE_COUNT = TEXTURE_EMPLOYEES + EMPLOYEE_COUNT,
@@ -41,6 +64,16 @@ typedef enum {
     ROOM_WALL_BOTTOM,
     ROOM_TILE_COUNT,
 } Room_Tile;
+
+/* Frames of the badge sheet. */
+typedef enum {
+    BADGE_QUESTION,
+    BADGE_ERROR,
+    BADGE_CROWN,
+    BADGE_SPEECH,
+    BADGE_SPEECH_COUNT = 3,
+    BADGE_COUNT = BADGE_SPEECH + BADGE_SPEECH_COUNT,
+} Badge;
 
 /* Rows of an employee sheet. A directional pose has one row per Office_Direction. */
 typedef enum {
@@ -69,6 +102,7 @@ static const Sheet sheets[TEXTURE_COUNT] = {
     [TEXTURE_LIGHT] = {OFFICE_ASSETS "light.png", 96, 96, 1},
     [TEXTURE_CHAIR] = {OFFICE_ASSETS "chair.png", 32, 32, 1},
     [TEXTURE_DESK_NUMBERS] = {OFFICE_ASSETS "desk_numbers.png", 16, 16, OFFICE_DESK_COUNT},
+    [TEXTURE_BADGES] = {OFFICE_ASSETS "badges.png", 32, 32, BADGE_COUNT},
     [TEXTURE_PROPS + OFFICE_DESK] = {OFFICE_ASSETS "desk.png", 96, 64, 3},
     [TEXTURE_PROPS + OFFICE_WHITEBOARD] = {OFFICE_ASSETS "whiteboard.png", 128, 64, 1},
     [TEXTURE_PROPS + OFFICE_SERVER_RACK] = {OFFICE_ASSETS "server_rack.png", 64, 64, 4},
@@ -88,9 +122,12 @@ static const Sheet sheets[TEXTURE_COUNT] = {
 /* This state moves to the next module generation. Textures do not, so a reload reads new art. */
 typedef struct {
     double elapsed;
+    Agent_Namespaces *spaces;
+    Office_Sim sim;
 } Office_State;
 
 static Office_State *state;
+static const char *office_error;
 static Texture2D textures[TEXTURE_COUNT];
 static bool tried_textures;
 static const char *failed_asset;
@@ -104,6 +141,9 @@ static void unload_textures(void) {
 
 __attribute__((destructor)) static void unload(void) {
     unload_textures();
+    if (state == NULL) return;
+    agent_namespaces_destroy(state->spaces);
+    state_writer_stop();
     free(state);
     state = NULL;
 }
@@ -126,15 +166,14 @@ static void load_textures(void) {
 }
 
 /* Draw part of a texture at a position in room pixels. */
-static void draw_part(Office_View view, Texture_Id id, Rectangle source, int x, int y) {
-    Rectangle target = {view.x + x * view.scale, view.y + y * view.scale,
-                        source.width * view.scale, source.height * view.scale};
-    DrawTexturePro(textures[id], source, target, (Vector2){0}, 0, WHITE);
+static void draw_part(Office_View view, Texture_Id id, Rectangle source, int x, int y, Color tint) {
+    Rectangle target = office_view_rectangle(view, (Rectangle){x, y, source.width, source.height});
+    DrawTexturePro(textures[id], source, target, (Vector2){0}, 0, tint);
 }
 
 static void draw_frame(Office_View view, Texture_Id id, int frame, int x, int y) {
     const Sheet *sheet = &sheets[id];
-    draw_part(view, id, (Rectangle){frame * sheet->width, 0, sheet->width, sheet->height}, x, y);
+    draw_part(view, id, (Rectangle){frame * sheet->width, 0, sheet->width, sheet->height}, x, y, WHITE);
 }
 
 static int rug_slice(int offset, int length) {
@@ -148,7 +187,7 @@ static void draw_rug(Office_View view, Texture_Id id, Office_Area area) {
                                 rug_slice(y, area.height) * OFFICE_TILE_SIZE,
                                 OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
             draw_part(view, id, source, (area.x + x) * OFFICE_TILE_SIZE,
-                      (area.y + y) * OFFICE_TILE_SIZE);
+                      (area.y + y) * OFFICE_TILE_SIZE, WHITE);
         }
     }
 }
@@ -170,44 +209,80 @@ static void draw_ground(Office_View view) {
     draw_rug(view, TEXTURE_RUG_LOUNGE, lounge_rug);
 }
 
-static void draw_employee(Office_View view, int employee, int row, int frame, int x, int y) {
-    Rectangle source = {frame * OFFICE_TILE_SIZE, row * OFFICE_TILE_SIZE,
-                        OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
-    draw_part(view, TEXTURE_EMPLOYEES + employee, source, x, y);
-}
-
 static int animation_frame(int rate, int offset, int frames) {
     return (int)fmod(floor(state->elapsed * rate) + offset, frames);
 }
 
+static bool anyone_uses(Office_Place place) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Worker *worker = &state->sim.workers[i];
+        if (worker->info.id && worker->arrived && worker->place == place) return true;
+    }
+    return false;
+}
+
+static bool any_background_job(void) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        if (state->sim.workers[i].info.background_active) return true;
+    return false;
+}
+
 static int prop_frame(const Office_Prop *prop) {
+    int frames = sheets[TEXTURE_PROPS + prop->kind].frames;
     switch (prop->kind) {
     case OFFICE_DESK:
-        // Frame 0 is a dark monitor. The preview employees are all at work.
-        return 1 + animation_frame(PROP_FRAME_RATE, prop->number,
-                                   sheets[TEXTURE_PROPS + OFFICE_DESK].frames - 1);
+        // Frame 0 is a dark monitor. The others show code.
+        return office_worker_seated(&state->sim.workers[prop->number - 1])
+                   ? 1 + animation_frame(PROP_FRAME_RATE, prop->number, frames - 1) : 0;
     case OFFICE_SERVER_RACK:
+        return any_background_job() || anyone_uses(OFFICE_AT_SERVER_RACK) ? animation_frame(PROP_FRAME_RATE, 0, frames) : 0;
+    case OFFICE_PRINTER:
+        // Frame 0 is idle. The others feed a page.
+        return anyone_uses(OFFICE_AT_PRINTER) ? 1 + animation_frame(PROP_FRAME_RATE, 0, frames - 1) : 0;
     case OFFICE_WATER_DISPENSER:
-        return animation_frame(PROP_FRAME_RATE, 0, sheets[TEXTURE_PROPS + prop->kind].frames);
+        return animation_frame(PROP_FRAME_RATE, 0, frames);
     default:
         return 0;
     }
 }
 
-static void draw_desk_details(Office_View view, const Office_Prop *prop) {
-    int index = prop->number - 1;
-    size_t count;
-    Office_Tile seat = office_map_spots(OFFICE_ZONE_DESKS, &count)[index].tile;
-    int x = seat.x * OFFICE_TILE_SIZE, y = seat.y * OFFICE_TILE_SIZE;
-    draw_frame(view, TEXTURE_DESK_NUMBERS, index, prop->base.x * OFFICE_TILE_SIZE + 10,
-               prop->base.y * OFFICE_TILE_SIZE + 9);
-    // Show the full cast until agents drive the employees.
-    draw_employee(view, index, POSE_TYPE, animation_frame(TYPE_FRAME_RATE, index, EMPLOYEE_FRAMES),
-                  x, y - SEATED_RISE);
-    draw_frame(view, TEXTURE_CHAIR, 0, x, y - CHAIR_RISE);
+static void draw_prop(Office_View view, const Office_Prop *prop) {
+    draw_frame(view, TEXTURE_PROPS + prop->kind, prop_frame(prop),
+               prop->sprite.x * OFFICE_TILE_SIZE, prop->sprite.y * OFFICE_TILE_SIZE);
+    if (prop->kind == OFFICE_DESK) {
+        draw_frame(view, TEXTURE_DESK_NUMBERS, prop->number - 1, prop->base.x * OFFICE_TILE_SIZE + 10,
+                   prop->base.y * OFFICE_TILE_SIZE + 9);
+    }
 }
 
-static void draw_props(Office_View view) {
+static void draw_chair(Office_View view, size_t desk) {
+    size_t count;
+    Office_Tile seat = office_map_spots(OFFICE_ZONE_DESKS, &count)[desk].tile;
+    draw_frame(view, TEXTURE_CHAIR, 0, seat.x * OFFICE_TILE_SIZE, seat.y * OFFICE_TILE_SIZE - CHAIR_RISE);
+}
+
+static void draw_worker(Office_View view, size_t desk) {
+    const Office_Worker *worker = &state->sim.workers[desk];
+    int row = POSE_IDLE + worker->facing, rate = IDLE_FRAME_RATE;
+    if (office_worker_walking(worker)) {
+        row = POSE_WALK + worker->facing;
+        rate = WALK_FRAME_RATE;
+    } else if (office_worker_seated(worker) && !worker->info.waiting && (worker->info.busy || worker->work_left > 0)) {
+        row = POSE_TYPE;
+        rate = TYPE_FRAME_RATE;
+    } else if (worker->arrived && (worker->place == OFFICE_AT_AGENT || worker->place == OFFICE_AT_WHITEBOARD)) {
+        row = POSE_TALK + worker->facing;  // At the whiteboard, this pose looks like writing.
+        rate = TALK_FRAME_RATE;
+    }
+    Rectangle source = {animation_frame(rate, (int)desk, EMPLOYEE_FRAMES) * OFFICE_TILE_SIZE, row * OFFICE_TILE_SIZE,
+                        OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
+    Rectangle area = office_worker_area(worker);
+    // Employee images belong to desks, so an agent looks the same after a restart.
+    draw_part(view, TEXTURE_EMPLOYEES + desk, source, area.x, area.y, worker->info.running ? WHITE : stopped_tint);
+    if (office_worker_seated(worker)) draw_chair(view, desk);
+}
+
+static void draw_lights(Office_View view) {
     size_t count;
     const Office_Prop *props = office_map_props(&count);
     for (size_t i = 0; i < count; ++i) {
@@ -218,56 +293,159 @@ static void draw_props(Office_View view) {
                    props[i].base.x * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - light->width) / 2,
                    props[i].base.y * OFFICE_TILE_SIZE + (OFFICE_TILE_SIZE - light->height) / 2);
     }
-    for (size_t i = 0; i < count; ++i) {
-        draw_frame(view, TEXTURE_PROPS + props[i].kind, prop_frame(&props[i]),
-                   props[i].sprite.x * OFFICE_TILE_SIZE, props[i].sprite.y * OFFICE_TILE_SIZE);
-        if (props[i].kind == OFFICE_DESK) draw_desk_details(view, &props[i]);
+}
+
+/* Draw row by row from the back, so that employees walk behind and in front of the props. */
+static void draw_room(Office_View view) {
+    size_t count, seats, next = 0;
+    const Office_Prop *props = office_map_props(&count);
+    const Office_Spot *desks = office_map_spots(OFFICE_ZONE_DESKS, &seats);
+    for (int bottom = 1; bottom <= OFFICE_HEIGHT; ++bottom) {
+        for (; next < count && (props[next].sprite.y + props[next].sprite.height) * OFFICE_TILE_SIZE <= bottom; ++next)
+            draw_prop(view, &props[next]);
+        for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+            if ((desks[i].tile.y + 1) * OFFICE_TILE_SIZE == bottom && !office_worker_seated(&state->sim.workers[i]))
+                draw_chair(view, i);
+        for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+            const Office_Worker *worker = &state->sim.workers[i];
+            if (!worker->info.id) continue;
+            int feet = office_worker_seated(worker) ? (worker->tile.y + 1) * OFFICE_TILE_SIZE
+                                                    : (int)office_worker_area(worker).y + OFFICE_TILE_SIZE;
+            if (feet == bottom) draw_worker(view, i);
+        }
+    }
+}
+
+static void draw_badge(Office_View view, const Office_Worker *worker, int frame, int rise) {
+    Rectangle area = office_worker_area(worker);
+    draw_frame(view, TEXTURE_BADGES, frame, area.x, area.y - rise);
+}
+
+static void draw_badges(Office_View view) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Worker *worker = &state->sim.workers[i];
+        if (!worker->info.id) continue;
+        bool boss = worker->info.parent_id == 0;
+        if (boss) draw_badge(view, worker, BADGE_CROWN, CROWN_RISE);
+        int rise = boss ? BADGE_CROWN_RISE : BADGE_RISE;
+        if (worker->info.waiting || worker->info.failed) {
+            rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
+            draw_badge(view, worker, worker->info.waiting ? BADGE_QUESTION : BADGE_ERROR, rise);
+        } else if (worker->arrived && worker->place == OFFICE_AT_AGENT) {
+            draw_badge(view, worker, BADGE_SPEECH + animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT), rise);
+        }
+    }
+}
+
+static Vector2 worker_center(Office_View view, const Office_Worker *worker) {
+    Rectangle area = office_view_rectangle(view, office_worker_area(worker));
+    return (Vector2){area.x + area.width / 2, area.y + area.height / 2};
+}
+
+/* Show who the hovered agent reports to, and who reports to it. */
+static void draw_hierarchy(Office_View view, const Office_Worker *worker) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Worker *other = &state->sim.workers[i];
+        if (!other->info.id) continue;
+        bool parent = other->info.id == worker->info.parent_id;
+        if (!parent && other->info.parent_id != worker->info.id) continue;
+        DrawLineEx(worker_center(view, worker), worker_center(view, other), LINE_WIDTH * view.scale,
+                   Fade(parent ? clanker_gruber.accent : clanker_gruber.user_accent, LINE_ALPHA));
     }
 }
 
 static void handle_mouse(Office_View view) {
-    Vector2 mouse = GetMousePosition();
+    Vector2 mouse = GetMousePosition(), room;
     const Office_Prop *prop = office_view_prop(view, mouse);
-    if (prop != NULL) {
+    const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
+    if (worker != NULL) {
+        draw_hierarchy(view, worker);
+        DrawRectangleLinesEx(office_view_rectangle(view, office_worker_area(worker)), view.scale,
+                             Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
+    } else if (prop != NULL) {
         DrawRectangleLinesEx(office_view_area(view, prop->sprite), view.scale,
                              Fade(clanker_gruber.accent, HIGHLIGHT_ALPHA));
     }
     Office_Tile tile;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && office_view_tile(view, mouse, &tile)) {
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || !office_view_tile(view, mouse, &tile)) return;
+    if (worker != NULL) {
+        TraceLog(LOG_INFO, "OFFICE: Clicked agent %u", worker->info.id);
+    } else {
         TraceLog(LOG_INFO, "OFFICE: Clicked tile %d,%d: %s %d", tile.x, tile.y,
                  prop != NULL ? office_prop_name(prop->kind) : "Floor",
                  prop != NULL ? prop->number : 0);
     }
 }
 
+static void open_office(void) {
+    const char *folder = getenv(OFFICE_FOLDER_VARIABLE);
+    if (folder == NULL || folder[0] == '\0') {
+        office_error = "Set " OFFICE_FOLDER_VARIABLE " to the folder of the office";
+    } else if ((state = calloc(1, sizeof *state)) == NULL) {
+        office_error = "Office could not allocate its state";
+    } else if ((state->spaces = agent_office_open(OFFICE_RESOURCES, folder)) == NULL) {
+        free(state);
+        state = NULL;
+        office_error = "Office could not open its folder. See the terminal.";
+    }
+    if (office_error != NULL) TraceLog(LOG_ERROR, "OFFICE: %s", office_error);
+}
+
+static void update_agents(float delta_seconds) {
+    agent_namespaces_tick(state->spaces);
+    uint32_t folder = agent_namespaces_at(state->spaces, 0);
+    Agent_Summary agents[OFFICE_DESK_COUNT];
+    size_t count = 0;
+    const Agent_Summary *agent;
+    while (count < OFFICE_DESK_COUNT && (agent = agent_namespaces_agent(state->spaces, folder, count)) != NULL)
+        agents[count++] = *agent;
+    office_sim_sync(&state->sim, agents, count);
+    Agent_Event events[EVENT_BATCH];
+    uint64_t lost;
+    size_t received;
+    while ((received = agent_namespaces_events(state->spaces, folder, events, EVENT_BATCH, &lost)) > 0 || lost > 0) {
+        if (lost > 0) TraceLog(LOG_WARNING, "OFFICE: Missed %llu agent events", (unsigned long long)lost);
+        for (size_t i = 0; i < received; ++i) office_sim_event(&state->sim, &events[i]);
+    }
+    office_sim_update(&state->sim, delta_seconds);
+}
+
+static void draw_error(const char *text) {
+    DrawText(text, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, clanker_gruber.accent);
+}
+
 static void update(float delta_seconds) {
+    if (state == NULL && office_error == NULL) open_office();
+    if (state != NULL) {
+        state->elapsed += delta_seconds;
+        update_agents(delta_seconds);  // Agents continue to work when the art is broken.
+    }
     if (!tried_textures) load_textures();
     if (failed_asset != NULL) {
-        DrawText(TextFormat("Office could not load %s", failed_asset), ERROR_TEXT_SIZE,
-                 ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, clanker_gruber.accent);
+        draw_error(TextFormat("Office could not load %s", failed_asset));
         return;
     }
     if (state == NULL) {
-        state = calloc(1, sizeof *state);
-        if (state == NULL) {
-            TraceLog(LOG_FATAL, "OFFICE: Could not allocate the office state");
-            return;
-        }
+        draw_error(office_error);
+        return;
     }
-    state->elapsed += delta_seconds;
     Office_View view = office_view_fit(GetScreenWidth(), GetScreenHeight());
     draw_ground(view);
-    draw_props(view);
+    draw_lights(view);
+    draw_room(view);
     handle_mouse(view);
+    draw_badges(view);
 }
 
 static void *reload_state(uint32_t *version) {
+    // The writer thread runs code from this module, so it must finish before the module unloads.
+    state_writer_stop();
     *version = OFFICE_STATE_VERSION;
     return state;
 }
 
 static bool adopt_state(void *live, uint32_t version) {
-    if (version != OFFICE_STATE_VERSION) return false;
+    if (state != NULL || version != OFFICE_STATE_VERSION) return false;
     state = live;
     TraceLog(LOG_INFO, "OFFICE: Kept the office state at %.2f seconds", state->elapsed);
     return true;

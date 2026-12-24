@@ -716,6 +716,29 @@ def badge(symbol):
     return c
 
 
+def crown():
+    """Sits on the head of an employee without a boss. The rest of the frame is empty."""
+    c = Canvas(TILE, TILE)
+    c.rect(11, 26, 10, 4, YELLOW)
+    for x in (11, 15, 19):
+        c.rect(x, 23, 2, 3, YELLOW)
+    c.rect(11, 29, 10, 1, WOOD_LIGHT)
+    c.rect(15, 26, 2, 2, RED)
+    c.outline()
+    return c
+
+
+def speech(dots):
+    c = Canvas(TILE, TILE)
+    c.rounded(4, 6, 24, 15, WHITE)
+    c.rect(13, 21, 5, 2, WHITE)
+    c.rect(14, 23, 2, 2, WHITE)
+    for dot in range(dots):
+        c.rect(9 + dot * 6, 12, 3, 3, DARK)
+    c.outline()
+    return c
+
+
 def assets():
     result = {
         "room.png": room_tiles(),
@@ -736,7 +759,7 @@ def assets():
         "light.png": light(),
         "sofa.png": sofa(),
         "coffee_table.png": coffee_table(),
-        "badges.png": sheet([badge("?"), badge("!")]),
+        "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3))]),
     }
     for index, employee in enumerate(EMPLOYEES, 1):
         result[f"employee_{index}.png"] = employee_sheet(employee)

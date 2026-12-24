@@ -1,12 +1,15 @@
 # Office
 
-Office is a pixel-art room that will show agents at work. It is a hot-reload
-module in `modules/office/`. This version draws the room and a preview of the
-eight employees at their desks. The employees are not connected to agents yet.
+Office is a pixel-art room that shows agents at work. It is a hot-reload module
+in `modules/office/`. Each employee in the room is one agent of the folder.
+There is no window to hire agents yet, so a new office is empty.
 
 ```fish
-nix develop --command make run-office
+nix develop --command make run-office OFFICE_FOLDER=/path/to/project
 ```
+
+The default folder is this repository. The module reads the folder from
+`CLANKER_OFFICE_FOLDER`. It shows an error if the variable is not set.
 
 `make office-register` prints the registration command for a loader that
 already runs.
@@ -19,7 +22,40 @@ smaller than 960 x 512 shows the center of the room at 1x.
 
 `office_map.c` is the source for the prop positions, the blocked tiles, and
 the spots where agents stand or sit. It also converts screen points to tiles
-and props. Hover a prop to highlight it. Click to log the tile and prop.
+and props. Hover a prop or an employee to highlight it. Click to log it.
+
+## What the employees do
+
+An agent never moves its employee. `office_sim.c` finds the place from the state
+of the agent and from its tool calls. It works in the same way for all harnesses.
+
+| Agent | Employee |
+| --- | --- |
+| Works, has an open question, or waits for a background job | Sits at its desk with the monitor on |
+| Idle or stopped | Stands in the lounge. A stopped employee is dim. |
+| Uses a to-do tool | Goes to the whiteboard |
+| Sends a message | Goes to the other employee and talks |
+| Uses a background job tool | Goes to the server rack |
+| Presents a file | Goes to the printer |
+
+The last four are errands. An employee does its errands in order, then goes to
+its desk or to the lounge. Many calls of the same kind in a row are one errand.
+An employee keeps the current errand and the three newest ones. If all spots of
+a place are taken, it waits at its desk or in the lounge. The lights of the
+server rack blink while a background job runs.
+
+A crown shows an agent that reports to nobody. A `?` means that the agent asks
+you a question. A `!` means that its CLI failed. Hover an employee to see lines
+to its boss (yellow) and to the agents that report to it (purple).
+
+The room has eight desks, so an office has at most eight agents. An agent keeps
+its desk, and so its look, until it is deleted. `desk` in an `AGENT_CREATE`
+request selects a free desk. Zero takes the first one.
+
+A reload keeps the agents, their turns, and their positions. Change
+`OFFICE_LAYOUT_VERSION` in `office.c` when you change `Office_State` or
+`Office_Sim`. The old module then refuses the reload and continues to run.
+Restart the loader to use the new one.
 
 ## Art
 
@@ -96,11 +132,13 @@ only what happened.
 ## Test
 
 ```fish
-python3 tests/test_office_room.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_room.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 ```
 
-The first test checks the room. The second test checks the agent functions.
+The first test checks the room. The second one checks the agent functions. The
+third one checks what the employees do, with fake CLIs of all five harnesses.
 
-For the room test, set `OFFICE_SCREENSHOT_DIR` to a folder to save 1x and 2x screenshots. This
-needs ImageMagick.
+To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
+`OFFICE_SIM_SCREENSHOT_DIR` for the third test. This needs ImageMagick.

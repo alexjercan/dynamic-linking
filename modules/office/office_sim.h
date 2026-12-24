@@ -1,0 +1,60 @@
+#ifndef OFFICE_SIM_H
+#define OFFICE_SIM_H
+
+#include "../agent/agent_manager.h"
+#include "office_map.h"
+
+#define OFFICE_ERRAND_LIMIT 4
+
+/* Where a worker is or wants to be. The agent never chooses this: it follows from what the agent does. */
+typedef enum {
+    OFFICE_AT_DESK,        // Has a turn, a question for the user, or a background job.
+    OFFICE_AT_LOUNGE,      // Idle or stopped.
+    OFFICE_AT_WHITEBOARD,  // Used a to-do tool.
+    OFFICE_AT_SERVER_RACK, // Used a background job tool.
+    OFFICE_AT_PRINTER,     // Presented a file.
+    OFFICE_AT_AGENT,       // Sent a message to another agent.
+    OFFICE_PLACE_COUNT,
+} Office_Place;
+
+/* A short visit. Errands run in order, before the worker goes to its desk or to the lounge. */
+typedef struct {
+    Office_Place place;
+    uint32_t target;  // Agent ID for OFFICE_AT_AGENT.
+    int spot;         // Claimed spot of the zone, or -1.
+    float left;       // Seconds to stay after the arrival.
+    float age;        // Seconds since this errand became the current one.
+} Office_Errand;
+
+typedef struct {
+    Agent_Summary info;  // From the last sync. A zero ID means that the desk is free.
+    Office_Tile tile;    // The tile that the worker stands on or walks to.
+    Office_Direction facing;
+    float offset;        // Pixels left to walk to tile. Zero means standing.
+    Office_Place place;  // The current goal.
+    bool arrived;        // Uses place.
+    float work_left;     // Seconds to stay at the desk after a turn, so that short turns are visible.
+    Office_Errand errands[OFFICE_ERRAND_LIMIT];
+    size_t errand_count;
+} Office_Worker;
+
+/* Plain data. It moves to the next module generation as it is. */
+typedef struct {
+    Office_Worker workers[OFFICE_DESK_COUNT];  // Worker i has desk i + 1.
+    bool opened;  // Later agents walk in through the door.
+} Office_Sim;
+
+/* Take the current agents. New ones get a worker and missing ones disappear. */
+void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count);
+void office_sim_event(Office_Sim *sim, const Agent_Event *event);
+void office_sim_update(Office_Sim *sim, float seconds);
+
+const Office_Worker *office_sim_worker(const Office_Sim *sim, uint32_t agent);
+/* The front worker at a point in room pixels, or NULL. */
+const Office_Worker *office_sim_at(const Office_Sim *sim, Vector2 room);
+/* The image of a worker in room pixels. Use office_view_rectangle for the screen. */
+Rectangle office_worker_area(const Office_Worker *worker);
+bool office_worker_seated(const Office_Worker *worker);
+bool office_worker_walking(const Office_Worker *worker);
+
+#endif

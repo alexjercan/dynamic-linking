@@ -122,10 +122,15 @@ Office_View office_view_fit(int screen_width, int screen_height) {
     };
 }
 
+Rectangle office_view_rectangle(Office_View view, Rectangle room) {
+    return (Rectangle){view.x + room.x * view.scale, view.y + room.y * view.scale,
+                       room.width * view.scale, room.height * view.scale};
+}
+
 Rectangle office_view_area(Office_View view, Office_Area area) {
-    int size = OFFICE_TILE_SIZE * view.scale;
-    return (Rectangle){view.x + area.x * size, view.y + area.y * size,
-                       area.width * size, area.height * size};
+    return office_view_rectangle(view, (Rectangle){
+        area.x * OFFICE_TILE_SIZE, area.y * OFFICE_TILE_SIZE,
+        area.width * OFFICE_TILE_SIZE, area.height * OFFICE_TILE_SIZE});
 }
 
 bool office_view_point(Office_View view, Vector2 screen, Vector2 *room) {

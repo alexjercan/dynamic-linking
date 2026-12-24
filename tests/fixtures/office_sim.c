@@ -1,0 +1,201 @@
+/* Check the Office simulation without a window: walking, places, errands, and conversations. */
+#include "office_sim.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(condition) \
+    do { \
+        if (!(condition)) { \
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+            exit(EXIT_FAILURE); \
+        } \
+    } while (0)
+#define FRAME (1.0f / 60)
+#define SECONDS(count) ((int)((count) * 60))
+
+static Agent_Summary agents[OFFICE_DESK_COUNT];
+static size_t agent_count;
+static Office_Sim sim;
+
+static const Office_Worker *worker(uint32_t id) {
+    const Office_Worker *found = office_sim_worker(&sim, id);
+    CHECK(found);
+    return found;
+}
+
+static bool seat(Office_Tile tile, size_t except) {
+    size_t count;
+    const Office_Spot *seats = office_map_spots(OFFICE_ZONE_DESKS, &count);
+    for (size_t i = 0; i < count; ++i)
+        if (i != except && seats[i].tile.x == tile.x && seats[i].tile.y == tile.y) return true;
+    return false;
+}
+
+/* Advance one frame. Nobody may jump, stand on a prop, or cross the chair of another desk. */
+static void frame(void) {
+    Rectangle before[OFFICE_DESK_COUNT];
+    bool seated[OFFICE_DESK_COUNT];
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        before[i] = office_worker_area(&sim.workers[i]);
+        seated[i] = office_worker_seated(&sim.workers[i]);
+    }
+    office_sim_sync(&sim, agents, agent_count);
+    office_sim_update(&sim, FRAME);
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Worker *now = &sim.workers[i];
+        if (!now->info.id) continue;
+        CHECK(office_map_walkable(now->tile));
+        CHECK(!seat(now->tile, i));
+        Rectangle area = office_worker_area(now);
+        if (seated[i] || office_worker_seated(now)) continue;  // Sitting down moves the image.
+        CHECK(abs((int)(area.x - before[i].x)) + abs((int)(area.y - before[i].y)) <= 5);
+    }
+}
+
+static void run(int frames) {
+    while (frames-- > 0) frame();
+}
+
+static bool at(uint32_t id, Office_Place place) {
+    return worker(id)->arrived && worker(id)->place == place;
+}
+
+static void expect(uint32_t id, Office_Place place, int seconds) {
+    for (int i = 0; i < SECONDS(seconds) && !at(id, place); ++i) frame();
+    CHECK(at(id, place));
+}
+
+static void event(Agent_Event_Kind kind, uint32_t agent, uint32_t target) {
+    office_sim_event(&sim, &(Agent_Event){.kind = kind, .agent = agent, .target = target});
+}
+
+static bool beside(const Office_Worker *a, const Office_Worker *b) {
+    return abs(a->tile.x - b->tile.x) + abs(a->tile.y - b->tile.y) == 1;
+}
+
+static void hire(uint32_t id, uint32_t desk) {
+    CHECK(agent_count < OFFICE_DESK_COUNT);
+    agents[agent_count++] = (Agent_Summary){.id = id, .desk = desk, .running = 1};
+    office_sim_sync(&sim, agents, agent_count);
+}
+
+int main(void) {
+    office_sim_sync(&sim, agents, 0);
+    hire(11, 1);
+    CHECK(worker(11)->tile.y == OFFICE_WALL_ROWS && !worker(11)->arrived);  // Walks in through the door.
+    expect(11, OFFICE_AT_LOUNGE, 15);
+
+    // A turn of one frame is still visible at the desk. A turn keeps the worker there.
+    agents[0].busy = 1;
+    frame();
+    agents[0].busy = 0;
+    expect(11, OFFICE_AT_DESK, 15);
+    CHECK(office_worker_seated(worker(11)) && worker(11)->facing == OFFICE_UP);
+    expect(11, OFFICE_AT_LOUNGE, 20);
+    agents[0].busy = 1;
+    expect(11, OFFICE_AT_DESK, 15);
+    run(SECONDS(10));
+    CHECK(at(11, OFFICE_AT_DESK));
+
+    // Errands interrupt the desk, run in order, and repeated calls make one visit.
+    for (int i = 0; i < 20; ++i) event(AGENT_EVENT_TODO, 11, 0);
+    event(AGENT_EVENT_BACKGROUND, 11, 0);
+    event(AGENT_EVENT_ATTACH_PREVIEW, 11, 0);
+    CHECK(worker(11)->errand_count == 3);
+    expect(11, OFFICE_AT_WHITEBOARD, 15);
+    expect(11, OFFICE_AT_SERVER_RACK, 15);
+    expect(11, OFFICE_AT_PRINTER, 15);
+    expect(11, OFFICE_AT_DESK, 15);
+    CHECK(worker(11)->errand_count == 0);
+
+    // Too many errands: the current one and the newest ones stay.
+    for (int i = 0; i < 3; ++i) {
+        event(AGENT_EVENT_TODO, 11, 0);
+        event(AGENT_EVENT_BACKGROUND, 11, 0);
+    }
+    event(AGENT_EVENT_ATTACH_PREVIEW, 11, 0);
+    CHECK(worker(11)->errand_count == OFFICE_ERRAND_LIMIT && worker(11)->errands[0].place == OFFICE_AT_WHITEBOARD);
+    CHECK(worker(11)->errands[OFFICE_ERRAND_LIMIT - 1].place == OFFICE_AT_PRINTER);
+    expect(11, OFFICE_AT_PRINTER, 60);
+    expect(11, OFFICE_AT_DESK, 15);
+
+    // A question and a background job also belong to the desk.
+    agents[0].busy = 0;
+    agents[0].waiting = 1;
+    run(SECONDS(10));
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].waiting = 0;
+    agents[0].background_active = 1;
+    run(SECONDS(10));
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].background_active = 0;
+
+    // Talk to someone who sits, and to someone who stands. The listener faces the speaker.
+    hire(12, 8);
+    agents[1].busy = 1;
+    expect(12, OFFICE_AT_DESK, 20);
+    expect(11, OFFICE_AT_LOUNGE, 20);
+    event(AGENT_EVENT_PEER_MSG, 11, 12);
+    expect(11, OFFICE_AT_AGENT, 20);
+    CHECK(beside(worker(11), worker(12)) && at(12, OFFICE_AT_DESK) && worker(12)->facing == OFFICE_UP);
+    expect(11, OFFICE_AT_LOUNGE, 20);
+    event(AGENT_EVENT_PEER_MSG, 12, 11);
+    expect(12, OFFICE_AT_AGENT, 20);
+    frame();
+    CHECK(beside(worker(11), worker(12)));
+    CHECK(worker(11)->facing != worker(12)->facing);
+    expect(12, OFFICE_AT_DESK, 20);
+
+    // Two workers that look for each other meet.
+    event(AGENT_EVENT_PEER_MSG, 11, 12);
+    event(AGENT_EVENT_PEER_MSG, 12, 11);
+    for (int i = 0; i < SECONDS(20) && !(at(11, OFFICE_AT_AGENT) && at(12, OFFICE_AT_AGENT)); ++i) frame();
+    CHECK(at(11, OFFICE_AT_AGENT) && at(12, OFFICE_AT_AGENT) && beside(worker(11), worker(12)));
+
+    // A message to a fired agent ends. Its desk is free again, and the other one keeps its desk.
+    agent_count = 1;
+    run(1);
+    CHECK(!office_sim_worker(&sim, 12) && !sim.workers[7].info.id && !worker(11)->errand_count);
+
+    // Full house: a full zone lets everybody in turn by turn, and all idle workers have their own spot.
+    for (uint32_t desk = 2; desk <= OFFICE_DESK_COUNT; ++desk) hire(20 + desk, desk);
+    frame();
+    bool printed[OFFICE_DESK_COUNT] = {0};
+    for (size_t i = 0; i < agent_count; ++i) event(AGENT_EVENT_ATTACH_PREVIEW, agents[i].id, 0);
+    for (int i = 0; i < SECONDS(60); ++i) {
+        frame();
+        size_t users = 0;
+        for (size_t j = 0; j < agent_count; ++j) {
+            if (!at(agents[j].id, OFFICE_AT_PRINTER)) continue;
+            printed[j] = true;
+            ++users;
+        }
+        CHECK(users <= 2);
+    }
+    for (size_t i = 0; i < agent_count; ++i) {
+        CHECK(printed[i] && at(agents[i].id, OFFICE_AT_LOUNGE));
+        for (size_t j = 0; j < i; ++j) CHECK(!(worker(agents[i].id)->tile.x == worker(agents[j].id)->tile.x &&
+                                               worker(agents[i].id)->tile.y == worker(agents[j].id)->tile.y));
+    }
+
+    // Everybody talks to the same worker, more than there are tiles beside it at a time.
+    for (size_t i = 1; i < agent_count; ++i) event(AGENT_EVENT_PEER_MSG, agents[i].id, agents[0].id);
+    run(SECONDS(60));
+    for (size_t i = 0; i < agent_count; ++i) CHECK(at(agents[i].id, OFFICE_AT_LOUNGE) && !worker(agents[i].id)->errand_count);
+
+    // The point test finds the image of a worker, also above its tile when it sits.
+    agents[0].busy = 1;
+    expect(11, OFFICE_AT_DESK, 20);
+    Rectangle area = office_worker_area(worker(11));
+    CHECK(office_sim_at(&sim, (Vector2){area.x + 1, area.y + 1}) == worker(11));
+    CHECK(area.y < worker(11)->tile.y * OFFICE_TILE_SIZE);
+    CHECK(!office_sim_at(&sim, (Vector2){1, 1}));
+
+    // The first agents of a session are already in the room.
+    sim = (Office_Sim){0};
+    office_sim_sync(&sim, agents, agent_count);
+    frame();
+    CHECK(at(22, OFFICE_AT_LOUNGE));
+    return EXIT_SUCCESS;
+}

@@ -42,7 +42,8 @@ def test_map(work):
 
 def test_window(work, display):
     env = os.environ | {"DISPLAY": f":{display}", "XDG_SESSION_TYPE": "x11",
-                        "LIBGL_ALWAYS_SOFTWARE": "1"}
+                        "LIBGL_ALWAYS_SOFTWARE": "1", "CLANKER_OFFICE_FOLDER": str(work),
+                        "XDG_STATE_HOME": str(work / "state")}
     env.pop("WAYLAND_DISPLAY", None)
     register = subprocess.check_output(["make", "-s", "office-register"], cwd=work, text=True)
     log = work / "app.log"
@@ -120,8 +121,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="clanker-office-room-") as temp:
         work = Path(temp)
         copy_loader(work)
-        shutil.copytree(ROOT / "modules/office", work / "modules/office")
-        shutil.copytree(ROOT / "assets/office", work / "assets/office")
+        for folder in ("modules/agent", "modules/office", "assets/office", "assets/skills", "assets/prompts"):
+            shutil.copytree(ROOT / folder, work / folder)
         test_assets(work)
         test_map(work)
         subprocess.run(["make", "build/linker"], cwd=work, check=True)
