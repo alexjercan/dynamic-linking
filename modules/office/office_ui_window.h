@@ -19,7 +19,7 @@ typedef struct {
     bool accept;  // This frame takes input.
 } Office_Window;
 
-typedef enum { OFFICE_BUTTON_PLAIN, OFFICE_BUTTON_PRIMARY, OFFICE_BUTTON_DANGER } Office_Button_Kind;
+typedef enum { OFFICE_BUTTON_PLAIN, OFFICE_BUTTON_PRIMARY, OFFICE_BUTTON_DANGER, OFFICE_BUTTON_DANGER_SOLID } Office_Button_Kind;
 
 /* What the last frame showed, for tests. */
 typedef struct {

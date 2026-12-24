@@ -8,7 +8,6 @@
 #include <string.h>
 
 #define APP_STATE_DIRECTORY "clanker"
-#define OFFICE_STATE_DIRECTORY "clanker-office"
 #define WORKSPACE_KEY_SIZE (2 * SHA256_DIGEST_LENGTH + 1)
 #define WORKSPACE_LOCK "agents.lock"
 #define WORKSPACE_STATE "agents.json"
@@ -32,20 +31,24 @@ static bool workspace_key(const char *cwd, char key[WORKSPACE_KEY_SIZE]) {
     return true;
 }
 
-static bool open_folder(Agent_Workspace *workspace, const char *app, const char *cwd) {
+static bool open_folder(Agent_Workspace *workspace, const char *app, const char *cwd, const char *lock) {
     *workspace = (Agent_Workspace){0};
     char key[WORKSPACE_KEY_SIZE];
     if (!workspace_key(cwd, key)) return false;
-    workspace->state = platform_state_open(app, key, WORKSPACE_LOCK);
+    workspace->state = platform_state_open(app, key, lock);
     return workspace->state != NULL;
 }
 
 bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd) {
-    return open_folder(workspace, APP_STATE_DIRECTORY, cwd);
+    return open_folder(workspace, APP_STATE_DIRECTORY, cwd, WORKSPACE_LOCK);
 }
 
 bool agent_office_workspace_open(Agent_Workspace *workspace, const char *cwd) {
-    return open_folder(workspace, OFFICE_STATE_DIRECTORY, cwd);
+    return open_folder(workspace, AGENT_OFFICE_STATE_DIRECTORY, cwd, WORKSPACE_LOCK);
+}
+
+bool agent_office_workspace_view(Agent_Workspace *workspace, const char *cwd) {
+    return open_folder(workspace, AGENT_OFFICE_STATE_DIRECTORY, cwd, NULL);
 }
 
 bool agent_overseer_workspace_open(Agent_Workspace *workspace, char *cwd, size_t capacity) {

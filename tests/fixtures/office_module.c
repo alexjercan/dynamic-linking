@@ -198,6 +198,20 @@ static void write_props(FILE *output) {
     json_object_put(json);
 }
 
+/* The building directory behind the door. Its controls are in "props". */
+static void write_directory(FILE *output) {
+    Office_Folder_Info directory = office_folder_info();
+    struct json_object *json = json_object_new_object();
+    json_object_object_add(json, "open", json_object_new_boolean(office_folder_is_open()));
+    json_object_object_add(json, "path", json_object_new_string(directory.path));
+    json_object_object_add(json, "notice", json_object_new_string(directory.notice ? directory.notice : ""));
+    json_object_object_add(json, "recent", json_object_new_int64((int64_t)directory.recent_count));
+    json_object_object_add(json, "confirms", json_object_new_boolean(directory.confirms));
+    json_object_object_add(json, "current", json_object_new_string(open_path()));
+    fprintf(output, "\"directory\":%s,", json_object_to_json_string(json));
+    json_object_put(json);
+}
+
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
@@ -211,6 +225,7 @@ static void write_sim(void) {
     write_monitor(output);
     write_settings(output);
     write_props(output);
+    write_directory(output);
     fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {

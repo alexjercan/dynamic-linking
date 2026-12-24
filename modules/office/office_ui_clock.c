@@ -43,10 +43,10 @@ const Office_Clock_Info *office_clock_info(void) {
     return &info;
 }
 
-const char *office_clock_restore_theme(const Agent_Namespaces *spaces) {
-    char *text;
-    size_t size;
-    if (!agent_office_theme_load(spaces, &text, &size)) return READ_ERROR;
+/* Frees text. */
+static const char *select_saved(bool loaded, char *text, size_t size) {
+    office_theme_select(OFFICE_THEME_DEFAULT);  // The office before this one can have another theme.
+    if (!loaded) return READ_ERROR;
     if (text == NULL) return NULL;  // A new office has the default theme.
     char id[OFFICE_THEME_ID_CAP];
     int length = snprintf(id, sizeof id, "%.*s", (int)(size < sizeof id ? size : sizeof id), text);
@@ -55,6 +55,20 @@ const char *office_clock_restore_theme(const Agent_Namespaces *spaces) {
     snprintf(missing, sizeof missing, "The theme %s does not exist. Select another one.", id);
     TraceLog(LOG_ERROR, "OFFICE: %s", missing);
     return missing;
+}
+
+const char *office_clock_restore_theme(const Agent_Namespaces *spaces) {
+    char *text;
+    size_t size;
+    bool loaded = agent_office_theme_load(spaces, &text, &size);
+    return select_saved(loaded, text, size);
+}
+
+const char *office_clock_preview_theme(const char *folder) {
+    char *text;
+    size_t size;
+    bool loaded = agent_office_theme_peek(folder, &text, &size);
+    return select_saved(loaded, text, size);
 }
 
 static void choose(Agent_Namespaces *spaces, size_t index) {

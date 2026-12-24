@@ -15,6 +15,8 @@ bool office_clock_is_open(void);
 void office_clock_update(const Office_UI *ui, Agent_Namespaces *spaces);
 /* Select the saved theme. Returns NULL, or an error that must be shown. */
 const char *office_clock_restore_theme(const Agent_Namespaces *spaces);
+/* The same for the office of a folder that is not open. */
+const char *office_clock_preview_theme(const char *folder);
 
 /* What the last frame showed, for tests. */
 typedef struct {

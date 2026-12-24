@@ -2830,6 +2830,16 @@ bool agent_office_theme_load(const Agent_Namespaces *spaces, char **text, size_t
     return state && state_writer_read(state, OFFICE_THEME_FILE, text, size, OFFICE_THEME_FILE_LIMIT);
 }
 
+bool agent_office_theme_peek(const char *folder, char **text, size_t *size) {
+    *text = NULL;
+    *size = 0;
+    Agent_Workspace workspace;
+    if (!agent_office_workspace_view(&workspace, folder)) return false;
+    bool ok = platform_state_read(workspace.state, OFFICE_THEME_FILE, text, size, OFFICE_THEME_FILE_LIMIT);
+    platform_state_close(workspace.state);
+    return ok;
+}
+
 bool agent_office_theme_save(const Agent_Namespaces *spaces, const char *text, size_t size) {
     Platform_State *state = office_state(spaces);
     return state && state_writer_replace(state, OFFICE_THEME_FILE, OFFICE_THEME_TEMP, text, size);

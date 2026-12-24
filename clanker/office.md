@@ -19,15 +19,9 @@ install it under `PREFIX`. Use `nix build .#office` to build the Nix package
 or `make office-appimage` to build `build/Office.AppImage`.
 See [packaging](packaging.md) for the install layout.
 
-Without a folder, the program first shows a window to choose one. It starts in
-the current folder and hides folders whose names start with a dot.
-
-| Control | Action |
-| --- | --- |
-| Up, Down, mouse wheel | Move in the list |
-| Right, or click a folder | Go into the folder |
-| Backspace, or **Up** | Go to the parent folder |
-| Enter, or **Open office here** | Open the office in the folder at the top of the window |
+Without a folder, for example from an application launcher, the program first
+shows the [building directory](#building-directory). It never opens an office on
+its own. The last office is selected, so Enter opens it.
 
 Escape does not close the program. Close its window.
 
@@ -58,6 +52,39 @@ and props.
 
 A plate on the monitor of each taken desk shows the name of its agent. A name
 longer than 16 characters is cut.
+
+## Building directory
+
+Click the door to go to another office. The building directory has the recent
+offices on the left and the folders of the disk on the right. The path field has
+the choice: a recent office, a folder that you go into, or a path that you type.
+
+| Control | Action |
+| --- | --- |
+| Click a recent office | Select it |
+| Click a folder, or Right | Go into the folder |
+| **Up**, or Backspace | Go to the parent folder |
+| Up, Down, mouse wheel | Move in the list |
+| Tab | Change the list that has the keys. Its title is bright. |
+| Enter, or **Enter Office** | Open the office in the path field |
+| **Evict...** | Take the selected office out of the list, after a question |
+| Escape, **X**, or a click outside | Stay in the open office. At the start of the program there is none, so these do nothing. |
+
+When you enter another office, the Office saves the unsent text of the open one
+and stops its agents. Then the room shows the new office with its agents. If the
+new office cannot open, the old one stays open and the window shows the error. If
+you enter the folder that is already open, only the window closes.
+
+**Evict...** changes only the list. It does not delete the folder, the agents, or
+their chats. Enter the folder again to get everything back.
+
+The list is in `$XDG_STATE_HOME/clanker-office/recent.json`, newest first, with at
+most 32 folders. The newest one has the highest floor number. If the file is not
+valid, the window shows an error and the Office does not change the file.
+`office_recent.c` reads and writes it, and `office_ui_folder.c` is the window. The
+folder list hides names that start with a dot.
+
+At the start of the program, the window has the theme of the last office.
 
 ## Settings and themes
 
@@ -157,7 +184,7 @@ window. `office_tooltip.c` writes the text.
 | Desk | The agent, its state, its current to-do, its jobs, and its context use |
 | Server rack | Background jobs of all agents, active ones first |
 | Employee | Name, state, boss, harness, model, and thinking level |
-| Printer, clock | What a click opens |
+| Printer, clock, door | What a click opens |
 | Coffee table | How many agents answered in the last meeting, and what a click opens |
 | Other prop | Name |
 
@@ -446,6 +473,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_results.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_coffee.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_directory.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
@@ -457,8 +485,9 @@ names on the desks. The seventh one checks the tool cards, the to-do tickets, an
 the memos in every theme. The eighth one checks the cards of agents, files, and
 jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
 whiteboard, the printer, and the server rack. The tenth one checks
-the coffee table with all harnesses. The last one checks the installed
-standalone program, its folder window, and the status bar of `make run-office`.
+the coffee table with all harnesses. The eleventh one checks the building
+directory. The last one checks the installed
+standalone program, its start window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last nine tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last ten tests. This needs ImageMagick.

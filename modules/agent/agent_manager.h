@@ -305,6 +305,8 @@ bool agent_namespaces_draft_load(const Agent_Namespaces *spaces, uint32_t ns, ui
 bool agent_namespaces_draft_save(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *text, size_t size);
 /* ID of the color theme of an Office. A missing one loads as NULL. */
 bool agent_office_theme_load(const Agent_Namespaces *spaces, char **text, size_t *size);
+/* The same for the office of a folder that is not open here. */
+bool agent_office_theme_peek(const char *folder, char **text, size_t *size);
 bool agent_office_theme_save(const Agent_Namespaces *spaces, const char *text, size_t size);
 bool agent_namespaces_request(Agent_Namespaces *spaces, const Agent_Request *request,
                               Agent_Reply *reply, Aids_String_Builder *history);

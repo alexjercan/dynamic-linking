@@ -62,6 +62,7 @@ static bool draw_button(const Office_Window *window, const char *label, const ch
         [OFFICE_BUTTON_PLAIN] = {theme->button, theme->button_border, theme->text},
         [OFFICE_BUTTON_PRIMARY] = {theme->primary, theme->primary_border, theme->primary_text},
         [OFFICE_BUTTON_DANGER] = {theme->danger, theme->danger_border, theme->danger_text},
+        [OFFICE_BUTTON_DANGER_SOLID] = {theme->danger_solid, theme->danger_border, theme->primary_text},
     }, *look = &looks[enabled ? kind : OFFICE_BUTTON_PLAIN];
     int b = window->ui->border, width = office_ui_columns(label) * window->ui->editing.cell_width;
     Color fill = look->fill, text = enabled ? look->text : theme->button_border;

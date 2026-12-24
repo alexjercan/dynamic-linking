@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +18,7 @@ from test_workspace import CONFIGS
 
 WIDTH, HEIGHT = 960, 512
 DESK_1 = (80, 180)
+DOOR = (512, 32)
 
 
 class App:
@@ -48,6 +50,11 @@ class App:
     def size(self):
         return len(self.log.read_text(errors="replace"))
 
+    def colors(self):
+        """All colors on the screen, with their counts."""
+        return subprocess.run(["magick", "import", "-window", self.window, "-depth", "8", "-format", "%c", "histogram:info:-"],
+                              env=self.env, check=True, capture_output=True, text=True, timeout=20).stdout
+
     def screenshot(self, name):
         directory = os.environ.get(SCREENSHOT_ENV)
         if directory:
@@ -57,8 +64,8 @@ class App:
 
 
 @contextmanager
-def run(command, cwd, env, title):
-    log = Path(env["XDG_STATE_HOME"]).parent / "app.log"
+def run(command, cwd, env, title, log="app.log"):
+    log = Path(env["XDG_STATE_HOME"]).parent / log
     with log.open("wb") as output, subprocess.Popen(
         command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True,
     ) as process:
@@ -121,22 +128,50 @@ def test_folder(app, work, env, sleeper):
 
 
 def test_choose(app, work, env):
+    """Without a folder, the program shows the directory, and it never opens an office on its own."""
+    env = env | {"XDG_STATE_HOME": str(work.parent / "state-choose")}
+    recent = Path(env["XDG_STATE_HOME"]) / "clanker-office/recent.json"
     places = work.parent / "places"
+    alpha, beta = places / "alpha", places / "beta"
     for name in ("alpha", "beta/inner", ".hidden"):
         (places / name).mkdir(parents=True)
+    # The first start has no recent office, so the list starts at the current folder.
     with run([app], places, env, "Office") as office:
         office.xdo("sleep", "0.5")
-        office.screenshot("app-folder.png")
+        office.screenshot("app-first.png")
+        office.key("Escape")  # There is no way out.
+        for key in ("Down", "Down", "Right", "Down", "Right", "BackSpace"):  # beta, inner, beta. The list hides .hidden.
+            office.key(key)
         assert not state_folder(env, places).exists(), "A folder opened before the choice"
-        office.key("Down")   # beta. The list hides .hidden.
-        office.key("Right")
-        office.key("Right")  # inner
-        office.key("BackSpace")
         office.key("Return")
         until(lambda: office.find("beta - Office"), "title with the folder", timeout=20)
         office.expect("OFFICE: Loaded")
-        assert state_folder(env, places / "beta").is_dir()
-        assert not state_folder(env, places / "beta/inner").exists()
+        assert state_folder(env, beta).is_dir()
+        assert not state_folder(env, beta / "inner").exists()
+    with run([app, alpha], work, env, "alpha - Office") as office:
+        office.expect("OFFICE: Loaded")
+        assert json.loads(recent.read_text()) == {"folders": [str(alpha), str(beta)]}
+        # The door goes to the other office. The first one is free then.
+        office.click(DOOR)
+        office.key("Down")
+        office.key("Return")
+        until(lambda: office.find("beta - Office"), "title after the switch", timeout=20)
+        with run([app, alpha], work, env, "alpha - Office", log="second.log"):
+            pass
+    # The directory starts at the last office, with its theme.
+    for theme in ("warm-amber", "phosphor-green", "retro-90s"):
+        saved = state_folder(env, alpha) / "theme"
+        saved.touch(mode=0o600)
+        saved.write_text(theme)
+        with run([app], places, env, "Office") as office:
+            office.xdo("sleep", "0.5")
+            office.screenshot(f"app-start-{theme}.png")
+            colors = json.loads((ROOT / f"assets/office/themes/{theme}.json").read_text())["colors"]
+            assert colors["casing"].upper() in office.colors(), theme
+            assert "OFFICE: Opened" not in office.log.read_text(errors="replace")
+            if theme == "retro-90s":
+                office.key("Return")
+                until(lambda: office.find("alpha - Office"), "last office", timeout=20)
 
 
 def test_run_office(work, env):

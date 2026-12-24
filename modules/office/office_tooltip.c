@@ -186,6 +186,10 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
         if (office_coffee_status()) line(tooltip, office_theme()->text, "%s", office_coffee_status());
         line(tooltip, office_theme()->muted, "Click for a retro, an all-hands, or a coffee break");
         break;
+    case OFFICE_DOOR:
+        line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
+        line(tooltip, office_theme()->muted, "Click to switch to another office");
+        break;
     case OFFICE_PRINTER:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
         line(tooltip, office_theme()->muted, "Click for the files of all agents");

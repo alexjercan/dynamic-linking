@@ -8,7 +8,7 @@
 
 /* Open the office of a folder. Returns false and writes to the terminal on failure. */
 CLANKER_MODULE_API bool clanker_office_start(const char *folder);
-/* Let the user choose the folder in the window. folder is an absolute path where the list starts. */
+/* Show the building directory. It starts at the last office, or at folder, an absolute path, if there is none. */
 CLANKER_MODULE_API void clanker_office_choose(const char *folder);
 /* Save everything and stop the agents before the window closes. */
 CLANKER_MODULE_API void clanker_office_shutdown(void);
