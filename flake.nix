@@ -53,6 +53,8 @@
         packages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux rec {
           clanker = pkgs.callPackage ./projects/clanker/package.nix {};
           clanker-portable = clanker.override {portable = true;};
+          office = pkgs.callPackage ./projects/office/package.nix {};
+          office-portable = office.override {portable = true;};
           default = clanker;
         };
 
