@@ -41,9 +41,14 @@ static bool read_list(Platform_State *state, Office_Recent *recent) {
     *recent = (Office_Recent){0};
     if (!platform_state_read(state, RECENT_FILE, &text, &size, RECENT_FILE_LIMIT)) return false;
     if (text == NULL) return true;
-    json_object *root = json_tokener_parse(text);
+    json_tokener *parser = json_tokener_new();
+    if (parser == NULL) { free(text); errno = ENOMEM; return false; }
+    json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    json_object *root = json_tokener_parse_ex(parser, text, (int)size);
+    bool ok = json_tokener_get_error(parser) == json_tokener_success &&
+              json_tokener_get_parse_end(parser) == size && decode(root, recent);
+    json_tokener_free(parser);
     free(text);
-    bool ok = decode(root, recent);
     json_object_put(root);
     if (!ok) {
         office_recent_free(recent);

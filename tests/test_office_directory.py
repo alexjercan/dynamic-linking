@@ -180,7 +180,7 @@ def test_evict(office, home, other):
 def test_errors(office, home):
     """An office that does not open keeps the old one open. A bad file is an error and stays as it is."""
     gone = home.parent / "gone"
-    recent_file(office).write_text(json.dumps({"folders": [str(home), str(gone)]}))
+    recent_file(office).write_text(json.dumps({"folders": [str(home), str(gone)]}) + "\n\t")
     open_door(office)
     press(office, "Recent", "gone")
     press(office, ENTER)
@@ -194,7 +194,8 @@ def test_errors(office, home):
     directory(office, "edited path", path="relativ", notice="")
     tap(office, "Escape")
     directory(office, "closed", open=False)
-    for text in ("{", '{"folders": ["relative"]}'):
+    valid = json.dumps({"folders": [str(home)]})
+    for text in ("", valid[:-1], valid + " extra", valid + "{}", '{"folders": ["relative"]}'):
         recent_file(office).write_text(text)
         open_door(office)
         directory(office, "bad file", notice="Could not read the recent offices.", recent=0)

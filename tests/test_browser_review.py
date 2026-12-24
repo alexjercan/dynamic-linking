@@ -21,6 +21,7 @@ EXTENSION = Path("build/extensions/chromium")
 INSTALLED_EXTENSION = Path("clanker/extensions/chromium")
 HOST = Path("build/clanker-browser-host")
 PAGE = "browser_review.html"
+BRIDGE_STATE = Path("clanker/browser.json")
 # #tall in the fixture: CSS size, and the color each band shows above its end row.
 # The fixed banner covers the first rows in the first tile only.
 TALL_SIZE = (200, 2500)
@@ -86,6 +87,25 @@ def check_tall(data):
             assert pixel(x, y)[:3] == expected and pixel(x, y)[3:] in ((), (255,)), (x, y, pixel(x, y))
 
 
+def check_invalid_bridge(host, state_home):
+    bridge = state_home / BRIDGE_STATE
+    valid = until(lambda: bridge.exists() and bridge.read_bytes(), "browser bridge state")
+    scratch = state_home.parent / "invalid-bridge"
+    state = scratch / BRIDGE_STATE
+    state.parent.mkdir(mode=0o700, parents=True)
+    state.touch(mode=0o600)
+    env = os.environ | {"XDG_STATE_HOME": str(scratch)}
+    for data in (b"", valid[:-1], valid + b" extra", valid + b"{}"):
+        state.write_bytes(data)
+        result = subprocess.run([host, f"chrome-extension://{EXTENSION_ID}/"], env=env,
+                                input=b"", capture_output=True, timeout=5)
+        assert result.returncode == 1, (result.returncode, result.stderr)
+        length, = struct.unpack_from("<I", result.stdout)
+        body = result.stdout[4:]
+        assert len(body) == length and json.loads(body)["type"] == "error"
+        assert state.read_bytes() == data
+
+
 def test_browser_review(work, display, state_home):
     build = work / "build"
     subprocess.run(["make", str(HOST), str(EXTENSION / "manifest.json")], cwd=work, check=True)
@@ -116,6 +136,7 @@ def test_browser_review(work, display, state_home):
         host = json.loads(until(lambda: registered.exists() and registered.read_text(), "host registration"))
         assert host["path"] == str((work / HOST).resolve()) and host["type"] == "stdio"
         assert host["allowed_origins"] == [f"chrome-extension://{EXTENSION_ID}/"]
+        check_invalid_bridge(work / HOST, state_home)
         # Clanker keeps a copy in a fixed folder so Load unpacked survives updates.
         installed = Path(os.environ["XDG_DATA_HOME"]) / INSTALLED_EXTENSION
         for built in (work / EXTENSION).iterdir():

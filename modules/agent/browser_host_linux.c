@@ -61,10 +61,17 @@ static bool read_bridge(unsigned *port, char token[AGENT_BROWSER_TOKEN_LENGTH + 
     size_t size = 0;
     bool ok = state && platform_state_read(state, AGENT_BROWSER_STATE, &text, &size, STATE_LIMIT) && text;
     platform_state_close(state);
-    struct json_object *document = ok ? json_tokener_parse(text) : NULL, *value;
+    if (!ok) return false;
+    struct json_tokener *parser = json_tokener_new();
+    if (!parser) { free(text); return false; }
+    json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    struct json_object *document = json_tokener_parse_ex(parser, text, (int)size), *value;
+    bool valid = json_tokener_get_error(parser) == json_tokener_success &&
+                 json_tokener_get_parse_end(parser) == size && json_object_is_type(document, json_type_object);
+    json_tokener_free(parser);
     free(text);
     ok = false;
-    if (json_object_object_get_ex(document, AGENT_BROWSER_KEY_PORT, &value)) {
+    if (valid && json_object_object_get_ex(document, AGENT_BROWSER_KEY_PORT, &value)) {
         int64_t number = json_object_get_int64(value);
         if (number > 0 && number <= UINT16_MAX) *port = (unsigned)number;
         if (json_object_object_get_ex(document, AGENT_BROWSER_KEY_TOKEN, &value) &&

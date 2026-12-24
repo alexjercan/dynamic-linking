@@ -79,8 +79,9 @@ you enter the folder that is already open, only the window closes.
 their chats. Enter the folder again to get everything back.
 
 The list is in `$XDG_STATE_HOME/clanker-office/recent.json`, newest first, with at
-most 32 folders. The newest one has the highest floor number. If the file is not
-valid, the window shows an error and the Office does not change the file.
+most 32 folders. The newest one has the highest floor number. The file must
+contain one complete JSON object. If the file is invalid, the window shows an
+error and the Office does not change the file.
 `office_recent.c` reads and writes it, and `office_ui_folder.c` is the window. The
 folder list hides names that start with a dot.
 

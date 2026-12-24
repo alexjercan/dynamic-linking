@@ -132,8 +132,9 @@ after a lost connection does not deliver the message twice.
 ## How it connects
 
 The browser starts `clanker-browser-host` through native messaging. The host reads
-the loopback port and a random token from `browser.json` in the Clanker state
-directory. It connects, sends the token, and then relays messages unchanged.
+the loopback port and a random token from a single JSON object in `browser.json`
+in the Clanker state directory. It connects, sends the token, and then relays
+messages unchanged.
 Only one Clanker owns browser review at a time.
 
 The page cannot choose the recipient or send messages. The background script
