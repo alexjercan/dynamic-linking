@@ -12,6 +12,11 @@
 #define ERRAND_SECONDS 2.5f
 /* An errand ends after this time if its zone stays full or the other agent keeps walking. */
 #define ERRAND_TIMEOUT 30.0f
+/* At the coffee table. In a meeting, the time starts after the turn of the agent. */
+#define BREAK_SECONDS 30.0f
+#define MEETING_SECONDS 10.0f
+/* A long turn in a meeting continues at the desk. */
+#define GATHER_TIMEOUT 120.0f
 #define PACK_SECONDS 1.5f
 #define UNPACK_SECONDS 0.8f
 /* A fired employee disappears after this time, also if it did not reach the door. */
@@ -35,6 +40,7 @@ static const Office_Zone place_zones[OFFICE_PLACE_COUNT] = {
     [OFFICE_AT_WHITEBOARD] = OFFICE_ZONE_WHITEBOARD,
     [OFFICE_AT_SERVER_RACK] = OFFICE_ZONE_SERVER_RACK,
     [OFFICE_AT_PRINTER] = OFFICE_ZONE_PRINTER,
+    [OFFICE_AT_COFFEE_TABLE] = OFFICE_ZONE_COFFEE_TABLE,
 };
 
 static bool same_tile(Office_Tile a, Office_Tile b) {
@@ -159,13 +165,20 @@ static void set_place(Office_Worker *worker, Office_Place place) {
     worker->place = place;
 }
 
+/* The worker has no more reason for this errand. */
+static bool errand_over(const Office_Sim *sim, const Office_Worker *worker, const Office_Errand *errand) {
+    bool table = errand->place == OFFICE_AT_COFFEE_TABLE;
+    if (errand->left <= 0 || errand->age >= (table ? GATHER_TIMEOUT : ERRAND_TIMEOUT)) return true;
+    if (table) return !errand->meeting && (worker->info.busy || worker->info.waiting);
+    return errand->place == OFFICE_AT_AGENT && !find_worker((Office_Sim *)sim, errand->target);
+}
+
 static void choose_place(Office_Sim *sim, Office_Worker *worker, float seconds) {
     if (worker->carrying_box) return;  // Errands wait until the box is unpacked.
     while (worker->errand_count) {
         Office_Errand *errand = &worker->errands[0];
         errand->age += seconds;
-        bool gone = errand->place == OFFICE_AT_AGENT && !find_worker(sim, errand->target);
-        if (!gone && errand->left > 0 && errand->age < ERRAND_TIMEOUT) {
+        if (!errand_over(sim, worker, errand)) {
             if (errand->place != OFFICE_AT_AGENT && errand->spot < 0) errand->spot = claim_spot(sim, errand->place);
             if (errand->place != OFFICE_AT_AGENT && errand->spot < 0) break;  // The zone is full. Wait at the usual place.
             set_place(worker, errand->place);
@@ -330,7 +343,9 @@ void office_sim_update(Office_Sim *sim, float seconds) {
         }
         if (worker->offset <= 0) decide(sim, worker);
         if (!worker->arrived) continue;
-        if (worker->errand_count && worker->place == worker->errands[0].place) worker->errands[0].left -= seconds;
+        if (worker->errand_count && worker->place == worker->errands[0].place) {
+            if (!(worker->errands[0].meeting && worker->info.busy)) worker->errands[0].left -= seconds;
+        }
         else if (worker->place == OFFICE_AT_DESK && !worker->info.busy && !worker->info.waiting)
             worker->desk_left = fmaxf(0, worker->desk_left - seconds);
     }
@@ -363,6 +378,26 @@ void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count)
         sim->workers[i] = (Office_Worker){0};
     }
     sim->opened = true;
+}
+
+void office_sim_gather(Office_Sim *sim, bool meeting) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        Office_Worker *worker = &sim->workers[i];
+        if (!worker->info.id || (!meeting && (worker->info.busy || worker->info.waiting))) continue;
+        Office_Errand *first = &worker->errands[0];
+        int spot = -1;
+        if (worker->errand_count && first->place == OFFICE_AT_COFFEE_TABLE) {
+            spot = first->spot;  // Stay there for the next meeting.
+        } else {
+            // The interrupted errand continues later, or the newest one is lost if there are too many.
+            first->spot = -1;
+            if (worker->errand_count < OFFICE_ERRAND_LIMIT) ++worker->errand_count;
+            memmove(&worker->errands[1], first, (worker->errand_count - 1) * sizeof *first);
+        }
+        *first = (Office_Errand){.place = OFFICE_AT_COFFEE_TABLE, .spot = spot, .meeting = meeting,
+                                 .left = meeting ? MEETING_SECONDS : BREAK_SECONDS};
+        if (!meeting) worker->desk_left = 0;
+    }
 }
 
 void office_sim_event(Office_Sim *sim, const Agent_Event *event) {

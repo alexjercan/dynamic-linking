@@ -14,6 +14,7 @@ typedef enum {
     OFFICE_AT_SERVER_RACK, // Used a background job tool.
     OFFICE_AT_PRINTER,     // Presented a file.
     OFFICE_AT_AGENT,       // Sent a message to another agent.
+    OFFICE_AT_COFFEE_TABLE, // Called to a meeting or to a coffee break.
     OFFICE_PLACE_COUNT,
 } Office_Place;
 
@@ -23,6 +24,7 @@ typedef struct {
     uint32_t target;  // Agent ID for OFFICE_AT_AGENT.
     int spot;         // Claimed spot of the zone, or -1.
     float left;       // Seconds to stay after the arrival.
+    bool meeting;     // At the coffee table: also stay while the agent has a turn.
     float age;        // Seconds since this errand became the current one.
 } Office_Errand;
 
@@ -67,6 +69,9 @@ typedef struct {
 /* Take the current agents. New ones get a worker and missing ones leave. */
 void office_sim_sync(Office_Sim *sim, const Agent_Summary *agents, size_t count);
 void office_sim_event(Office_Sim *sim, const Agent_Event *event);
+/* Call the employees to the coffee table at once. A meeting is for everybody. A break is only for
+ * the ones that are idle, and work ends it. */
+void office_sim_gather(Office_Sim *sim, bool meeting);
 void office_sim_update(Office_Sim *sim, float seconds);
 
 const Office_Worker *office_sim_worker(const Office_Sim *sim, uint32_t agent);

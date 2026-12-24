@@ -9,6 +9,7 @@
 #include "office_tooltip.h"
 #include "office_ui_bubble.h"
 #include "office_ui_clock.h"
+#include "office_ui_coffee.h"
 #include "office_ui_folder.h"
 #include "office_ui_monitor.h"
 #include "office_ui_props.h"
@@ -21,7 +22,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 6u
+#define OFFICE_LAYOUT_VERSION 7u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -340,6 +341,11 @@ static void draw_box_owner(Office_View view, const Office_Worker *worker, bool o
     if (!behind) draw_part(view, TEXTURE_BOX, box, x, y, tint);
 }
 
+/* Answers in a meeting. */
+static bool speaks_at_table(const Office_Worker *worker) {
+    return worker->arrived && worker->place == OFFICE_AT_COFFEE_TABLE && worker->info.busy;
+}
+
 static void draw_worker(Office_View view, size_t desk) {
     const Office_Worker *worker = &state->sim.workers[desk];
     if (worker->carrying_box) {
@@ -353,7 +359,7 @@ static void draw_worker(Office_View view, size_t desk) {
     } else if (office_worker_typing(worker)) {
         row = POSE_TYPE;
         rate = TYPE_FRAME_RATE;
-    } else if (worker->arrived && (worker->place == OFFICE_AT_AGENT || worker->place == OFFICE_AT_WHITEBOARD)) {
+    } else if (worker->arrived && (worker->place == OFFICE_AT_AGENT || worker->place == OFFICE_AT_WHITEBOARD || speaks_at_table(worker))) {
         row = POSE_TALK + worker->facing;  // At the whiteboard, this pose looks like writing.
         rate = TALK_FRAME_RATE;
     }
@@ -427,7 +433,8 @@ static void draw_badges(Office_View view) {
         if (worker->info.waiting || worker->info.failed) {
             rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
             draw_badge(view, worker, worker->info.waiting ? BADGE_QUESTION : BADGE_ERROR, rise);
-        } else if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT)) {
+        } else if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT) ||
+                   speaks_at_table(worker)) {
             draw_badge(view, worker, BADGE_SPEECH + animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT), rise);
         }
     }
@@ -513,6 +520,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     if (!open && worker == NULL && prop != NULL) {
         if (prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
         if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL);
+        if (prop->kind == OFFICE_COFFEE_TABLE) office_coffee_open(draw_portrait);
         if (office_props_has_window(prop->kind)) office_props_open(prop->kind, folder);
     }
     Office_Tile tile;
@@ -586,6 +594,14 @@ static void update_agents(float delta_seconds) {
     office_sim_update(&state->sim, delta_seconds);
 }
 
+/* Do what the user chose at the coffee table. */
+static void gather(void) {
+    Office_Coffee_Call call = office_coffee_take_call();
+    if (call == OFFICE_COFFEE_NO_CALL) return;
+    office_sim_gather(&state->sim, call == OFFICE_COFFEE_MEETING);
+    if (call == OFFICE_COFFEE_BREAK) office_props_close();  // There is nothing to read, so show the room.
+}
+
 static void draw_error(const char *text) {
     DrawText(text, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, ERROR_TEXT_SIZE, clanker_gruber.accent);
 }
@@ -641,7 +657,9 @@ static void update(float delta_seconds) {
     office_bubble_update(ui, view, state->spaces, &state->sim);
     office_monitor_update(ui, state->spaces, &state->sim);
     office_clock_update(ui, state->spaces);
+    office_coffee_tick(state->spaces, agent_namespaces_at(state->spaces, 0));
     office_props_update(ui, state->spaces, &state->sim);
+    gather();
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
 }
 

@@ -3,6 +3,7 @@
 #include "../agent/agent_todo.h"
 #include "../agent/platform.h"
 #include "office_theme.h"
+#include "office_ui_coffee.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -179,6 +180,11 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
     case OFFICE_CLOCK:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
         line(tooltip, office_theme()->muted, "Click for the settings");
+        break;
+    case OFFICE_COFFEE_TABLE:
+        line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
+        if (office_coffee_status()) line(tooltip, office_theme()->text, "%s", office_coffee_status());
+        line(tooltip, office_theme()->muted, "Click for a retro, an all-hands, or a coffee break");
         break;
     case OFFICE_PRINTER:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));

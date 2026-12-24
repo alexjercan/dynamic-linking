@@ -97,8 +97,9 @@ of the agent and from its tool calls. It works in the same way for all harnesses
 | Sends a message | Goes to the other employee and talks |
 | Uses a background job tool | Goes to the server rack |
 | Presents a file | Goes to the printer |
+| Called to the coffee table | Goes there at once. See [Coffee table](#coffee-table) |
 
-The last four are errands. An employee does its errands in order. Then it goes to
+The four before the last are errands. An employee does its errands in order. Then it goes to
 its desk if it has a turn or a question, and to the lounge if not. Many calls of
 the same kind in a row are one errand. An employee keeps the current errand and
 the three newest ones. If all spots of a place are taken, it waits at its desk or
@@ -157,6 +158,7 @@ window. `office_tooltip.c` writes the text.
 | Server rack | Background jobs of all agents, active ones first |
 | Employee | Name, state, boss, harness, model, and thinking level |
 | Printer, clock | What a click opens |
+| Coffee table | How many agents answered in the last meeting, and what a click opens |
 | Other prop | Name |
 
 ## Chat bubble
@@ -306,6 +308,37 @@ and solid red under the mouse. A click in the gap next to them does nothing.
 `office_ui_files.c`, and `office_ui_jobs.c` have their content, and
 `office_ui_window.c` has their controls.
 
+## Coffee table
+
+Click the coffee table in the lounge to call the team. The window opens and
+closes like the one of the printer.
+
+| Button | Who comes | Prompt |
+| --- | --- | --- |
+| **Team Retro** | Everybody | What went well, what was the blocker, what fixed it, and what belongs in `AGENTS.md` or the docs |
+| **Coffee Break** | Idle employees, also from their desks | None |
+| **All-Hands** | Everybody | Your message |
+
+In a retro, only the agents that report to nobody edit `AGENTS.md` and the docs.
+The others send their notes to their boss, so two agents do not write the same
+lines. `RETRO_QUESTION`, `RETRO_MEMBER`, and `RETRO_BOSS` in
+`office_ui_coffee.c` have the text.
+
+A retro and an all-hands start a turn in each agent, so they use tokens. An agent
+that works gets the message like one from its chat: it takes it in its turn, or
+stops the turn first (Claude and Antigravity). An agent with an open question
+does not get the message, and the window says so.
+
+The window shows the state and the reply of each agent. It reads the replies also
+while it is closed. A reply is complete when the turn ends, so later messages are
+not in it. The next meeting replaces the replies, and a module reload loses them.
+The conversations of the agents keep everything.
+
+In a meeting, an employee stays at the table while it answers and 10 seconds
+more. After 2 minutes, it continues at its desk. A break is 30 seconds, and work
+ends it. The times are in `office_sim.c`, and `coffee_spots` in `office_map.c` has
+one spot for each desk.
+
 ## Skills and prompts
 
 The Office does not use the skills and prompts of Clanker. It has its own:
@@ -411,6 +444,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_results.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_coffee.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
@@ -421,8 +455,9 @@ of all five harnesses. The sixth one checks the themes, the settings, and the
 names on the desks. The seventh one checks the tool cards, the to-do tickets, and
 the memos in every theme. The eighth one checks the cards of agents, files, and
 jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
-whiteboard, the printer, and the server rack. The last one checks the installed
+whiteboard, the printer, and the server rack. The tenth one checks
+the coffee table with all harnesses. The last one checks the installed
 standalone program, its folder window, and the status bar of `make run-office`.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last eight tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last nine tests. This needs ImageMagick.

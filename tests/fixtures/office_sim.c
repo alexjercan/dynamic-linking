@@ -317,6 +317,43 @@ int main(void) {
     run(SECONDS(60));
     for (size_t i = 0; i < agent_count; ++i) CHECK(at(agents[i].id, OFFICE_AT_LOUNGE) && !worker(agents[i].id)->errand_count);
 
+    // A coffee break is for idle workers, also for one that still sits at its desk.
+    agents[0].busy = 1;
+    expect(agents[0].id, OFFICE_AT_DESK, 20);
+    event(AGENT_EVENT_WORK_TOOL, agents[1].id, 0);
+    expect(agents[1].id, OFFICE_AT_DESK, 15);
+    office_sim_gather(&sim, false);
+    run(SECONDS(12));
+    for (size_t i = 0; i < agent_count; ++i) {
+        CHECK(at(agents[i].id, i ? OFFICE_AT_COFFEE_TABLE : OFFICE_AT_DESK));
+        for (size_t j = 1; j < i; ++j) CHECK(worker(agents[i].id)->errands[0].spot != worker(agents[j].id)->errands[0].spot);
+    }
+    // Work ends the break of one worker. The others go back to the lounge after it.
+    agents[2].busy = 1;
+    expect(agents[2].id, OFFICE_AT_DESK, 15);
+    run(SECONDS(40));
+    for (size_t i = 3; i < agent_count; ++i) CHECK(at(agents[i].id, OFFICE_AT_LOUNGE));
+
+    // A meeting is for everybody. An interrupted errand continues after it.
+    event(AGENT_EVENT_TODO, agents[3].id, 0);
+    run(1);
+    office_sim_gather(&sim, true);
+    bool came[OFFICE_DESK_COUNT] = {0};
+    for (int i = 0; i < SECONDS(12); ++i) {
+        frame();
+        for (size_t j = 0; j < agent_count; ++j) came[j] = came[j] || at(agents[j].id, OFFICE_AT_COFFEE_TABLE);
+    }
+    for (size_t i = 0; i < agent_count; ++i) CHECK(came[i]);
+    expect(agents[3].id, OFFICE_AT_WHITEBOARD, 25);
+    // The ones with a turn stay until it ends, but not forever.
+    CHECK(at(agents[0].id, OFFICE_AT_COFFEE_TABLE) && at(agents[2].id, OFFICE_AT_COFFEE_TABLE));
+    agents[0].busy = 0;
+    expect(agents[0].id, OFFICE_AT_LOUNGE, 25);
+    CHECK(at(agents[2].id, OFFICE_AT_COFFEE_TABLE));
+    expect(agents[2].id, OFFICE_AT_DESK, 120);
+    agents[2].busy = 0;
+    run(SECONDS(80));
+
     // A fired employee leaves the lounge. Its desk is free at once, and a new agent does not stop it.
     fire(25);
     CHECK(!office_sim_worker(&sim, 25));

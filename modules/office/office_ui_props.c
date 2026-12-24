@@ -1,6 +1,7 @@
 #include "office_ui_props.h"
 
 #include "office_theme.h"
+#include "office_ui_coffee.h"
 #include "office_ui_files.h"
 #include "office_ui_jobs.h"
 #include "office_ui_todos.h"
@@ -20,6 +21,7 @@ static const Page pages[OFFICE_PROP_KIND_COUNT] = {
     [OFFICE_WHITEBOARD] = {"WHITEBOARD", office_todos_update},
     [OFFICE_PRINTER] = {"PRINTER", office_files_update},
     [OFFICE_SERVER_RACK] = {"SERVER RACK", office_jobs_update},
+    [OFFICE_COFFEE_TABLE] = {"COFFEE TABLE", office_coffee_update},
 };
 
 static struct {
@@ -58,11 +60,13 @@ void office_props_unload(void) {
     office_props_close();
     office_files_unload();
     office_todos_unload();
+    office_coffee_unload();
 }
 
 Office_Props_Info office_props_info(void) {
     Office_Props_Info info = {.kind = props.kind};
     if (!props.open) return info;
+    if (props.kind == OFFICE_COFFEE_TABLE) info.detail = office_coffee_feed();
     if (props.kind == OFFICE_SERVER_RACK) info.detail = office_jobs_output();
     if (props.kind == OFFICE_PRINTER) {
         info.detail = office_files_text();

@@ -201,6 +201,7 @@ static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
         [OFFICE_AT_SERVER_RACK] = "server", [OFFICE_AT_PRINTER] = "printer", [OFFICE_AT_AGENT] = "agent",
+        [OFFICE_AT_COFFEE_TABLE] = "coffee table",
     };
     FILE *output = fopen(SIM_REPLY_TEMP, "w");
     if (!output) { test_error("Could not open the simulation log"); return; }

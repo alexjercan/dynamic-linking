@@ -50,9 +50,13 @@ static const Office_Spot server_spots[] = {{{27, 3}, OFFICE_UP}, {{28, 3}, OFFIC
 static const Office_Spot printer_spots[] = {{{21, 3}, OFFICE_UP}, {{22, 3}, OFFICE_UP}};
 /* One spot for each desk, so all agents can be idle at the same time. */
 static const Office_Spot lounge_spots[OFFICE_DESK_COUNT] = {
-    {{22, 8}, OFFICE_UP},    {{24, 10}, OFFICE_RIGHT}, {{27, 10}, OFFICE_LEFT},
-    {{25, 11}, OFFICE_UP},   {{26, 9}, OFFICE_DOWN},   {{23, 9}, OFFICE_RIGHT},
-    {{28, 9}, OFFICE_LEFT},  {{27, 12}, OFFICE_UP},
+    {{22, 8}, OFFICE_UP},   {{23, 10}, OFFICE_RIGHT}, {{28, 10}, OFFICE_LEFT}, {{25, 12}, OFFICE_UP},
+    {{26, 8}, OFFICE_DOWN}, {{24, 8}, OFFICE_DOWN},   {{28, 8}, OFFICE_LEFT},  {{27, 12}, OFFICE_UP},
+};
+/* Around the table, for a meeting of everybody. */
+static const Office_Spot coffee_spots[OFFICE_DESK_COUNT] = {
+    {{25, 9}, OFFICE_DOWN},   {{26, 11}, OFFICE_UP},  {{24, 10}, OFFICE_RIGHT}, {{27, 10}, OFFICE_LEFT},
+    {{26, 9}, OFFICE_DOWN},   {{25, 11}, OFFICE_UP},  {{24, 11}, OFFICE_RIGHT}, {{27, 11}, OFFICE_LEFT},
 };
 static const Office_Spot entrance_spots[] = {{{15, 2}, OFFICE_DOWN}, {{16, 2}, OFFICE_DOWN}};
 
@@ -65,6 +69,7 @@ static const struct {
     [OFFICE_ZONE_SERVER_RACK] = {server_spots, COUNT(server_spots)},
     [OFFICE_ZONE_PRINTER] = {printer_spots, COUNT(printer_spots)},
     [OFFICE_ZONE_LOUNGE] = {lounge_spots, COUNT(lounge_spots)},
+    [OFFICE_ZONE_COFFEE_TABLE] = {coffee_spots, COUNT(coffee_spots)},
     [OFFICE_ZONE_ENTRANCE] = {entrance_spots, COUNT(entrance_spots)},
 };
 

@@ -3,7 +3,8 @@
 
 #include "office_ui_window.h"
 
-/* The windows behind the whiteboard (to-dos), the printer (files), and the server rack (jobs). */
+/* The windows behind the whiteboard (to-dos), the printer (files), the server rack (jobs),
+ * and the coffee table (meetings). */
 
 /* True if a click on this prop opens a window of this file. */
 bool office_props_has_window(Office_Prop_Kind kind);
@@ -19,7 +20,7 @@ void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_S
 /* What the last frame showed, for tests. */
 typedef struct {
     Office_Prop_Kind kind;  // Valid while a window is open.
-    const char *detail;     // The output of the selected job, or the text of the selected file. Can be NULL.
+    const char *detail;     // The output of the selected job, the text of the selected file, or the replies of a meeting. Can be NULL.
     int scroll;             // The first visible row of the text of the file.
     int image_width;        // Of the visible image, or zero.
 } Office_Props_Info;
