@@ -7,6 +7,7 @@
 #include "office_sim.h"
 #include "office_tooltip.h"
 #include "office_ui_bubble.h"
+#include "office_ui_monitor.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -151,6 +152,7 @@ __attribute__((destructor)) static void unload(void) {
     // After a reload, the next generation has the state and the saved text.
     if (state != NULL) office_bubble_save(state->spaces);
     office_bubble_unload();
+    office_monitor_close();
     if (state == NULL) return;
     agent_namespaces_destroy(state->spaces);
     state_writer_stop();
@@ -363,12 +365,29 @@ static void draw_hierarchy(Office_View view, const Office_Worker *worker) {
     }
 }
 
+/* The face of an employee who looks at the user. */
+static void draw_portrait(uint32_t avatar, Rectangle area) {
+    Rectangle source = {0, (POSE_IDLE + OFFICE_DOWN) * OFFICE_TILE_SIZE, OFFICE_TILE_SIZE, OFFICE_TILE_SIZE};
+    DrawTexturePro(textures[TEXTURE_EMPLOYEES + avatar - 1], source, area, (Vector2){0}, 0, WHITE);
+}
+
+static const Office_Monitor_Host monitor_host = {OFFICE_RESOURCES, draw_portrait};
+
+static void open_monitor(uint32_t folder, uint32_t desk) {
+    office_monitor_open(&monitor_host, state->spaces, folder, &state->sim, desk);
+}
+
 /* Hover shows a tooltip. A click on an agent opens its bubble, and a click outside closes it. */
-static void handle_mouse(Office_View view) {
+static void handle_mouse(const Office_UI *ui, Office_View view) {
     tooltip.count = 0;
     Vector2 mouse = ui_mouse_position(), room;
-    if (office_bubble_contains(mouse)) return;
-    uint32_t folder = agent_namespaces_at(state->spaces, 0);
+    bool free_mouse = !office_monitor_desk() && !office_bubble_contains(mouse);
+    uint32_t folder = agent_namespaces_at(state->spaces, 0), open = office_bubble_agent();
+    Rectangle hire;
+    // A click that closes the bubble does nothing else.
+    uint32_t free_desk = office_monitor_hire_button(ui, &state->sim, free_mouse && !open, &hire);
+    if (free_desk) open_monitor(folder, free_desk);
+    if (!free_mouse || (!open && CheckCollisionPointRec(mouse, hire))) return;
     const Office_Prop *prop = office_view_prop(view, mouse);
     const Office_Worker *worker = office_view_point(view, mouse, &room) ? office_sim_at(&state->sim, room) : NULL;
     if (worker != NULL) {
@@ -382,9 +401,10 @@ static void handle_mouse(Office_View view) {
         office_tooltip_prop(&tooltip, state->spaces, folder, &state->sim, prop);
     }
     if (!ui_mouse_pressed(MOUSE_BUTTON_LEFT)) return;
-    uint32_t open = office_bubble_agent(), clicked = worker != NULL ? worker->info.id : 0;
+    uint32_t clicked = worker != NULL ? worker->info.id : 0;
     // A second click on the same agent closes its bubble.
     if (open || clicked) office_bubble_open(state->spaces, folder, clicked != open ? clicked : 0);
+    if (!open && worker == NULL && prop != NULL && prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
     Office_Tile tile;
     if (worker != NULL) {
         TraceLog(LOG_INFO, "OFFICE: Clicked agent %u", clicked);
@@ -457,9 +477,10 @@ static void update(float delta_seconds) {
     draw_ground(view);
     draw_lights(view);
     draw_room(view);
-    handle_mouse(view);
+    handle_mouse(ui, view);
     draw_badges(view);
     office_bubble_update(ui, view, state->spaces, &state->sim);
+    office_monitor_update(ui, state->spaces, &state->sim);
     office_tooltip_draw(ui, &tooltip, GetMousePosition());
 }
 

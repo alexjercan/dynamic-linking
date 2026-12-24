@@ -1,6 +1,7 @@
 #ifndef OFFICE_TOOLTIP_H
 #define OFFICE_TOOLTIP_H
 
+#include "../agent/agent_background.h"
 #include "office_sim.h"
 #include "office_ui.h"
 
@@ -19,6 +20,7 @@ typedef struct {
 
 /* What an agent does now, in a few words. */
 const char *office_agent_state(const Agent_Summary *agent);
+const char *office_job_state(Background_State state);
 
 void office_tooltip_agent(Office_Tooltip *tooltip, const Office_Sim *sim, const Office_Worker *worker);
 void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces, uint32_t folder,

@@ -2,7 +2,7 @@
 
 Office is a pixel-art room that shows agents at work. It is a hot-reload module
 in `modules/office/`. Each employee in the room is one agent of the folder.
-There is no window to hire agents yet, so a new office is empty.
+A new office is empty. Click a desk to hire the first agent.
 
 ```fish
 nix develop --command make run-office OFFICE_FOLDER=/path/to/project
@@ -97,6 +97,33 @@ the same bubble is open. Answers that you did not submit are lost.
 layout of the chat window. `office_ui.c` has the font, the panels, and the
 buttons for all windows of the Office.
 
+## Computer
+
+Click a desk to open its computer. Press Escape or **X** to close it. The
+computer and the chat bubble are never open at the same time.
+
+**Hire.** A free desk opens the hire form. The **+ Hire** button opens it for
+the first free desk. Set the name, who the agent reports to, its look, harness,
+model, thinking level, instructions, skills, the token count for auto-compact,
+and auto-claim of to-dos. The models are those of Clanker, from
+`$XDG_STATE_HOME/clanker/models.json`. A preset replaces the instructions.
+
+**Activity.** The desk of an agent opens this page. It shows the tool calls, the
+background jobs, and the context use. Click a tool call or a job to read its
+details. **Stop** stops a job, and **Remove** deletes a finished one. **Cancel
+turn** ends the turn. The page does not start the CLI of a stopped agent.
+
+**Settings.** This page changes the agent and keeps its chat. The harness is
+fixed: fire the agent and hire a new one to change it. "Reports to" does not
+list the agents below this agent, so a loop is not possible. **Fire...** asks
+first, then deletes the agent, all agents below it, and their chats. Their desks
+are free again.
+
+A module reload closes the computer. Changes that you did not save are lost.
+
+`office_ui_monitor.c` is the computer. `modules/agent/agent_options.c` has the
+harnesses and thinking levels, which the chat window also uses.
+
 ## Art
 
 `modules/office/gen_assets.py` draws all files in `assets/office/`. It needs
@@ -176,11 +203,13 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_room.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sim.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 ```
 
 The first test checks the room. The second one checks the agent functions. The
-third one checks what the employees do, and the fourth one checks the tooltips
-and the chat bubble. Both use fake CLIs of all five harnesses.
+third one checks what the employees do, the fourth one checks the tooltips and
+the chat bubble, and the last one checks the computer. The last three use fake
+CLIs of all five harnesses.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last two tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the last three tests. This needs ImageMagick.

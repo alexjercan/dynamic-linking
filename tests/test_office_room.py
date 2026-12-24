@@ -72,6 +72,9 @@ def test_window(work, display):
                                env=env, check=True, timeout=5)
                 wait_for(app, log, f"OFFICE: Clicked tile {tile[0]},{tile[1]}: {expected}\n",
                          start, timeout=5)
+                # A desk opens its computer, which covers the room.
+                subprocess.run(["xdotool", "keydown", "Escape", "sleep", "0.1", "keyup", "Escape"],
+                               env=env, check=True, timeout=5)
 
             def screenshot(name):
                 directory = os.environ.get(SCREENSHOT_ENV)

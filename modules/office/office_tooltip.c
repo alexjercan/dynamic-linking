@@ -1,6 +1,5 @@
 #include "office_tooltip.h"
 
-#include "../agent/agent_background.h"
 #include "../agent/agent_todo.h"
 #include "../agent/platform.h"
 
@@ -113,7 +112,7 @@ static bool job_active(Background_State state) {
     return state < BACKGROUND_DONE;
 }
 
-static const char *job_state(Background_State state) {
+const char *office_job_state(Background_State state) {
     static const char *const labels[] = {
         [BACKGROUND_RUNNING] = "running", [BACKGROUND_STOPPING] = "stopping", [BACKGROUND_TIMING_OUT] = "timing out",
         [BACKGROUND_FINISHING] = "finishing", [BACKGROUND_DONE] = "done", [BACKGROUND_STOPPED] = "stopped",
@@ -142,7 +141,7 @@ static void server_rack(Office_Tooltip *tooltip, const Agent_Namespaces *spaces,
                 ++shown;
                 int64_t seconds = view.duration_ms > 0 ? view.duration_ms / 1000 : 0;
                 line(tooltip, pass == 0 ? clanker_gruber.text : clanker_gruber.muted, "%s, %s, %" PRId64 "s: %s",
-                     agent->name, job_state(view.state), seconds, view.command);
+                     agent->name, office_job_state(view.state), seconds, view.command);
             }
         }
     }

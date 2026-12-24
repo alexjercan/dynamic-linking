@@ -31,6 +31,30 @@ static void write_windows(FILE *output) {
             bubble.notice ? "\"" : "", bubble.notice ? bubble.notice : "null", bubble.notice ? "\"" : "");
 }
 
+/* The computer, with the controls that a click can reach. */
+static void write_monitor(FILE *output) {
+    const Office_Monitor_Info *monitor = office_monitor_info();
+    struct json_object *json = json_object_new_object(), *controls = json_object_new_array();
+    json_object_object_add(json, "desk", json_object_new_int64(office_monitor_desk()));
+    json_object_object_add(json, "agent", json_object_new_int64(monitor->agent));
+    json_object_object_add(json, "notice", json_object_new_string(monitor->notice ? monitor->notice : ""));
+    json_object_object_add(json, "detail", json_object_new_string(monitor->detail ? monitor->detail : ""));
+    json_object_object_add(json, "tools", json_object_new_int64((int64_t)monitor->tools));
+    json_object_object_add(json, "jobs", json_object_new_int64((int64_t)monitor->jobs));
+    for (size_t i = 0; i < monitor->control_count; ++i) {
+        Rectangle area = monitor->controls[i].area;
+        struct json_object *control = json_object_new_object();
+        json_object_object_add(control, "name", json_object_new_string(monitor->controls[i].name));
+        if (monitor->controls[i].item) json_object_object_add(control, "item", json_object_new_string(monitor->controls[i].item));
+        json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
+        json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
+        json_object_array_add(controls, control);
+    }
+    json_object_object_add(json, "controls", controls);
+    fprintf(output, "\"monitor\":%s,", json_object_to_json_string(json));
+    json_object_put(json);
+}
+
 static void write_sim(void) {
     static const char *const places[OFFICE_PLACE_COUNT] = {
         [OFFICE_AT_DESK] = "desk", [OFFICE_AT_LOUNGE] = "lounge", [OFFICE_AT_WHITEBOARD] = "whiteboard",
@@ -40,6 +64,7 @@ static void write_sim(void) {
     if (!output) { test_error("Could not open the simulation log"); return; }
     fprintf(output, "{\"elapsed\":%f,", state->elapsed);
     write_windows(output);
+    write_monitor(output);
     fputs("\"workers\":[", output);
     const char *separator = "";
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
