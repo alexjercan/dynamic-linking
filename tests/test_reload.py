@@ -31,7 +31,7 @@ def copy_loader(work):
         shutil.copyfile(ROOT / name, target)
 
 
-BUILD_TIMEOUT = 30  # Most waits include compiling the chat module and loading its fonts.
+BUILD_TIMEOUT = 90  # Seconds. Most waits include compiling a module and loading its fonts, also on a busy machine.
 
 
 def wait_for(pid, log, message, start=0, *, timeout=BUILD_TIMEOUT):

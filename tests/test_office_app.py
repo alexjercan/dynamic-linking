@@ -45,7 +45,7 @@ class App:
                  "mousedown", "1", "sleep", "0.1", "mouseup", "1")
 
     def expect(self, message, start=0):
-        return wait_for(self.process, self.log, message, start, timeout=20)
+        return wait_for(self.process, self.log, message, start)
 
     def size(self):
         return len(self.log.read_text(errors="replace"))

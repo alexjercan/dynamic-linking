@@ -28,6 +28,7 @@ STATUS_HEIGHT = 28  # The office keeps this space free for the status bar of the
 # Seconds. The test module runs the room four times as fast as normal.
 WALK = 15
 DESK_IDLE = 60 / 4
+REACH = 150  # Pixels. An employee, and the popup above it, can walk this far before a click arrives.
 
 
 def test_rules(work):
@@ -72,13 +73,15 @@ class Office:
         return until(check, f"agent {id} settled", timeout=WALK + DESK_IDLE)
 
     def clear(self, point):
-        """Wait until no employee and no popup is in front of the point. A click on them opens the chat bubble."""
-        def covers(area):
+        """Wait until no employee and no popup is in front of the point, or can get there before a click.
+        A click on them opens the chat bubble."""
+        def covers(area, reach=0):
             x, y, width, height = area
-            return x <= point[0] < x + width and y <= point[1] < y + height
+            return x - reach <= point[0] < x + width + reach and y - reach <= point[1] < y + height + reach
 
         def free():
-            return not any(covers((worker["x"], worker["y"], 32, 32)) or covers(worker["toast_area"])
+            return not any(covers((worker["x"], worker["y"], 32, 32), REACH if worker["walking"] else 0) or
+                           (worker["toast"] and covers(worker["toast_area"], REACH))
                            for worker in self.workers().values())
         self.xdo("sleep", "0.2")  # A turn that ended now makes a popup in the next frames.
         if not free():
@@ -324,10 +327,11 @@ def office_window(setup=None):
             setup(work, env)
         register = subprocess.check_output(["make", "-s", "office-register"], cwd=work, text=True)
         register = register.replace("register modules/office/office.c ", f"register {MODULE} modules/office/office.c ")
-        log = work / "office.log"
+        log, state = work / "office.log", work / "build/office-sim.json"
 
         @contextmanager
         def open_office():
+            state.unlink(missing_ok=True)  # An earlier start in this folder also wrote it.
             with log.open("wb") as output, subprocess.Popen(
                 ["./build/linker"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
             ) as app:
@@ -335,6 +339,7 @@ def office_window(setup=None):
                     wait_for(app, log, "Ready:")
                     send(app, register)
                     wait_for(app, log, "OFFICE: Loaded")
+                    until(state.exists, "state of the first frame")
                     yield Office(app, log, work / "build", env)
                     if app.poll() is None:
                         send(app, f"unregister {MODULE}\n")

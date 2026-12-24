@@ -94,6 +94,13 @@ def close(office):
     shown(office, "closed computer", lambda state: state["desk"] == 0)
 
 
+def resize(office, width, height):
+    """Resize the window and wait for the new layout. A click on an old position can close the computer."""
+    controls = monitor(office)["controls"]
+    office.xdo("windowsize", "--sync", office.window, str(width), str(height))
+    shown(office, "new layout", lambda state: state["controls"] and state["controls"] != controls)
+
+
 def agents(office):
     reply = request(office.build, LIST)
     return {agent.name.decode(): agent for agent in reply.agents[:reply.count]}
@@ -524,7 +531,8 @@ def test_start(open_office):
         launches = (office.build / "chat-cli-launches").read_text()
         open_desk(office, DESK_1, 1)
         press(office, "Settings")
-        office.xdo("windowsize", "--sync", office.window, "640", "360")
+        shown(office, "settings", lambda state: any(control["name"] == "Auto-compact at" for control in state["controls"]))
+        resize(office, 640, 360)
         press(office, "Auto-compact at")
         office.screenshot("6-small.png")
         press(office, "Save")
@@ -532,7 +540,7 @@ def test_start(open_office):
         agent = agents(office)["Sleeper"]
         assert agent.model == config["model"] and agent.running
         assert (office.build / "chat-cli-launches").read_text() == launches
-        office.xdo("windowsize", "--sync", office.window, "1920", "1080")
+        resize(office, 1920, 1080)
         press(office, "Auto-compact at")
         office.screenshot("7-large.png")
 
