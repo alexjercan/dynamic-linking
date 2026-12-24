@@ -72,6 +72,7 @@ the playbook below the frontmatter. Prompt files contain the instructions
 as plain Markdown. **Save** writes custom templates under
 `clanker/prompts/custom/<template name>.md` in the same user configuration
 directory. You can edit those files or add your own `.md` files there.
+A prompt or skill file can have at most 32 KiB.
 [GLib configuration directory](https://docs.gtk.org/glib/func.get_user_config_dir.html)
 
 Open the **Template** dropdown or the skill picker again to see file

@@ -185,9 +185,9 @@ void office_window_grow_field(const Office_Window *window, const char *name, Edi
     draw_field(window, name, editor, (Text_Buffer){.grow = text}, area, true, true, placeholder);
 }
 
-bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, Aids_String_Builder *text,
                             Rectangle area, const char *placeholder) {
-    draw_field(window, name, editor, (Text_Buffer){.fixed = text, .capacity = capacity}, area, true, false, placeholder);
+    draw_field(window, name, editor, (Text_Buffer){.grow = text}, area, true, false, placeholder);
     return window->accept && editor->focused && !editor_shift_down() && ui_enter_pressed();
 }
 

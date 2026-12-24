@@ -254,7 +254,7 @@ def check_schema(client, pi_id, target):
         (EDIT_AGENT, {"agent_id": pi_id, "name": ""}),
         (EDIT_AGENT, {"agent_id": pi_id, "initial_prompt": None}),
         (EDIT_AGENT, {"agent_id": pi_id, "initial_prompt": "bad\0instructions"}),
-        (EDIT_AGENT, {"agent_id": pi_id, "initial_prompt": "x" * 4097}),
+        (EDIT_AGENT, {"agent_id": pi_id, "initial_prompt": "bad\x01instructions"}),
         (EDIT_AGENT, {"agent_id": pi_id, "model_id": "test/other-gpt", "extra": True}),
         (EDIT_AGENT, {"agent_id": target, "provider": "anthropic"}),
         (EDIT_AGENT, {"agent_id": 2**32 - 1, "name": "Unknown agent"}),
@@ -284,6 +284,26 @@ def check_schema(client, pi_id, target):
         (ASK_USER, {"questions": [{"question": "Idle agent cannot ask"}]}),
     ):
         client.tool(name, args, error=True)
+    entry = {"question": "Which one?"}
+    for name, args, error in (
+        (EDIT_AGENT, {"agent_id": pi_id, "initial_prompt": 1}, "Invalid initial_prompt: use a string"),
+        (SEND, {"agent_id": target, "message": " "}, "Invalid message: the text is empty."),
+        (SEND, {"agent_id": target, "message": "a\0b"}, "Invalid message: the text has a NUL character."),
+        (ASK_USER, {}, "use an array of 1 to 3 questions"),
+        (ASK_USER, {"questions": [entry] * 4}, "use an array of 1 to 3 questions"),
+        (ASK_USER, {"questions": [entry], "extra": 1}, "Unknown argument"),
+        (ASK_USER, {"questions": ["Which one?"]}, "Question 1: use an object."),
+        (ASK_USER, {"questions": [entry, {}]}, "Question 2: question is missing."),
+        (ASK_USER, {"questions": [{"question": ""}]}, "Question 1: invalid question: the text is empty."),
+        (ASK_USER, {"questions": [entry | {"options": ["A"] * 5}]}, "Question 1: options must be an array of 1 to 4 strings."),
+        (ASK_USER, {"questions": [entry | {"options": ["A", "B\nC"]}]}, "Question 1, option 2: use one line"),
+        (ASK_USER, {"questions": [entry | {"allowMultiple": 1}]}, "Question 1: allowMultiple must be true or false."),
+        (ASK_USER, {"questions": [entry | {"allowMultiple": True}]}, "Question 1: allowMultiple needs options."),
+        (ASK_USER, {"questions": [entry | {"allowFreeform": False}]}, "Question 1: give options or allow"),
+        (ASK_USER, {"questions": [entry | {"hint": "x"}]}, "Question 1: unknown field."),
+    ):
+        answer = client.tool(name, args, error=True)
+        assert error in answer, (name, args, answer)
 
 
 def peer_prompt(message_id, sender, name, text, reply_to=None):
@@ -415,8 +435,9 @@ def check_queue(path, pi, pi_id, claude, claude_id, reply_to):
 
 
 def check_questions(app, log, path, pi, pi_id, child, child_id):
+    long_question = "Which items? " + "Details of the items. " * 200 + "End."
     questions = {"questions": [
-        {"question": "Which items?", "options": ["Alpha", "Beta"], "allowMultiple": True},
+        {"question": long_question, "options": ["Alpha", "Beta" * 60], "allowMultiple": True},
         {"question": "Any notes?"},
     ]}
     denied = child.post("tools/call", {"name": ASK_USER, "arguments": questions})["result"]
@@ -429,7 +450,7 @@ def check_questions(app, log, path, pi, pi_id, child, child_id):
     until(lambda: not request(path, GET, pi_id).agent(pi_id).busy, "question ends the turn")
     waiting = request(path, GET, pi_id)
     assert waiting.agent(pi_id).waiting and waiting.question.id == qid and waiting.question.count == 2
-    assert waiting.question.items[0].text == b"Which items?"
+    assert waiting.question.texts == [long_question.encode(), b"Any notes?"]
     assert pi.agents(pi_id)[pi_id]["state"] == "waiting_for_user"
     assert not request(path, PROMPT, pi_id, prompt=b"Cannot interrupt question").ok
     pi.tool(ASK_USER, questions, error=True)
@@ -447,7 +468,8 @@ def check_questions(app, log, path, pi, pi_id, child, child_id):
     until(lambda: completed(path, pi_id, message), "queued peer message after the answer")
     result = request(path, GET, pi_id)
     assert not result.question.id and not result.agent(pi_id).waiting
-    assert b"Selected: Alpha\nSelected: Beta" in result.transcript
+    assert long_question.encode() in result.transcript
+    assert b"Selected: Alpha\nSelected: " + b"Beta" * 60 in result.transcript
     assert result.transcript.index(b"Typed answer: " + note) < result.transcript.index(message)
 
     assert request(path, PROMPT, pi_id, prompt=PI_HOLD.encode()).ok

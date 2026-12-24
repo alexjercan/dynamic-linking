@@ -74,8 +74,8 @@ static void refresh(const Todo *todo) {
     const char *description = todo_description(todo);
     if (strcmp(builder_text(&saved->description), description) != 0) {
         // The form is first. If only this copy fails, the next frame tries again.
-        bool copied = !same_description(saved, form) || todo_set_text(&form->description, description);
-        if (!copied || !todo_set_text(&saved->description, description)) office_window_say(NO_MEMORY);
+        bool copied = !same_description(saved, form) || builder_set_text(&form->description, description);
+        if (!copied || !builder_set_text(&saved->description, description)) office_window_say(NO_MEMORY);
     }
     if (saved->status == form->status) form->status = todo->status;
     if (saved->assignee == form->assignee) form->assignee = todo->assigned_to;

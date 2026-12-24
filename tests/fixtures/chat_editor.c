@@ -36,7 +36,7 @@ bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mous
 float test_get_wheel(void) { return wheel; }
 double test_get_time(void) { return clock_time; }
 
-static char text[AGENT_MESSAGE_CAP];
+static char text[4097];
 static Editor editor = {.focused = true};
 static Text_Layout layout;
 static const int bottom = 300;
@@ -258,8 +258,8 @@ static void test_opening_prompt(void) {
 static void test_question_keys(void) {
     queued.command = 0;
     notice = NULL;
-    view = (Agent_Reply){.id = 1, .count = 1, .agents = {{.id = 1, .waiting = 1}},
-        .question = {.id = 7, .count = 2, .items = {{.count = 2, .multiple = 1, .freeform = 1}, {.freeform = 1}}}};
+    view = (Agent_Reply){.id = 1, .count = 1, .agents = {{.id = 1, .waiting = 1}}};
+    asked = (Agent_Question){.id = 7, .count = 2, .items = {{.count = 2, .multiple = 1, .freeform = 1}, {.freeform = 1}}};
     sync_question_draft();
     strcpy(view.status, AGENT_STATUS_QUESTION);
     assert(!chat_status() && !strcmp(agent_activity(selected_agent()).label, "Waiting"));
@@ -269,7 +269,7 @@ static void test_question_keys(void) {
     assert(!strcmp(chat_status(), "Recording voice... Ctrl+R to stop"));
     voice_question_id = 0;
     voice.recording = false;
-    const Agent_Question_Item *options = &view.question.items[0];
+    const Agent_Question_Item *options = &asked.items[0];
     assert(!question_edit.focused && question_cursor == 0);
     key = KEY_SPACE;
     question_choice_keys(options, &question_answers[0]);
@@ -351,6 +351,7 @@ static void test_question_keys(void) {
     question_action(true, false, false, false, false);
     assert(queued.command == AGENT_DISMISS_QUESTION && queued.question_id == 7);
     queued.command = 0;
+    agent_question_free(&asked);
 }
 
 static void test_delete_reply(void) {
@@ -374,19 +375,42 @@ static void test_delete_reply(void) {
     close_editor();
 }
 
+/* The chat keeps its own copy, because the manager frees the question after the answer. */
+static void test_question_copy(void) {
+    char body[3000] = {0};
+    memset(body, 'q', sizeof body - 1);
+    Agent_Question pending = {.id = 9, .count = 1, .items = {{.count = 1}}};
+    assert(builder_set_text(&pending.items[0].text, body) && builder_set_text(&pending.items[0].options[0], body));
+    view = (Agent_Reply){.id = 1, .namespace_id = 1};
+    Agent_Reply reply = view;
+    reply.question = &pending;
+    Agent_Request get = {.command = AGENT_GET, .id = 1};
+    accept_reply(&get, &reply, (Aids_String_Slice){0}, 0);
+    agent_question_free(&pending);
+    assert(!view.question && asked.id == 9 && asked.items[0].count == 1);
+    assert(!strcmp(builder_text(&asked.items[0].text), body) && !strcmp(builder_text(&asked.items[0].options[0]), body));
+    reply.question = NULL;
+    accept_reply(&get, &reply, (Aids_String_Slice){0}, 0);
+    assert(!asked.id && !asked.items[0].text.items.items);
+    view = (Agent_Reply){0};
+}
+
 static void test_namespace_switch(void) {
-    view = (Agent_Reply){.id = 1, .namespace_id = 1, .question = {.id = 1, .count = 1}};
+    view = (Agent_Reply){.id = 1, .namespace_id = 1};
+    asked = (Agent_Question){.id = 1, .count = 1};
     sync_question_draft();
     question_answers[0].choices = 1;
     set_editor_text(&draft, "Old folder draft");
     set_editor_text(&question_answers[0].text, "Old folder answer");
     Agent_Reply reply = view;
     reply.namespace_id = 2;
+    reply.question = &(Agent_Question){.id = 1, .count = 1}; // IDs repeat in other folders.
     Agent_Request request = {.command = AGENT_GET, .id = 1, .namespace_id = 2};
     accept_reply(&request, &reply, (Aids_String_Slice){0}, 0);
     sync_question_draft();
     assert(!*builder_text(&draft) && !*builder_text(&question_answers[0].text));
     assert(!question_answers[0].choices && view.namespace_id == 2);
+    agent_question_free(&asked);
     view = (Agent_Reply){0};
 }
 
@@ -1510,6 +1534,7 @@ int main(int argc, char **argv) {
     test_opening_prompt();
     test_question_keys();
     test_delete_reply();
+    test_question_copy();
     test_namespace_switch();
     test_markdown();
     test_markdown_transcript();

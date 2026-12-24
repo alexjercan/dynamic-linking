@@ -52,7 +52,7 @@ pid_t test_voice_start(void) {
     notice = NULL;
     editor_clear_text(&editing, &draft);
     view.id = 1;
-    view.question = (Agent_Question){0};
+    asked = (Agent_Question){0};
     voice_question_id = 0;
     toggle_dictation();
     return voice.recording ? (int)platform_process_id(voice.recorder) : 0;
@@ -65,7 +65,7 @@ pid_t test_voice_question_start(void) {
     if (!editor_replace_selection(&editing, &insert, (Text_Buffer){.grow = &draft},
                            aids_string_slice_from_cstr("Keep the composer draft"))) return 0;
     view.id = 1;
-    view.question = (Agent_Question){.id = 4, .count = 2, .items = {{.freeform = 1}, {.freeform = 1}}};
+    asked = (Agent_Question){.id = 4, .count = 2, .items = {{.freeform = 1}, {.freeform = 1}}};
     shortcut = true;
     poll_voice();
     shortcut = false;

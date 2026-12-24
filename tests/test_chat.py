@@ -1,5 +1,6 @@
 """Exercise the in-process Agents manager and live Clanker reloads under Xvfb."""
 
+from collections import namedtuple
 from contextlib import contextmanager
 from ctypes import Structure, c_char, c_char_p, c_uint32, c_uint64, c_void_p, sizeof
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+from struct import calcsize, unpack_from
 import subprocess
 import tempfile
 import time
@@ -30,13 +32,7 @@ REPLY_FILE = "chat-test.reply"
 CONFIG_FIELDS = [("provider", c_char * 8), ("model", c_char * 128), ("thinking", c_char * 16)]
 
 
-class QuestionItem(Structure):
-    _fields_ = [(name, c_uint32) for name in ("count", "multiple", "freeform")]
-    _fields_ += [("text", c_char * 257), ("options", (c_char * 97) * 4)]
-
-
-class Question(Structure):
-    _fields_ = [("id", c_uint32), ("count", c_uint32), ("items", QuestionItem * 3)]
+Question = namedtuple("Question", "id count texts", defaults=(0, 0, ()))
 
 
 class QuestionAnswer(Structure):
@@ -66,7 +62,7 @@ class Summary(Structure):
 class Reply(Structure):
     _fields_ = [(name, c_uint32) for name in ("id", "count", "selected", "ok")]
     _fields_ += [("agents", Summary * AGENT_LIMIT), ("status", c_char * 160),
-                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question", Question),
+                 *[(name, c_uint64) for name in ("history_at", "history_end", "live_size")], ("question_pointer", c_void_p),
                  ("namespace_id", c_uint32), ("history_revision", c_uint64),
                  ("opening_queued", c_uint32), ("unsent_size", c_uint64)]
 
@@ -96,6 +92,11 @@ def request(path, command, id=0, **kwargs):
     response.unlink()
     reply = Reply.from_buffer_copy(data)
     body = data[sizeof(Reply):]
+    reply.question = Question()
+    if reply.question_pointer:
+        id, count = unpack_from("=II", body)
+        *texts, body = body[calcsize("=II"):].split(b"\0", count)
+        reply.question = Question(id, count, texts)
     assert len(body) == reply.history_end - reply.history_at + reply.live_size + reply.unsent_size
     reply.transcript = body[:len(body) - reply.unsent_size]
     reply.unsent = body[len(reply.transcript):]

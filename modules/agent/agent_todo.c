@@ -32,20 +32,8 @@ bool todo_parse_status(const char *text, Todo_Status *status) {
     return false;
 }
 
-bool todo_set_text(Aids_String_Builder *out, const char *text) {
-    Aids_String_Builder next;
-    aids_string_builder_init(&next);
-    if (*text && aids_string_builder_append_slice(&next, aids_string_slice_from_parts((const unsigned char *)text, strlen(text) + 1)) != AIDS_OK) {
-        aids_string_builder_free(&next);
-        return false;
-    }
-    aids_string_builder_free(out);
-    *out = next;
-    return true;
-}
-
 const char *todo_description(const Todo *task) {
-    return task->description.items.count ? (const char *)task->description.items.items : "";
+    return builder_text(&task->description);
 }
 
 static Todo *find(const Todo_Tree *tree, uint32_t id) {
@@ -149,7 +137,7 @@ bool todo_clone(Todo_Tree *out, const Todo_Tree *source) {
     for (size_t i = 0; i < out->tasks.count; ++i) {
         const char *text = todo_description(items + i);
         aids_string_builder_init(&items[i].description);
-        if (todo_set_text(&items[i].description, text)) continue;
+        if (builder_set_text(&items[i].description, text)) continue;
         out->tasks.count = i; // The source owns the other descriptions.
         todo_clear(out);
         return false;
@@ -223,7 +211,7 @@ const char *todo_apply(Todo_Tree *tree, const Todo_Change *change, uint32_t *id)
             tree->collapsed = false;
         }
         if (change->title) strcpy(t->title, change->title);
-        if (change->description && !todo_set_text(&t->description, change->description)) return NO_DESCRIPTION_MEMORY;
+        if (change->description && !builder_set_text(&t->description, change->description)) return NO_DESCRIPTION_MEMORY;
         if (change->set_assignment) t->assigned_to = change->assigned_to;
         if (change->set_status) t->status = change->status;
     }
@@ -321,7 +309,7 @@ static bool load_tree(Todo_Tree *tree, struct json_object *saved) {
             !title || !description || title_error(title) || description_error(description)) return false;
         t.collapsed = json_object_get_boolean(hidden);
         strcpy(t.title, title);
-        if (!todo_set_text(&t.description, description)) return false;
+        if (!builder_set_text(&t.description, description)) return false;
         if (aids_array_append(&tree->tasks, &t) != AIDS_OK) {
             aids_string_builder_free(&t.description);
             return false;

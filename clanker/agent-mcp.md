@@ -57,7 +57,8 @@ keeps the current Pi provider unless you supply another. A qualified model ID
 can change both. To change only the Pi provider, supply `provider` alone.
 If you change the harness, supply any other settings the new harness needs.
 
-`initial_prompt` accepts up to 4096 UTF-8 bytes of multiline instructions.
+`initial_prompt` accepts multiline instructions. It has no limit of its own.
+The request limit of 128 KiB applies.
 On edit, omit it to keep the current instructions or pass an empty string
 to clear them. The next chat request, peer handoff, or auto-claimed to-do
 carries the latest instructions if the conversation is new, the instructions
@@ -111,6 +112,11 @@ has `available: false` and no agents.
 | `waiting_background` | The turn ended, and background jobs still run. |
 | `blocked` | Waits for an answer. `question` has the `question_id` and the `questions` with their options. |
 | `stopped` | The CLI does not run. |
+
+`list_projects` cuts each question at 256 bytes and each option at 96 bytes, so
+that many long questions cannot make the list too large to send. The `question`
+then has `shortened: true`. `check_agent_status` gives the full text, which
+`answer_agent_question` needs for `selected`.
 
 `send_message` follows the [message rules](#messages) with these differences:
 
@@ -290,7 +296,11 @@ See [File attachments and previews](chat.md#file-attachments-and-previews).
 Use `ask_user` during an active turn. Each entry has a `question` string and
 can have up to four `options` (strings). `allowMultiple` is false by default.
 `allowFreeform` defaults to true for text-only questions and false for questions
-with options. There can be one pending batch per agent. Example:
+with options. There can be one pending batch per agent. The texts have no
+limit of their own, but the whole request can have at most 128 KiB. An option
+is one line. The chat shows at most three rows of an option, so keep it short.
+A long question scrolls. If a field is wrong, the error names the question,
+the option, and the problem. Example:
 
 ```json
 {"questions":[{"question":"Which checks should I run?","options":["Unit tests","UI tests"],"allowMultiple":true},{"question":"Any other instructions?"}]}
@@ -327,7 +337,7 @@ also cannot ask the user directly.
 
 ## Messages
 
-Send up to 4096 bytes of UTF-8 per message. Each recipient has a FIFO queue of
+A message has no limit of its own. The request limit of 128 KiB applies. Each recipient has a FIFO queue of
 16 waiting messages. Clanker rejects sends to a full queue or to the sender
 itself. A stopped agent starts, and it gets the message when its session is
 ready. Each delivered prompt identifies the sending agent and

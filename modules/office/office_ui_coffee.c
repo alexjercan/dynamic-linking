@@ -58,7 +58,7 @@ typedef struct {
     Aids_Array messages;
     Office_Window_Scroll scroll;
     Editor editor;
-    char draft[AGENT_MESSAGE_CAP];
+    Aids_String_Builder draft;
 } Meeting;
 
 typedef enum { TAB_TEAM, TAB_RETRO, TAB_ALL_HANDS, TAB_COUNT } Tab;
@@ -123,6 +123,7 @@ void office_coffee_unload(void) {
     for (size_t i = 0; i < TAB_COUNT; ++i) {
         forget_messages(&table.meetings[i]);
         aids_array_free(&table.meetings[i].messages);
+        aids_string_builder_free(&table.meetings[i].draft);
     }
     aids_string_builder_free(&table.history);
     aids_string_builder_free(&table.plain);
@@ -439,14 +440,14 @@ static void send_draft(const Office_Window *window) {
     message->done = true;
     snprintf(message->name, sizeof message->name, "You");
     snprintf(message->role, sizeof message->role, "%s", table.tab == TAB_ALL_HANDS ? "To everybody" : TextFormat("To %s", takeaways()->name));
-    set_text(&message->text, meeting->draft);
+    set_text(&message->text, builder_text(&meeting->draft));
     meeting->scroll.above = false;
     bool sent;
     if (table.tab == TAB_ALL_HANDS) {
-        sent = ask_everybody(window, TAB_ALL_HANDS, meeting->draft);
+        sent = ask_everybody(window, TAB_ALL_HANDS, builder_text(&meeting->draft));
     } else {
         const Agent_Summary *lead = find_agent(window->spaces, window->folder, takeaways()->agent);
-        if (lead != NULL) ask(window->spaces, window->folder, meeting, lead, meeting->draft, false);
+        if (lead != NULL) ask(window->spaces, window->folder, meeting, lead, builder_text(&meeting->draft), false);
         sent = lead != NULL && !message_at(meeting, message_count(meeting) - 1)->failed;
         office_window_say(lead == NULL ? TextFormat("%s does not work here anymore.", takeaways()->name) :
                           sent ? NULL : TextFormat("%s did not get the message.", lead->name));
@@ -456,7 +457,7 @@ static void send_draft(const Office_Window *window) {
         set_state(message_at(meeting, index), "Not sent");
         return;
     }
-    meeting->draft[0] = '\0';
+    editor_clear_text(&window->ui->editing, &meeting->draft);
     meeting->editor = (Editor){.focused = true, .blink_start = GetTime()};
 }
 
@@ -596,7 +597,7 @@ static void draw_composer(const Office_Window *window, Rectangle *area, bool ena
     Rectangle bar = {area->x, area->y + area->height - height, area->width, height};
     area->height -= height + gap;
     if (office_voice_active()) {
-        const char *problem = office_voice_poll(ui, (Text_Buffer){.fixed = meeting->draft, .capacity = sizeof meeting->draft}, &meeting->editor);
+        const char *problem = office_voice_poll(ui, (Text_Buffer){.grow = &meeting->draft}, &meeting->editor);
         if (problem != NULL) {
             office_window_say(problem);
             table.voice_sends = false;
@@ -607,14 +608,14 @@ static void draw_composer(const Office_Window *window, Rectangle *area, bool ena
     float right = bar.x + bar.width, y = bar.y + bar.height - button;
     Rectangle send = office_window_from_right(window, &right, y, SEND_LABEL), microphone = office_window_from_right(window, &right, y, MIC_LABEL);
     meeting->editor.focused = true;  // The only text field.
-    bool enter = office_window_composer(window, MESSAGE_NAME, &meeting->editor, meeting->draft, sizeof meeting->draft,
+    bool enter = office_window_composer(window, MESSAGE_NAME, &meeting->editor, &meeting->draft,
                                         (Rectangle){bar.x, bar.y, right - bar.x, bar.height}, hint);
     draw_microphone(window, microphone);
     if (enter && office_voice_recording()) {
         office_window_say(office_voice_toggle());
         table.voice_sends = true;
     }
-    bool ready = enabled && !blank(meeting->draft) && !office_voice_active();
+    bool ready = enabled && !blank(builder_text(&meeting->draft)) && !office_voice_active();
     if (office_window_button(window, SEND_LABEL, send, ready, OFFICE_BUTTON_PRIMARY) || ((enter || spoken) && ready)) send_draft(window);
 }
 

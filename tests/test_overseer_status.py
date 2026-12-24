@@ -106,12 +106,17 @@ def check_stopped(client, build, state_home, ids):
 def check_question(client, build, id, index):
     assert request(build, PROMPT, id, namespace_id=1, prompt=b"Wait for steering").ok
     wait_state(client, 1, id, "working")
-    asked = Mcp(build, index, "pi").tool(ASK_USER, {"questions": [{"question": "Which one?", "options": ["A", "B"]}]})
+    # Quotes grow most in JSON. The project list shortens long texts, and the status check has all of them.
+    text, option = '"' * 30000, "x" * 95 + "\u00e9" * 20
+    question = {"question": text, "options": [option, "B"], "allowMultiple": False, "allowFreeform": False}
+    asked = Mcp(build, index, "pi").tool(ASK_USER, {"questions": [question]})
     wait_state(client, 1, id, "blocked")
     until(lambda: not request(build, GET, id, namespace_id=1).agent(id).busy, "question ends the turn")
     result, _ = check(client, build, id, "blocked")
     assert result["question"]["question_id"] == asked["question_id"]
-    assert result["question"] == agent(client, 1, id)["question"]
+    assert result["question"]["questions"] == [question] and "shortened" not in result["question"]
+    assert agent(client, 1, id)["question"] == {"question_id": asked["question_id"], "shortened": True, "questions": [
+        question | {"question": text[:256] + "...", "options": ["x" * 95 + "...", "B"]}]}
 
 
 def check_errors(client, build, id, empty):
@@ -119,8 +124,8 @@ def check_errors(client, build, id, empty):
     for args, error in (
         ({"project_id": 9, "agent_id": 1}, "Unknown project"), ({"project_id": OVERSEER, "agent_id": 1}, "Unknown project"),
         ({"project_id": 1, "agent_id": 99}, "Unknown agent"), ({"project_id": 1, "agent_id": empty}, "no conversation"),
-        ({"project_id": 1}, "Invalid tool"), (target | {"prompt": ""}, "Invalid tool"), (target | {"prompt": 1}, "Invalid tool"),
-        (target | {"extra": 1}, "Invalid tool"), (target | {"prompt": "x" * 4097}, "Invalid tool"),
+        ({"project_id": 1}, "Invalid tool"), (target | {"prompt": ""}, "Invalid prompt: the text is empty"), (target | {"prompt": 1}, "Invalid prompt: use a string"),
+        (target | {"extra": 1}, "Invalid tool"),
         (target | {"prompt": "Fail the fork"}, "CLI exited"), (target | {"prompt": "Empty fork answer"}, "empty answer"),
     ):
         assert error in client.tool(CHECK, args, error=True), args

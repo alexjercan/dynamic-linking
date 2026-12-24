@@ -16,6 +16,8 @@ from test_workspace import CONFIGS, start, state_file
 PLANNER = "Investigate and plan only. Never implement.\nCreate Clanker MCP to-dos only on request."
 WORKER = "Implement the assigned work.\nVerify each change."
 PLANNER_UPDATED = "Investigate and summarize only."
+LATEST = "Latest edit. " + "Check each layer of the change. " * 400 + "End."  # Instructions have no fixed limit.
+PLAN = "Implement the plan. " + "Read each step first. " * 300 + "End."
 MARKER = b" Initial instructions applied [Done]\n"
 
 
@@ -132,11 +134,11 @@ def test_prompts(work, display, state_home):
         assert len(inputs(build, worker_mcp)) == 1 and inputs(build, worker_mcp)[0].startswith("Clanker background job")
         assert MARKER not in transcript(worker)
 
-        message = queue(planner_mcp, worker, "Implement the plan")
-        expected = combined(WORKER, peer_prompt(message, planner, "Planner resized", "Implement the plan"))
+        message = queue(planner_mcp, worker, PLAN)
+        expected = combined(WORKER, peer_prompt(message, planner, "Planner resized", PLAN))
         until(lambda: completed(build, worker, expected.encode()), "first peer handoff delivered with instructions")
         assert inputs(build, worker_mcp)[1:] == [expected]
-        assert b'"text":"Implement the plan"' in transcript(worker)
+        assert f'"text":"{PLAN}"'.encode() in transcript(worker)
 
         worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "name": "Worker"})
         worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "initial_prompt": WORKER})
@@ -152,10 +154,10 @@ def test_prompts(work, display, state_home):
         assert transcript(worker).count(MARKER) == 2
 
         worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "initial_prompt": "First edit"})
-        worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "initial_prompt": "Latest edit"})
+        worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "initial_prompt": LATEST})
         assert request(build, PROMPT, worker, prompt=b"Reject initial request").ok
         until(lambda: request(build, GET, worker).status == b"Test prompt rejected", "provider rejects combined prompt")
-        assert inputs(build, worker_mcp)[-1] == combined("Latest edit", "Reject initial request")
+        assert inputs(build, worker_mcp)[-1] == combined(LATEST, "Reject initial request")
         assert transcript(worker).count(MARKER) == 2
         resumed_at = len(launches(build))
 
@@ -163,7 +165,7 @@ def test_prompts(work, display, state_home):
     saved_agents = {agent["id"]: agent for agent in saved["agents"]}
     assert saved_agents[planner_copy]["initialPrompt"]["text"] == PLANNER
     pending = saved_agents[worker]["initialPrompt"]
-    assert pending["text"] == "Latest edit" and pending["appliedRevision"] < pending["revision"]
+    assert pending["text"] == LATEST and pending["appliedRevision"] < pending["revision"]
     legacy = {"name": "Workspace planner", "text": "Preserve the existing project template."}
     saved["promptPresets"] = [legacy]
     store.write_text(json.dumps(saved))
@@ -177,7 +179,7 @@ def test_prompts(work, display, state_home):
         worker_mcp = Mcp(build, resumed_at, "pi")
         until(lambda: request(build, GET, worker).status == b"Ready", "worker resumes")
         assert inputs(build, worker_mcp) == []
-        turn(worker_mcp, worker, "After restart", combined("Latest edit", "After restart"))
+        turn(worker_mcp, worker, "After restart", combined(LATEST, "After restart"))
         turn(worker_mcp, worker, "Continue after restart", "Continue after restart")
         worker_mcp.tool(EDIT_AGENT, {"agent_id": worker, "initial_prompt": ""})
         turn(worker_mcp, worker, "After clearing", "After clearing")

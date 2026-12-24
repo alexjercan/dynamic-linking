@@ -1,10 +1,12 @@
-/* Test-only mailbox: one Agent_Request file in, one Agent_Reply file out. */
+/* Test-only mailbox: one Agent_Request file in, one Agent_Reply file out.
+ * After the reply come the pending question, if there is one, and the history. */
 #ifndef CLANKER_TEST_AGENT_MAILBOX_H
 #define CLANKER_TEST_AGENT_MAILBOX_H
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #define TEST_REQUEST "build/chat-test.request"
@@ -13,6 +15,17 @@
 
 static void test_error(const char *message) {
     fprintf(stderr, "Chat test adapter: %s\n", message);
+}
+
+static bool write_question(FILE *output, const Agent_Question *question) {
+    if (!question) return true;
+    uint32_t head[] = {question->id, question->count};
+    bool ok = fwrite(head, sizeof head, 1, output) == 1;
+    for (uint32_t i = 0; ok && i < question->count; ++i) {
+        const char *text = builder_text(&question->items[i].text);
+        ok = fwrite(text, strlen(text) + 1, 1, output) == 1;
+    }
+    return ok;
 }
 
 static void pump_test_request(Agent_Namespaces *manager) {
@@ -50,7 +63,7 @@ static void pump_test_request(Agent_Namespaces *manager) {
         if (!output) {
             test_error("Could not open reply file");
         } else {
-            bool written = fwrite(&reply, sizeof reply, 1, output) == 1 &&
+            bool written = fwrite(&reply, sizeof reply, 1, output) == 1 && write_question(output, reply.question) &&
                            (!history.items.count || fwrite(history.items.items, history.items.count, 1, output) == 1);
             int closed = fclose(output);
             if (!written || closed != 0 || rename(TEST_REPLY_TEMP, TEST_REPLY) != 0) {

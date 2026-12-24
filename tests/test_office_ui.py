@@ -117,7 +117,8 @@ def test_chat(office, id, name, client):
     client.tool(TODO_CREATE, {"title": f"Task of {name}"})
     until(lambda: b"Tool: " in request(build, GET, id).transcript, "tool record")
     client.tool(ASK_USER, {"questions": [
-        {"question": "Which wall?", "options": ["North", "South"], "allowFreeform": False},
+        {"question": "Which wall? " + "A long question scrolls. " * 60 + "End.",  # Longer than one TextFormat buffer.
+         "options": ["North", "South " + "with a long reason " * 20], "allowFreeform": False},
         {"question": "Which **color** do you want for it?", "options": ["Red"], "allowFreeform": True}]})
     until(lambda: windows(office)["question"], "question in the bubble")
     until(lambda: not request(build, GET, id).agent(id).busy, "end of the turn")

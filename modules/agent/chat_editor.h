@@ -3,6 +3,7 @@
 
 #include <raylib.h>
 #include "../../vendor/aids.h"
+#include "agent_text.h"
 #include "chat_input.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -58,15 +59,6 @@ typedef struct {
     int count, columns, visible, max_visible, fixed_multiline_height;
     Rectangle rect;
 } Text_Layout;
-
-static inline const char *builder_text(const Aids_String_Builder *text) {
-    return text->items.count ? (const char *)text->items.items : "";
-}
-
-static inline Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
-    return aids_string_slice_from_parts((const unsigned char *)builder_text(text),
-                                        text->items.count ? text->items.count - 1 : 0);
-}
 
 /* The thumb of a vertical scrollbar. content and visible have the same unit, and so do offset and max_offset. */
 Rectangle scroll_thumb(Rectangle track, float visible, float content, int offset, int max_offset, float minimum);

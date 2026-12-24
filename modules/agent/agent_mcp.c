@@ -2,6 +2,7 @@
 #include "agent_mcp.h"
 
 #include <limits.h>
+#include <stdarg.h>
 #include <string.h>
 
 #define RPC_VERSION "2.0"
@@ -68,6 +69,7 @@
 #define OUT_PROJECTS "projects"
 #define OUT_AVAILABLE "available"
 #define OUT_STATUS "status"
+#define OUT_SHORTENED "shortened"
 #define OUT_WORKING "working"
 #define OUT_WAITING_BACKGROUND "waiting_background"
 #define OUT_BLOCKED "blocked"
@@ -102,6 +104,11 @@
 #define OUT_QUESTION ARG_QUESTION_ID
 #define OUT_WAITING "waiting_for_user"
 #define OUT_INSTRUCTIONS "instructions"
+#define ARGUMENT_ERROR_CAP 192
+#define LISTED_QUESTION_CAP 256 // Bytes of a question in the project list.
+#define LISTED_OPTION_CAP 96
+#define QUESTION_ALLOCATION_FAILED "Could not allocate the question."
+#define QUESTION_HINT "Keep each option short: the chat shows at most three rows of it. "
 #define MCP_QUESTION_GUIDANCE "If list_agents shows a parent_id for your agent, send questions to that parent " \
     "with send_message, then end the turn. Only agents without a parent_id can use ask_user."
 #define OUT_STATE "state"
@@ -275,7 +282,7 @@ static const Tool_Spec tools[] = {
       FIELDS(REQUIRED(TODO_ID, FIELD_ID), TODO_FIELDS(OPTIONAL)), NULL },
     { TODO_DELETE_TOOL, "Delete a shared to-do. If it has subtasks, explicitly set recursive to true.",
       FIELDS(REQUIRED(TODO_ID, FIELD_ID), OPTIONAL(TODO_RECURSIVE, FIELD_BOOL)), SCHEMA_DESTRUCTIVE },
-    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers. " MCP_QUESTION_GUIDANCE,
+    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers. " QUESTION_HINT MCP_QUESTION_GUIDANCE,
       FIELDS(REQUIRED(ARG_QUESTIONS, FIELD_QUESTIONS)), NULL },
     { MCP_DELETE, "Stop and remove a Clanker agent and all its descendants, discarding their queued messages.",
       FIELDS(REQUIRED(ARG_AGENT_ID, FIELD_ID)), SCHEMA_DESTRUCTIVE },
@@ -287,7 +294,8 @@ static const Tool_Spec tools[] = {
 static const Tool_Spec overseer_tools[] = {
     { MCP_LIST_PROJECTS, "List the open projects and their agents. An agent's state is "
       OUT_IDLE ", " OUT_WORKING ", " OUT_WAITING_BACKGROUND " (its turn ended and its background jobs still run), "
-      OUT_BLOCKED " (it waits for an answer to the included question), or " OUT_STOPPED ".", NULL, SCHEMA_READ_ONLY },
+      OUT_BLOCKED " (it waits for an answer to the included question), or " OUT_STOPPED ". "
+      "If a question has " OUT_SHORTENED ", call " MCP_CHECK " for the full text before you answer it.", NULL, SCHEMA_READ_ONLY },
     { MCP_OPEN_PROJECT, "Open a folder as a project in the sidebar. Use an absolute path. "
       "A folder that is already open returns its project ID.",
       FIELDS(REQUIRED(ARG_PATH, FIELD_TEXT)), NULL },
@@ -318,7 +326,7 @@ static const Tool_Spec overseer_tools[] = {
       "Give one answer for each question, in order. Use the exact option text in selected, "
       "and text only if the question has allowFreeform.",
       FIELDS(TARGET_FIELDS, REQUIRED(ARG_QUESTION_ID, FIELD_ID), REQUIRED(ARG_ANSWERS, FIELD_ANSWERS)), NULL },
-    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers.",
+    { MCP_ASK, "Ask the user in Clanker. Ends your turn until the user answers. " QUESTION_HINT,
       FIELDS(REQUIRED(ARG_QUESTIONS, FIELD_QUESTIONS)), NULL },
     SKILLS_SPEC,
     ATTACH_SPEC,
@@ -554,23 +562,19 @@ static bool set_model_provider(Agent_Request *r, const char *provider) {
     return qualify_model(r, provider, n);
 }
 
-static bool read_initial_prompt(Json *args, Agent_Request *r, size_t *known) {
+static void read_initial_prompt(Json *args, Agent_Request *r, size_t *known) {
     Json *value;
-    if (!json_object_object_get_ex(args, ARG_INITIAL_PROMPT, &value)) return true;
-    if (!json_object_is_type(value, json_type_string)) return false;
-    size_t size = (size_t)json_object_get_string_len(value);
-    const char *text = json_object_get_string(value);
-    if (size >= AGENT_INITIAL_PROMPT_CAP || memchr(text, '\0', size)) return false;
-    r->initial_prompt = text;
+    if (!json_object_object_get_ex(args, ARG_INITIAL_PROMPT, &value)) return;
+    r->initial_prompt = json_object_get_string(value); // text_argument_error checked it.
     ++*known;
-    return true;
 }
 
 static bool read_creation(Json *args, size_t count, Agent_Request *r) {
     Json *value;
     bool has_provider = json_object_object_get_ex(args, ARG_PROVIDER, &value);
     size_t known = 4 + has_provider;
-    if (!read_initial_prompt(args, r, &known) || count != known || !copy_arg(args, MCP_NAME, r->name, sizeof r->name) ||
+    read_initial_prompt(args, r, &known);
+    if (count != known || !copy_arg(args, MCP_NAME, r->name, sizeof r->name) ||
         !copy_arg(args, ARG_HARNESS, r->provider, sizeof r->provider) ||
         !copy_arg(args, ARG_MODEL_ID, r->model, sizeof r->model) ||
         !copy_arg(args, ARG_THINKING, r->thinking, sizeof r->thinking)) return false;
@@ -596,7 +600,8 @@ static bool read_edit(Json *args, size_t count, Agent_Request *r, const char **p
         if (!*provider || strchr(*provider, AGENT_PI_MODEL_SEPARATOR)) return false;
         ++known;
     }
-    return read_initial_prompt(args, r, &known) && known == count;
+    read_initial_prompt(args, r, &known);
+    return known == count;
 }
 
 static bool merge_edit(Agent_Request *r, const Agent_Summary *current, const char *provider) {
@@ -628,45 +633,100 @@ static bool valid_message(const char *text) {
     return true;
 }
 
-static bool read_questions(Json *args, Agent_Question *q) {
+/* An error with a position. The reply copies the text, and calls run one after the other. */
+__attribute__((format(printf, 1, 2))) static const char *argument_error(const char *format, ...) {
+    static char text[ARGUMENT_ERROR_CAP];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    return text;
+}
+
+/* What is wrong with a text argument, or NULL. */
+static const char *text_problem(Json *value) {
+    if (!json_object_is_type(value, json_type_string)) return "use a string";
+    const char *text = json_object_get_string(value);
+    if (strlen(text) != (size_t)json_object_get_string_len(value)) return "the text has a NUL character";
+    if (!text[strspn(text, " \t\r\n")]) return "the text is empty";
+    return valid_message(text) ? NULL : "the text has control characters";
+}
+
+/* Check the free text of a tool before the other arguments. */
+static const char *text_argument_error(const char *tool, Json *args) {
+    Json *value;
+    if (!strcmp(tool, MCP_CREATE) || !strcmp(tool, MCP_EDIT)) {
+        if (!json_object_object_get_ex(args, ARG_INITIAL_PROMPT, &value)) return NULL;
+        // The manager checks the text. An empty one clears the instructions.
+        bool whole = json_object_is_type(value, json_type_string) &&
+                     strlen(json_object_get_string(value)) == (size_t)json_object_get_string_len(value);
+        return whole ? NULL : "Invalid " ARG_INITIAL_PROMPT ": use a string without NUL characters.";
+    }
+    const char *key = !strcmp(tool, MCP_SEND) ? RPC_MESSAGE : !strcmp(tool, MCP_CHECK) ? ARG_PROMPT : NULL;
+    if (!key || !json_object_object_get_ex(args, key, &value)) return NULL;
+    const char *problem = text_problem(value);
+    return problem ? argument_error("Invalid %s: %s.", key, problem) : NULL;
+}
+
+static const char *read_options(Json *list, size_t question, Agent_Question_Item *item) {
+    size_t count = json_object_is_type(list, json_type_array) ? json_object_array_length(list) : 0;
+    if (!count || count > AGENT_OPTION_LIMIT)
+        return argument_error("Question %zu: " ARG_OPTIONS " must be an array of 1 to %d strings.", question, AGENT_OPTION_LIMIT);
+    for (size_t i = 0; i < count; ++i) {
+        Json *value = json_object_array_get_idx(list, i);
+        const char *problem = text_problem(value);
+        if (!problem && strpbrk(json_object_get_string(value), "\r\n\t")) problem = "use one line without tabs";
+        if (problem) return argument_error("Question %zu, option %zu: %s.", question, i + 1, problem);
+        if (!builder_set_text(&item->options[i], json_object_get_string(value))) return QUESTION_ALLOCATION_FAILED;
+    }
+    item->count = (uint32_t)count;
+    return NULL;
+}
+
+static const char *read_question(Json *entry, size_t question, Agent_Question_Item *item) {
+    Json *value;
+    if (!json_object_is_type(entry, json_type_object)) return argument_error("Question %zu: use an object.", question);
+    if (!json_object_object_get_ex(entry, ARG_QUESTION, &value))
+        return argument_error("Question %zu: " ARG_QUESTION " is missing.", question);
+    const char *problem = text_problem(value);
+    if (problem) return argument_error("Question %zu: invalid " ARG_QUESTION ": %s.", question, problem);
+    if (!builder_set_text(&item->text, json_object_get_string(value))) return QUESTION_ALLOCATION_FAILED;
+    int known = 1;
+    if (json_object_object_get_ex(entry, ARG_OPTIONS, &value)) {
+        const char *error = read_options(value, question, item);
+        if (error) return error;
+        ++known;
+    }
+    item->freeform = !item->count;
+    const struct { const char *key; uint32_t *out; } flags[] = {{ARG_FREEFORM, &item->freeform}, {ARG_MULTIPLE, &item->multiple}};
+    for (size_t i = 0; i < sizeof flags / sizeof *flags; ++i) {
+        if (!json_object_object_get_ex(entry, flags[i].key, &value)) continue;
+        if (!json_object_is_type(value, json_type_boolean))
+            return argument_error("Question %zu: %s must be true or false.", question, flags[i].key);
+        *flags[i].out = json_object_get_boolean(value);
+        ++known;
+    }
+    if (known != json_object_object_length(entry))
+        return argument_error("Question %zu: unknown field. Use " ARG_QUESTION ", " ARG_OPTIONS ", " ARG_MULTIPLE ", and " ARG_FREEFORM ".", question);
+    if (!item->count && !item->freeform)
+        return argument_error("Question %zu: give " ARG_OPTIONS " or allow a typed answer with " ARG_FREEFORM ".", question);
+    if (!item->count && item->multiple) return argument_error("Question %zu: " ARG_MULTIPLE " needs " ARG_OPTIONS ".", question);
+    return NULL;
+}
+
+/* Returns what is wrong, or NULL. The caller frees q in both cases. */
+static const char *read_questions(Json *args, Agent_Question *q) {
     Json *questions = get(args, ARG_QUESTIONS);
-    if (json_object_object_length(args) != 1 || !json_object_is_type(questions, json_type_array)) return false;
-    size_t count = json_object_array_length(questions);
-    if (!count || count > AGENT_QUESTION_LIMIT) return false;
+    size_t count = json_object_is_type(questions, json_type_array) ? json_object_array_length(questions) : 0;
+    if (!count || count > AGENT_QUESTION_LIMIT)
+        return "Invalid " ARG_QUESTIONS ": use an array of 1 to " STRING(AGENT_QUESTION_LIMIT) " questions.";
+    if (json_object_object_length(args) != 1) return "Unknown argument. Use only " ARG_QUESTIONS ".";
     q->count = (uint32_t)count;
     for (size_t i = 0; i < count; ++i) {
-        Json *entry = json_object_array_get_idx(questions, i), *value;
-        Agent_Question_Item *item = &q->items[i];
-        if (!json_object_is_type(entry, json_type_object) ||
-            !copy_arg(entry, ARG_QUESTION, item->text, sizeof item->text) || !valid_message(item->text)) return false;
-        size_t known = 1;
-        if (json_object_object_get_ex(entry, ARG_OPTIONS, &value)) {
-            if (!json_object_is_type(value, json_type_array)) return false;
-            size_t options = json_object_array_length(value);
-            if (!options || options > AGENT_OPTION_LIMIT) return false;
-            item->count = (uint32_t)options;
-            for (size_t j = 0; j < options; ++j) {
-                const char *text = string(json_object_array_get_idx(value, j), sizeof item->options[j] - 1);
-                if (!valid_message(text) || strpbrk(text, "\r\n\t")) return false;
-                memcpy(item->options[j], text, strlen(text) + 1);
-            }
-            ++known;
-        }
-        item->freeform = !item->count;
-        if (json_object_object_get_ex(entry, ARG_FREEFORM, &value)) {
-            if (!json_object_is_type(value, json_type_boolean)) return false;
-            item->freeform = json_object_get_boolean(value);
-            ++known;
-        }
-        if (json_object_object_get_ex(entry, ARG_MULTIPLE, &value)) {
-            if (!json_object_is_type(value, json_type_boolean)) return false;
-            item->multiple = json_object_get_boolean(value);
-            ++known;
-        }
-        if (known != (size_t)json_object_object_length(entry) || (!item->freeform && !item->count) ||
-            (item->multiple && !item->count)) return false;
+        const char *error = read_question(json_object_array_get_idx(questions, i), i + 1, &q->items[i]);
+        if (error) return error;
     }
-    return true;
+    return NULL;
 }
 
 static uint32_t arg_id(Json *args, const char *key) {
@@ -747,24 +807,40 @@ static const char *list_agents(Agent_Manager *manager, uint32_t caller, Json *da
     return NULL;
 }
 
-static Json *question_json(const Agent_Question *question) {
+/* The text, cut to `cap` bytes with "..." at the end. A cap of 0 keeps all of it. */
+static Json *listed_text(const Aids_String_Builder *builder, size_t cap, bool *shortened) {
+    const char *text = builder_text(builder);
+    size_t length = strlen(text);
+    if (!cap || length <= cap) return json_object_new_string(text);
+    char cut[LISTED_QUESTION_CAP + sizeof "..."];
+    length = cap;
+    while (length && ((unsigned char)text[length] & 0xC0) == 0x80) --length; // Keep UTF-8 characters whole.
+    snprintf(cut, sizeof cut, "%.*s...", (int)length, text);
+    *shortened = true;
+    return json_object_new_string(cut);
+}
+
+/* A shortened question keeps the list of all agents below the response limit of the server. */
+static Json *question_json(const Agent_Question *question, bool shorten) {
+    bool shortened = false;
     Json *data = json_object_new_object(), *list = json_object_new_array();
     put_id(data, ARG_QUESTION_ID, question->id);
     json_object_object_add(data, ARG_QUESTIONS, list);
     for (uint32_t i = 0; i < question->count; ++i) {
         const Agent_Question_Item *item = &question->items[i];
         Json *entry = json_object_new_object();
-        put_string(entry, ARG_QUESTION, item->text);
+        json_object_object_add(entry, ARG_QUESTION, listed_text(&item->text, shorten ? LISTED_QUESTION_CAP : 0, &shortened));
         if (item->count) {
             Json *options = json_object_new_array();
             for (uint32_t j = 0; j < item->count; ++j)
-                json_object_array_add(options, json_object_new_string(item->options[j]));
+                json_object_array_add(options, listed_text(&item->options[j], shorten ? LISTED_OPTION_CAP : 0, &shortened));
             json_object_object_add(entry, ARG_OPTIONS, options);
         }
         json_object_object_add(entry, ARG_MULTIPLE, json_object_new_boolean(item->multiple != 0));
         json_object_object_add(entry, ARG_FREEFORM, json_object_new_boolean(item->freeform != 0));
         json_object_array_add(list, entry);
     }
+    if (shortened) json_object_object_add(data, OUT_SHORTENED, json_object_new_boolean(true));
     return data;
 }
 
@@ -777,10 +853,10 @@ static const char *state_name(Agent_State state) {
     return states[state];
 }
 
-static void put_state(Json *item, const char *key, const Agent_Detail *detail) {
+static void put_state(Json *item, const char *key, const Agent_Detail *detail, bool shorten) {
     put_string(item, key, state_name(detail->state));
     put_string(item, OUT_STATUS, detail->status);
-    if (detail->question) json_object_object_add(item, ARG_QUESTION, question_json(detail->question));
+    if (detail->question) json_object_object_add(item, ARG_QUESTION, question_json(detail->question, shorten));
 }
 
 Json *agent_mcp_update(uint32_t project, const char *path, const Agent_Detail *detail, Agent_State old_state) {
@@ -790,7 +866,7 @@ Json *agent_mcp_update(uint32_t project, const char *path, const Agent_Detail *d
     put_id(update, ARG_AGENT_ID, detail->info.id);
     put_string(update, MCP_NAME, detail->info.name);
     put_string(update, OUT_OLD_STATE, state_name(old_state));
-    put_state(update, OUT_NEW_STATE, detail);
+    put_state(update, OUT_NEW_STATE, detail, false);
     return update;
 }
 
@@ -814,7 +890,7 @@ static const char *list_projects(const Agent_Manager *overseer, Json *data) {
         for (size_t j = 0; manager && agent_mcp_detail(manager, j, &detail); ++j) {
             Json *item = agent_json(&detail.info);
             if (!item) return INVALID_PI_MODEL;
-            put_state(item, OUT_STATE, &detail);
+            put_state(item, OUT_STATE, &detail, true);
             json_object_object_add(item, ARG_AUTO_CLAIM, json_object_new_boolean(detail.info.auto_claim_todos != 0));
             json_object_array_add(agents, item);
         }
@@ -943,39 +1019,41 @@ static bool read_bool(Json *args, const char *key, bool *value, size_t *known) {
     return true;
 }
 
-/* Answers borrow text from args. Option texts become choice bits of the pending question. */
-static bool read_answers(Json *args, const Agent_Question *question, Agent_Request *r, const char **error) {
+/* Answers borrow text from args. Option texts become choice bits of the pending question.
+ * Returns what is wrong, or NULL. */
+static const char *read_answers(Json *args, const Agent_Question *question, Agent_Request *r) {
     Json *answers = get(args, ARG_ANSWERS), *value;
-    if (!json_object_is_type(answers, json_type_array)) return false;
-    size_t count = json_object_array_length(answers);
-    if (!count || count > AGENT_QUESTION_LIMIT) return false;
-    for (size_t i = 0; i < count; ++i) {
+    if (!json_object_is_type(answers, json_type_array)) return "Invalid " ARG_ANSWERS ": use an array.";
+    if (json_object_array_length(answers) != question->count) return "Give one answer for each question.";
+    for (uint32_t i = 0; i < question->count; ++i) {
         Json *entry = json_object_array_get_idx(answers, i);
-        if (!json_object_is_type(entry, json_type_object)) return false;
+        if (!json_object_is_type(entry, json_type_object)) return argument_error("Answer %u: use an object.", i + 1);
         const Agent_Question_Item *item = &question->items[i];
-        size_t known = 0;
+        int known = 0;
         if (json_object_object_get_ex(entry, ARG_TEXT, &value)) {
-            r->answers[i].text = string(value, INT_MAX);
-            if (!valid_message(r->answers[i].text)) return false;
+            const char *problem = text_problem(value);
+            if (problem) return argument_error("Answer %u: invalid " ARG_TEXT ": %s.", i + 1, problem);
+            r->answers[i].text = json_object_get_string(value);
             ++known;
         }
         if (json_object_object_get_ex(entry, ARG_SELECTED, &value)) {
-            if (!json_object_is_type(value, json_type_array) || !json_object_array_length(value) ||
-                json_object_array_length(value) > AGENT_OPTION_LIMIT) return false;
-            for (size_t j = 0; j < json_object_array_length(value); ++j) {
+            size_t selected = json_object_is_type(value, json_type_array) ? json_object_array_length(value) : 0;
+            if (!selected || selected > AGENT_OPTION_LIMIT)
+                return argument_error("Answer %u: " ARG_SELECTED " must be an array of 1 to %d strings.", i + 1, AGENT_OPTION_LIMIT);
+            for (size_t j = 0; j < selected; ++j) {
                 const char *text = string(json_object_array_get_idx(value, j), INT_MAX);
-                if (!text) return false;
                 uint32_t option = 0;
-                while (option < item->count && strcmp(item->options[option], text)) ++option;
-                if (option == item->count) *error = "A selected option is not in the question. Use the exact option text.";
-                else r->answers[i].choices |= 1u << option;
+                while (text && option < item->count && strcmp(builder_text(&item->options[option]), text)) ++option;
+                if (!text || option == item->count)
+                    return argument_error("Answer %u: a selected option is not in the question. Use the exact option text.", i + 1);
+                r->answers[i].choices |= 1u << option;
             }
             ++known;
         }
-        if (!known || known != (size_t)json_object_object_length(entry)) return false;
+        if (!known || known != json_object_object_length(entry))
+            return argument_error("Answer %u: give " ARG_SELECTED ", " ARG_TEXT ", or both, and no other field.", i + 1);
     }
-    if (count != question->count) *error = "Give one answer for each question.";
-    return true;
+    return NULL;
 }
 
 static bool find_detail(const Agent_Manager *manager, uint32_t agent, Agent_Detail *detail) {
@@ -1000,7 +1078,7 @@ Json *agent_mcp_status_reply(const Agent_Manager *overseer, uint32_t project, ui
     Json *data = json_object_new_object();
     put_id(data, ARG_PROJECT_ID, project);
     put_id(data, ARG_AGENT_ID, target);
-    put_state(data, OUT_STATE, &detail);
+    put_state(data, OUT_STATE, &detail, false);
     put_string(data, OUT_SUMMARY, text);
     return envelope(rpc_id, RPC_RESULT, tool_result(data, NULL));
 }
@@ -1010,7 +1088,7 @@ static bool check_agent(Agent_Manager *overseer, Json *args, size_t count, uint6
     uint32_t project = arg_id(args, ARG_PROJECT_ID), target = arg_id(args, ARG_AGENT_ID);
     Json *value;
     bool has_prompt = json_object_object_get_ex(args, ARG_PROMPT, &value);
-    const char *prompt = has_prompt ? string(value, AGENT_MESSAGE_CAP - 1) : NULL;
+    const char *prompt = has_prompt ? string(value, INT_MAX) : NULL;
     if (!project || !target || count != (size_t)(2 + has_prompt) || (has_prompt && !valid_message(prompt))) return false;
     *error = agent_mcp_check_status(overseer, project, target, prompt, ticket, rpc_id);
     return true;
@@ -1077,7 +1155,7 @@ static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const c
         if (manager) *error = agent_mcp_delete(manager, r.id);
         state = OUT_DELETED;
     } else if (!strcmp(name, MCP_SEND)) {
-        const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
+        const char *message = string(get(args, RPC_MESSAGE), INT_MAX);
         if (count != 3 || !valid_message(message)) return false;
         *error = agent_mcp_dispatch_work(overseer, caller, project, r.id, message);
         state = OUT_QUEUED;
@@ -1088,7 +1166,7 @@ static bool call_overseer_tool(Agent_Manager *overseer, uint32_t caller, const c
         const Agent_Question *question = manager ? pending_question(manager, r.id, r.question_id) : NULL;
         if (manager && !question) *error = "That question is no longer pending. Call " MCP_LIST_PROJECTS " again.";
         else if (question) {
-            if (!read_answers(args, question, &r, error)) return false;
+            *error = read_answers(args, question, &r);
             if (!*error) *error = agent_mcp_answer(manager, &r);
         }
         state = OUT_ANSWERED;
@@ -1134,6 +1212,8 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
     }
     bool shared = !strcmp(name, AGENT_MCP_LIST_SKILLS_TOOL) || !strcmp(name, MCP_ATTACH) ||
                   !strcmp(name, MCP_PREVIEW) || !strcmp(name, MCP_ASK);
+    error = text_argument_error(name, args);
+    if (error) return envelope(id, RPC_RESULT, tool_result(NULL, error));
     if (!strcmp(name, MCP_CHECK)) {
         if (!check_agent(manager, args, count, ticket, id, &error)) goto invalid;
         if (!error) return NULL;
@@ -1151,7 +1231,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         data = json_object_new_object();
         error = data ? list_skills(data, attached, source, resources) : "Could not allocate the attached skill list.";
     } else if (strcmp(name, MCP_SEND) == 0) {
-        const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
+        const char *message = string(get(args, RPC_MESSAGE), INT_MAX);
         uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;
         bool has_reply = json_object_object_get_ex(args, ARG_REPLY_TO, &value);
         if (!valid_message(message) || !target || count != (size_t)(2 + has_reply) || (has_reply && !reply)) goto invalid;
@@ -1287,11 +1367,12 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         }
     } else if (strcmp(name, MCP_ASK) == 0) {
         Agent_Question question = {0};
-        if (!args || !read_questions(args, &question)) goto invalid;
-        error = agent_mcp_ask(manager, caller, &question);
+        error = read_questions(args, &question);
+        if (!error) error = agent_mcp_ask(manager, caller, &question);
         data = json_object_new_object();
         put_id(data, OUT_QUESTION, question.id);
         put_string(data, OUT_STATE, OUT_WAITING);
+        agent_question_free(&question);
     } else if (strcmp(name, MCP_DELETE) == 0) {
         uint32_t target = arg_id(args, ARG_AGENT_ID);
         if (!target || count != 1) goto invalid;
@@ -1303,7 +1384,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
     if (!error) {
         bool sent = !strcmp(name, MCP_SEND);
         record_event(manager, caller, name, sent ? arg_id(args, ARG_AGENT_ID) : 0,
-                     sent ? string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1) : NULL);
+                     sent ? string(get(args, RPC_MESSAGE), INT_MAX) : NULL);
     }
     return envelope(id, RPC_RESULT, tool_result(data, error));
 

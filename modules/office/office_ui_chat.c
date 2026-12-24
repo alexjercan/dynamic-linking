@@ -16,6 +16,8 @@
 #define TEXT_PAD 4    // Inside the border of a message or a question.
 #define MESSAGE_WIDTH_PART 0.9f
 #define WHEEL_ROWS 3
+#define QUESTION_ROWS 8  // Visible rows of a question.
+#define OPTION_ROWS 3    // A longer option ends with "...".
 #define SCROLL_THUMB_MIN 12
 #define GROUP_MIN 4   // A longer run of calls is one row until the user opens it.
 #define GROUP_SERIAL (UINT64_C(1) << 63) // Marks the serial of a group.
@@ -58,6 +60,7 @@
 
 #define HISTORY_FAILED "Could not read the conversation."
 #define LAYOUT_FAILED "Could not lay out the conversation."
+#define QUESTION_FAILED "Could not allocate the question."
 #define DRAFT_LOAD_FAILED "Could not read the saved text."
 #define UNSENT_FAILED "Could not restore the unsent prompt."
 #define FIELD_CHANGED "Dictation stopped because the text field changed."
@@ -125,6 +128,8 @@ static struct {
     Agent_Question question;
     Answer answers[AGENT_QUESTION_LIMIT];
     uint32_t page, cursor;
+    int question_scroll;       // Pixels.
+    Aids_String_Builder label; // The last text with a prefix.
     Editor answer_editor;
     Text_Layout answer_layout;
 
@@ -161,6 +166,8 @@ void office_chat_close(void) {
     aids_string_builder_free(&chat.transcript);
     aids_string_builder_free(&chat.delta);
     aids_string_builder_free(&chat.draft);
+    aids_string_builder_free(&chat.label);
+    agent_question_free(&chat.question);
     for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i) aids_string_builder_free(&chat.answers[i].text);
     editor_free_layout(&chat.layout);
     editor_free_layout(&chat.answer_layout);
@@ -398,19 +405,26 @@ static void question_page(uint32_t page) {
     size_t end = builder_slice(&chat.answers[page].text).len;
     chat.page = page;
     chat.cursor = 0;
+    chat.question_scroll = 0;
     chat.answer_editor = (Editor){.focused = item->freeform && !item->count, .caret = end, .anchor = end,
                                     .blink_start = GetTime()};
 }
 
 static void update_question(Office_UI *ui, const Agent_Question *question) {
-    bool changed = question->id != chat.question.id;
-    if (changed && office_voice_active()) {
+    if ((question ? question->id : 0) == chat.question.id) return;
+    if ( office_voice_active()) {
         office_voice_cancel();
         chat.voice_sends = false;
         chat.notice = FIELD_CHANGED;
     }
-    chat.question = *question;
-    if (!changed || !question->id) return;
+    if (question && !agent_question_copy(&chat.question, question)) {
+        chat.notice = QUESTION_FAILED;
+        question = NULL;  // The next refresh tries again.
+    }
+    if (!question) {
+        agent_question_free(&chat.question);
+        return;
+    }
     for (size_t i = 0; i < AGENT_QUESTION_LIMIT; ++i) {
         chat.answers[i].choices = 0;
         editor_clear_text(&ui->editing, &chat.answers[i].text);
@@ -460,7 +474,7 @@ static bool send_request(Office_UI *ui, Agent_Namespaces *spaces, Agent_Request 
             chat.history_end = chat.history_revision = 0;
             read = false;
         }
-        update_question(ui, &reply.question);
+        update_question(ui, reply.question);
         if (unsent.len) restore_unsent(ui, unsent);
     }
     if (!read) chat.notice = HISTORY_FAILED;
@@ -1281,14 +1295,50 @@ static void draw_history(const Office_UI *ui, Rectangle area, bool enabled) {
 
 /* Input */
 
+/* Valid until the next call. */
+static const char *prefixed(const char *prefix, const Aids_String_Builder *text) {
+    const char *body = builder_text(text);
+    chat.label.items.item_size = 1;
+    aids_string_builder_clear(&chat.label);
+    bool ok = aids_string_builder_append_slice(&chat.label, aids_string_slice_from_cstr(prefix)) == AIDS_OK &&
+              aids_string_builder_append_slice(&chat.label, aids_string_slice_from_parts(
+                  (const unsigned char *)body, strlen(body) + 1)) == AIDS_OK;
+    return ok ? builder_text(&chat.label) : body;
+}
+
 static const char *option_text(const Agent_Question_Item *item, uint32_t option) {
     bool chosen = chat.answers[chat.page].choices & (1u << option);
-    return TextFormat("[%s] %s", chosen ? "x" : " ", item->options[option]);
+    return prefixed(chosen ? "[x] " : "[ ] ", &item->options[option]);
 }
 
 static const char *question_text(void) {
-    const char *text = chat.question.items[chat.page].text;
-    return chat.question.count > 1 ? TextFormat("(%u/%u) %s", chat.page + 1, chat.question.count, text) : text;
+    const Aids_String_Builder *text = &chat.question.items[chat.page].text;
+    return chat.question.count > 1 ? prefixed(TextFormat("(%u/%u) ", chat.page + 1, chat.question.count), text) : builder_text(text);
+}
+
+/* A longer question scrolls with the wheel. */
+static int question_text_height(Office_UI *ui, int content) {
+    return min_int(content, QUESTION_ROWS * ui->editing.line_height);
+}
+
+static int draw_question_text(Office_UI *ui, int x, int y, int width, bool enabled) {
+    int content = office_ui_wrapped_height(ui, question_text(), width), height = question_text_height(ui, content);
+    if (content == height) {
+        office_ui_draw_wrapped(ui, question_text(), x, y, width, chat.style.card_text);
+        return height;
+    }
+    Rectangle area = {x, y, width, height};
+    if (enabled && CheckCollisionPointRec(ui_mouse_position(), area))
+        chat.question_scroll -= (int)(ui_mouse_wheel() * WHEEL_ROWS) * ui->editing.line_height;
+    chat.question_scroll = clamp_int(chat.question_scroll, 0, content - height);
+    BeginScissorMode(x, y, width, height);
+    office_ui_draw_wrapped(ui, question_text(), x, y - chat.question_scroll, width, chat.style.card_text);
+    EndScissorMode();
+    float thumb = (float)height * height / content;
+    if (thumb < SCROLL_THUMB_MIN) thumb = SCROLL_THUMB_MIN;
+    float offset = (height - thumb) * chat.question_scroll / (content - height);
+    DrawRectangleRec((Rectangle){x + width, y + offset, TEXT_PAD, thumb}, chat.style.thumb);
+    return height;
 }
 
 /* The microphone is beside the text field of the answer. */
@@ -1300,9 +1350,9 @@ static int question_height(Office_UI *ui, int width) {
     const Agent_Question_Item *item = &chat.question.items[chat.page];
     int pad = text_pad(ui);
     width -= 2 * pad;
-    int height = 2 * pad + office_ui_wrapped_height(ui, question_text(), width);
+    int height = 2 * pad + question_text_height(ui, office_ui_wrapped_height(ui, question_text(), width));
     if (item->count) height += GAP;
-    for (uint32_t i = 0; i < item->count; ++i) height += office_ui_wrapped_height(ui, option_text(item, i), width - 2 * GAP);
+    for (uint32_t i = 0; i < item->count; ++i) height += office_ui_cut_height(ui, option_text(item, i), width - 2 * GAP, OPTION_ROWS);
     if (item->freeform) {
         editor_layout(&ui->editing, &chat.answer_layout, builder_text(&chat.answers[chat.page].text), 0,
                       answer_width(ui, width), true, &chat.answers[chat.page].text);
@@ -1355,10 +1405,9 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     int button_height = office_ui_button_height(ui), pad = text_pad(ui);
     office_ui_box(ui, (Rectangle){area.x, area.y, area.width, area.height - button_height - GAP}, chat.style.card_border, chat.style.card);
     int x = (int)area.x + pad, y = (int)area.y + pad, width = (int)area.width - 2 * pad;
-    office_ui_draw_wrapped(ui, question_text(), x, y, width, chat.style.card_text);
-    y += office_ui_wrapped_height(ui, question_text(), width) + (item->count ? GAP : 0);
+    y += draw_question_text(ui, x, y, width, enabled) + (item->count ? GAP : 0);
     for (uint32_t i = 0; i < item->count; ++i) {
-        Rectangle row = {x, y, width, office_ui_wrapped_height(ui, option_text(item, i), width - 2 * GAP)};
+        Rectangle row = {x, y, width, office_ui_cut_height(ui, option_text(item, i), width - 2 * GAP, OPTION_ROWS)};
         bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), row);
         if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
             chat.cursor = i;
@@ -1368,7 +1417,7 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
         bool chosen = chat.answers[chat.page].choices & (1u << i);
         if (chosen || hover) DrawRectangleRec(row, chosen ? chat.style.card_chosen : chat.style.card_hover);
         if (!chat.answer_editor.focused && chat.cursor == i) DrawRectangleLinesEx(row, ui->border, chat.style.card_text);
-        office_ui_draw_wrapped(ui, option_text(item, i), x + GAP, y, width - 2 * GAP, chat.style.card_text);
+        office_ui_draw_cut(ui, option_text(item, i), x + GAP, y, width - 2 * GAP, OPTION_ROWS, chat.style.card_text);
         y += (int)row.height;
     }
     if (item->freeform) {

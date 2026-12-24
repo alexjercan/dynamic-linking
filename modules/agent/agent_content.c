@@ -13,7 +13,7 @@
 #define FRONTMATTER_DELIMITER "---"
 #define FRONTMATTER_NAME "name:"
 #define FRONTMATTER_DESCRIPTION "description:"
-#define SKILL_MAX_BYTES (32u * 1024u)
+#define MARKDOWN_MAX_BYTES (32u * 1024u)
 
 const Agent_Content_Source agent_content_clanker = {"assets", "clanker"};
 const Agent_Content_Source agent_content_office = {"assets/office", "clanker-office"};
@@ -86,7 +86,7 @@ bool agent_content_read(const Agent_Content_Source *source, const char *resource
         stream = open_content(packaged, NULL);
     }
     if (!stream) return false;
-    g_autofree char *buffer = read_markdown(stream, skill ? SKILL_MAX_BYTES : AGENT_INITIAL_PROMPT_CAP - 1);
+    g_autofree char *buffer = read_markdown(stream, MARKDOWN_MAX_BYTES);
     if (!buffer) return false;
     if (skill) return read_skill(buffer, id, content);
     char *text = g_strstrip(buffer);
@@ -227,8 +227,14 @@ static int compare_prompt_names(const void *a, const void *b) {
     return strcmp(((const Agent_Prompt_Preset *)a)->name, ((const Agent_Prompt_Preset *)b)->name);
 }
 
+void agent_user_prompts_clear(Aids_Array *prompts) {
+    Agent_Prompt_Preset *items = (Agent_Prompt_Preset *)prompts->items;
+    for (size_t i = 0; items && i < prompts->count; ++i) aids_string_builder_free(&items[i].text);
+    aids_array_free(prompts);
+}
+
 const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Array *prompts) {
-    prompts->count = 0;
+    agent_user_prompts_clear(prompts);
     g_autofree char *path = user_prompts_directory(source);
     g_autoptr(GError) error = NULL;
     GDir *dir = g_dir_open(path, 0, &error);
@@ -247,13 +253,13 @@ const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Arr
         g_autofree char *filename = g_build_filename(path, file, NULL);
         g_autoptr(GFileInputStream) stream = g_file_test(filename, G_FILE_TEST_IS_REGULAR) ?
                                             open_content(filename, NULL) : NULL;
-        g_autofree char *text = stream ? read_markdown(stream, sizeof prompt.text - 1) : NULL;
+        g_autofree char *text = stream ? read_markdown(stream, MARKDOWN_MAX_BYTES) : NULL;
         if (!portable_prompt_name(prompt.name) || !text || !prompt_has_text(text)) {
             problem = "Could not read a custom prompt Markdown file.";
             continue;
         }
-        memcpy(prompt.text, text, strlen(text) + 1);
-        if (aids_array_append(prompts, &prompt) != AIDS_OK) {
+        if (!builder_set_text(&prompt.text, text) || aids_array_append(prompts, &prompt) != AIDS_OK) {
+            aids_string_builder_free(&prompt.text);
             problem = "Could not load all custom prompts.";
             break;
         }
@@ -270,7 +276,8 @@ const char *agent_user_prompt_save(const char *name, const char *text, char *sav
     if (!portable_prompt_name(trimmed)) return "Enter a template name that can be used as a filename.";
     if (!prompt_has_text(text)) return "Enter initial instructions before saving a template.";
     size_t length = strlen(text);
-    if (length >= AGENT_INITIAL_PROMPT_CAP || !g_utf8_validate(text, (gssize)length, NULL) ||
+    if (length > MARKDOWN_MAX_BYTES) return "A template can have at most 32 KiB of instructions.";
+    if (!g_utf8_validate(text, (gssize)length, NULL) ||
         strpbrk(text, "\r"))
         return "The instructions must be valid Markdown text.";
     for (const unsigned char *c = (const unsigned char *)text; *c; ++c)

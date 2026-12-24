@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <json-c/json.h>
-#include "../../vendor/aids.h"
+#include "agent_text.h"
 
 #define TODO_CREATE_TOOL "todo_create"
 #define TODO_LIST_TOOL "todo_list"
@@ -59,8 +59,6 @@ typedef struct {
 const char *todo_status_id(Todo_Status);
 const char *todo_status_label(Todo_Status);
 bool todo_parse_status(const char *, Todo_Status *);
-/* Replace the text and end it with NUL. On failure the old text stays. The builder can be zeroed. */
-bool todo_set_text(Aids_String_Builder *, const char *text);
 const char *todo_description(const Todo *);
 const Todo *todo_find(const Todo_Tree *, uint32_t id);
 const Todo *todo_next(const Todo_Tree *, const Todo *, bool skip_children);

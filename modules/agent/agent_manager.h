@@ -4,13 +4,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../../vendor/aids.h"
 #include "agent_content.h"
+#include "agent_text.h"
 #include "agent_browser.h"
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 48u
+#define AGENT_MANAGER_STATE_VERSION 49u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -21,8 +21,6 @@
 #define AGENT_PROVIDER_CAP 8
 #define AGENT_MODEL_CAP 128
 #define AGENT_THINKING_CAP 16
-#define AGENT_MESSAGE_CAP 4097
-#define AGENT_INITIAL_PROMPT_CAP AGENT_MESSAGE_CAP
 #define AGENT_PRESET_LIMIT 16
 #define AGENT_STATUS_CAP 160
 
@@ -155,19 +153,21 @@ enum Agent_Turn_State {
 
 #define AGENT_QUESTION_LIMIT 3
 #define AGENT_OPTION_LIMIT 4
-#define AGENT_QUESTION_CAP 257
-#define AGENT_OPTION_CAP 97
 
 typedef struct {
     uint32_t count, multiple, freeform;
-    char text[AGENT_QUESTION_CAP];
-    char options[AGENT_OPTION_LIMIT][AGENT_OPTION_CAP];
+    Aids_String_Builder text;
+    Aids_String_Builder options[AGENT_OPTION_LIMIT];
 } Agent_Question_Item;
 
 typedef struct {
     uint32_t id, count;
     Agent_Question_Item items[AGENT_QUESTION_LIMIT];
 } Agent_Question;
+
+/* Replace out with a deep copy. out does not change if the copy fails. */
+bool agent_question_copy(Agent_Question *out, const Agent_Question *question);
+void agent_question_free(Agent_Question *question);
 
 typedef struct {
     uint32_t choices; // Bit i selects option i.
@@ -201,10 +201,11 @@ typedef struct {
 
 typedef struct {
     char name[AGENT_NAME_CAP];
-    char text[AGENT_INITIAL_PROMPT_CAP];
+    Aids_String_Builder text;
 } Agent_Prompt_Preset;
 
 const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Array *prompts);
+void agent_user_prompts_clear(Aids_Array *prompts);
 const char *agent_user_prompt_save(const char *name, const char *text, char *saved_name);
 
 typedef struct {
@@ -229,7 +230,7 @@ typedef struct {
     char status[AGENT_STATUS_CAP];
     // Bytes [history_at, history_end) are committed; live bytes follow.
     uint64_t history_at, history_end, live_size;
-    Agent_Question question;
+    const Agent_Question *question; // Borrowed until the next call to the manager. NULL if none is pending.
     uint32_t namespace_id;
     uint64_t history_revision;
     uint32_t opening_queued; // A first prompt waits for the provider session to open.

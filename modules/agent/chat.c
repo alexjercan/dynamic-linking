@@ -88,6 +88,7 @@
 #define QUESTION_PAD 8
 #define QUESTION_BUTTON_WIDTH 74
 #define QUESTION_TEXT_ROWS 4
+#define QUESTION_OPTION_ROWS 3
 #define SIDEBAR_ROW_GAP 3
 #define SIDEBAR_DRAG_THRESHOLD 6.0f // Pointer travel in px that turns a held press into a drag.
 #define SIDEBAR_DRAG_LINE 2
@@ -138,6 +139,7 @@ enum {
 #define DRAFT_LOAD_FAILED "Could not load the saved draft."
 #define OPENING_STATUS_FORMAT "Waiting for %s"
 #define CONTROL_FADE_RATE 12.0f
+#define NO_PROMPT_MEMORY "Could not allocate the instructions."
 #define PROVIDER_ERROR_HTTP_PREFIX "HTTP "
 #define PROVIDER_ERROR_BODY_PREFIX ": "
 #define PROVIDER_ERROR_CODE_KEY "code"
@@ -148,6 +150,7 @@ static Agent_Namespaces *manager;
 static bool tried_manager;
 // The manager owns the registry and transcripts. The UI cache is disposable.
 static Agent_Reply view;
+static Agent_Question asked; // The pending question of the visible agent.
 static bool provider_error_expanded;
 static uint32_t question_draft_id, question_page, question_cursor;
 static int question_text_top;
@@ -229,8 +232,8 @@ static struct {
     char name[AGENT_NAME_CAP];
     char compact_threshold[AGENT_THRESHOLD_TEXT_CAP];
     char existing_model[AGENT_MODEL_CAP];
-    char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
     char preset_name[AGENT_NAME_CAP];
+    Aids_String_Builder initial_prompt;
     char skill_search[AGENT_NAME_CAP];
     size_t existing_harness;
     Editor name_edit, threshold_edit, prompt_edit, preset_name_edit, skill_search_edit;
@@ -470,7 +473,9 @@ void clanker_chat_shutdown(void) {
     voice_cancel(&voice);
     close_folder_picker();
     close_todo_editor();
-    aids_array_free(&user_prompts);
+    agent_user_prompts_clear(&user_prompts);
+    aids_string_builder_free(&agent_editor.initial_prompt);
+    agent_question_free(&asked);
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
     agent_skills_clear(skill_catalog, &skill_catalog_count);
     agent_namespaces_destroy(manager);
@@ -647,8 +652,9 @@ static void cancel_dictation(void) {
 
 static void accept_reply(const Agent_Request *request, const Agent_Reply *reply, Aids_String_Slice unsent, double now) {
     bool switched = reply->id != view.id || reply->namespace_id != view.namespace_id;
+    uint32_t question_id = reply->question ? reply->question->id : 0;
     if (switched || strcmp(reply->status, view.status) != 0) provider_error_expanded = false;
-    if (voice_active(&voice) && (switched || reply->question.id != view.question.id)) {
+    if (voice_active(&voice) && (switched || question_id != asked.id)) {
         cancel_dictation();
         notice = "Dictation stopped because the active text field changed.";
     }
@@ -684,6 +690,13 @@ static void accept_reply(const Agent_Request *request, const Agent_Reply *reply,
         notice = action_status;
     }
     view = *reply;
+    view.question = NULL; // Borrowed. The chat keeps its own copy.
+    if (!switched && question_id == asked.id) return;
+    if (!question_id) agent_question_free(&asked);
+    else if (!agent_question_copy(&asked, reply->question)) {
+        agent_question_free(&asked); // The next refresh tries again.
+        notice = "Could not allocate the question.";
+    }
 }
 
 static bool update_transcript(const Agent_Reply *reply) {
@@ -769,15 +782,15 @@ static void focus_question_page(uint32_t page) {
     question_page = page;
     question_cursor = 0;
     question_text_top = 0;
-    const Agent_Question_Item *item = &view.question.items[page];
+    const Agent_Question_Item *item = &asked.items[page];
     size_t tail = strlen(builder_text(&question_answers[page].text));
     question_edit = (Editor){.focused = item->freeform && !item->count,
                              .caret = tail, .anchor = tail, .blink_start = GetTime()};
 }
 
 static void sync_question_draft(void) {
-    if (view.question.id && view.question.id != question_draft_id) {
-        question_draft_id = view.question.id;
+    if (asked.id && asked.id != question_draft_id) {
+        question_draft_id = asked.id;
         for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
             question_answers[i].choices = 0;
             editor_clear_text(&editing, &question_answers[i].text);
@@ -790,7 +803,7 @@ static bool append_dictation(const char *text) {
     Text_Buffer field = {.grow = &draft};
     Editor *editor = &draft_edit;
     if (voice_question_id) {
-        if (view.question.id != voice_question_id || voice_question_page >= view.question.count) return false;
+        if (asked.id != voice_question_id || voice_question_page >= asked.count) return false;
         field.grow = &question_answers[voice_question_page].text;
         editor = voice_question_page == question_page ? &question_edit : NULL;
     }
@@ -811,7 +824,7 @@ static void toggle_dictation(void) {
         notice = "Select an agent before starting dictation.";
         return;
     }
-    if (view.question.id && !view.question.items[question_page].freeform) {
+    if (asked.id && !asked.items[question_page].freeform) {
         notice = "This question does not accept a typed answer.";
         return;
     }
@@ -828,7 +841,7 @@ static void toggle_dictation(void) {
         return;
     }
     notice = NULL;
-    voice_question_id = view.question.id;
+    voice_question_id = asked.id;
     voice_question_page = question_page;
     Editor *editor = voice_question_id ? &question_edit : &draft_edit;
     editor->focused = true;
@@ -2357,7 +2370,7 @@ static void update_message_selection(Rectangle area, bool enabled, bool modal) {
         message_selection.dragging = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
         editing.over_field |= message_selection.dragging;
     }
-    bool editor_focused = view.question.id ? question_edit.focused : draft_edit.focused;
+    bool editor_focused = asked.id ? question_edit.focused : draft_edit.focused;
     if (!editor_focused && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_C))
         copy_message_selection(row);
 }
@@ -2780,6 +2793,8 @@ static size_t prompt_template_count(void) {
 
 static void select_template(const Agent_Prompt_Preset *saved, size_t index, size_t count);
 
+static void close_editor(void);
+
 static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     load_prompt_templates();
     load_skill_content();
@@ -2805,7 +2820,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     agent_editor.name[0] = '\0';
     agent_editor.compact_threshold[0] = '\0';
     agent_editor.threshold_edit = (Editor){0};
-    agent_editor.initial_prompt[0] = '\0';
+    editor_clear_text(&editing, &agent_editor.initial_prompt);
     agent_editor.prompt_edit = (Editor){0};
     agent_editor.preset_name[0] = '\0';
     agent_editor.preset_name_edit = (Editor){0};
@@ -2821,8 +2836,11 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
         agent_editor.harness = agent_editor.existing_harness = h;
         agent_editor.thinking = agent_thinking_index(h, agent->thinking);
         memcpy(agent_editor.name, agent->name, sizeof agent_editor.name);
-        const char *instructions = agent_namespaces_initial_prompt(manager, namespace_id, agent->id);
-        memcpy(agent_editor.initial_prompt, instructions, strlen(instructions) + 1);
+        if (!builder_set_text(&agent_editor.initial_prompt, agent_namespaces_initial_prompt(manager, namespace_id, agent->id))) {
+            close_editor(); // Saving an empty field would clear the instructions.
+            notice = NO_PROMPT_MEMORY;
+            return;
+        }
         if (h < MODEL_HARNESS_COUNT) {
             const Model_List *list = &settings.models.lists[h];
             size_t i = 0;
@@ -2916,7 +2934,7 @@ static void submit_editor(void) {
         queued.namespace_id = agent_editor.namespace_id;
         queued.compact_threshold = threshold;
         queued.auto_claim_todos = agent_editor.auto_claim_todos;
-        queued.initial_prompt = agent_editor.initial_prompt;
+        queued.initial_prompt = builder_text(&agent_editor.initial_prompt);
         queued.skills = &agent_editor.skills;
         memcpy(queued.name, name.str, name.len);
 
@@ -2951,10 +2969,10 @@ static Prompt_Choice template_at(const Agent_Prompt_Preset *saved, size_t index)
     index -= prompt_template_count();
     if (index < user_prompts.count) {
         const Agent_Prompt_Preset *prompt = (const Agent_Prompt_Preset *)user_prompts.items + index;
-        return (Prompt_Choice){prompt->name, prompt->text, false};
+        return (Prompt_Choice){prompt->name, builder_text(&prompt->text), false};
     }
     const Agent_Prompt_Preset *prompt = saved + (index - user_prompts.count);
-    return (Prompt_Choice){prompt->name, prompt->text, true};
+    return (Prompt_Choice){prompt->name, builder_text(&prompt->text), true};
 }
 
 static const char *template_label(const Agent_Prompt_Preset *saved, size_t index) {
@@ -2979,7 +2997,7 @@ static size_t refresh_prompt_choices(const Agent_Prompt_Preset *saved, size_t co
     for (size_t i = 0; choice >= TEMPLATE_FIRST && i < total; ++i) {
         Prompt_Choice after = template_at(saved, i);
         if (project == after.project && builtin == (i < prompt_template_count()) &&
-            !strcmp(name, after.name) && after.text && !strcmp(after.text, agent_editor.initial_prompt)) {
+            !strcmp(name, after.name) && after.text && !strcmp(after.text, builder_text(&agent_editor.initial_prompt))) {
             agent_editor.template_choice = TEMPLATE_FIRST + i;
             return i;
         }
@@ -3001,9 +3019,12 @@ static void select_template(const Agent_Prompt_Preset *saved, size_t index, size
             notice = "Could not load that prompt file.";
             return;
         }
+        if (!builder_set_text(&agent_editor.initial_prompt, text)) {
+            notice = NO_PROMPT_MEMORY;
+            return;
+        }
         agent_editor.template_choice = TEMPLATE_FIRST + index;
         size_t length = strlen(text);
-        memcpy(agent_editor.initial_prompt, text, length + 1);
         agent_editor.preset_name[0] = '\0';
         if (index >= prompt_template_count()) {
             g_strlcpy(agent_editor.preset_name, prompt.name, sizeof agent_editor.preset_name);
@@ -3097,7 +3118,7 @@ static void multiline_editor_field(Editor *editor, Text_Buffer field, const char
 }
 
 static void save_prompt_template(void) {
-    notice = agent_user_prompt_save(agent_editor.preset_name, agent_editor.initial_prompt, agent_editor.preset_name);
+    notice = agent_user_prompt_save(agent_editor.preset_name, builder_text(&agent_editor.initial_prompt), agent_editor.preset_name);
     if (notice) return;
     user_prompts_error = agent_user_prompts_load(&agent_content_clanker, &user_prompts);
     const Agent_Prompt_Preset *prompts = (const Agent_Prompt_Preset *)user_prompts.items;
@@ -3115,7 +3136,7 @@ static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editab
     size_t choice = agent_editor.template_choice;
     if (choice >= TEMPLATE_FIRST && agent_editor.menu != TEMPLATE_MENU) {
         const char *text = template_at(presets, choice - TEMPLATE_FIRST).text;
-        if (!text || strcmp(text, agent_editor.initial_prompt))
+        if (!text || strcmp(text, builder_text(&agent_editor.initial_prompt)))
             choice = agent_editor.template_choice = TEMPLATE_CUSTOM;
     }
     bool custom = choice == TEMPLATE_CUSTOM;
@@ -3139,7 +3160,7 @@ static Rectangle draw_template_toolbar(Rectangle bar, bool controls, bool editab
                      "Template name", name, controls, controls, editable);
         Aids_String_Slice label = aids_string_slice_from_cstr(agent_editor.preset_name);
         aids_string_slice_trim(&label);
-        bool ready = label.len && agent_editor.initial_prompt[0];
+        bool ready = label.len && agent_editor.initial_prompt.items.count;
         if (action_button(save, "Save", controls && ready, BUTTON_PRIMARY) || (save_on_enter && ready))
             save_prompt_template();
     }
@@ -3337,7 +3358,7 @@ static void draw_editor(int bottom, bool accept_input) {
         Rectangle active_prompt = {left, prompt_top - agent_editor.body_scroll, inner, prompt_height};
         if (CheckCollisionPointRec(mouse, active_prompt)) {
             Text_Layout layout = {.fixed_multiline_height = prompt_height};
-            if (editor_layout(&editing, &layout, agent_editor.initial_prompt, 0, inner, true, NULL))
+            if (editor_layout(&editing, &layout, builder_text(&agent_editor.initial_prompt), 0, inner, true, NULL))
                 prompt_owns_wheel = wheel > 0 ? agent_editor.prompt_edit.top > 0 :
                                     agent_editor.prompt_edit.top < layout.count - layout.visible;
             editor_free_layout(&layout);
@@ -3456,8 +3477,7 @@ static void draw_editor(int bottom, bool accept_input) {
                                                 controls, editable, template_enter);
     editing.suppress_wheel = !prompt_owns_wheel;
     multiline_editor_field(&agent_editor.prompt_edit,
-                           (Text_Buffer){.fixed = agent_editor.initial_prompt, .capacity = sizeof agent_editor.initial_prompt,
-                                         .enter_inserts_newline = true},
+                           (Text_Buffer){.grow = &agent_editor.initial_prompt, .enter_inserts_newline = true},
                            "Optional", (Rectangle){left, prompt_y, inner, prompt_height}, controls, editable);
     editing.suppress_wheel = false;
     draw_attached_skills(left, prompt_y + prompt_height + 8, inner, controls);
@@ -4451,8 +4471,8 @@ static void open_todo_editor(uint32_t ns, uint32_t id, uint32_t parent) {
     const Todo *task = todo_find(tree, id);
     if ((id && !task) || (parent && !todo_find(tree, parent))) return;
     close_todo_editor();
-    if (task && (!todo_set_text(&todo_editor.description, todo_description(task)) ||
-                 !todo_set_text(&todo_editor.original_description, todo_description(task)))) {
+    if (task && (!builder_set_text(&todo_editor.description, todo_description(task)) ||
+                 !builder_set_text(&todo_editor.original_description, todo_description(task)))) {
         close_todo_editor();
         notice = "Not enough memory to open the to-do.";
         return;
@@ -4830,7 +4850,7 @@ static const char *dictation_status(void) {
 
 static const char *chat_status(void) {
     const char *status = dictation_status();
-    if (view.question.id) return status ? status : notice; // Do not repeat the activity label.
+    if (asked.id) return status ? status : notice; // Do not repeat the activity label.
     if (!status && selected_agent()->busy == AGENT_COMPACTING) return notice ? notice : registry_notice;
     return status ? status : status_message();
 }
@@ -5025,7 +5045,7 @@ static void question_choice_keys(const Agent_Question_Item *item, Question_Draft
 }
 
 static bool question_complete(void) {
-    for (uint32_t i = 0; i < view.question.count; ++i) {
+    for (uint32_t i = 0; i < asked.count; ++i) {
         Aids_String_Slice typed = builder_slice(&question_answers[i].text);
         aids_string_slice_trim(&typed);
         if (!question_answers[i].choices && !typed.len) return false;
@@ -5035,7 +5055,7 @@ static bool question_complete(void) {
 
 /* A side question typed in the answer field, or NULL. */
 static const char *answer_btw(void) {
-    if (!view.question.items[question_page].freeform || voice_active(&voice)) return NULL;
+    if (!asked.items[question_page].freeform || voice_active(&voice)) return NULL;
     return command_text(builder_slice(&question_answers[question_page].text), AGENT_BTW_COMMAND);
 }
 
@@ -5045,11 +5065,11 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     if (btw && (send || (!editor_shift_down() && ui_enter_pressed()))) {
         if (queue_action(AGENT_BTW, view.id)) {
             queued.prompt = btw;
-            queued.question_id = view.question.id;
+            queued.question_id = asked.id;
         }
         return;
     }
-    bool has_next = question_page + 1 < view.question.count;
+    bool has_next = question_page + 1 < asked.count;
     bool ready = !selected_agent()->busy;
     bool can_send = ready && !voice_active(&voice) && question_complete();
     bool enter = !editor_shift_down() && ui_enter_pressed();
@@ -5059,7 +5079,7 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     if (dismiss || send) {
         if (queue_action(dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, view.id)) {
             if (dismiss) cancel_dictation();
-            queued.question_id = view.question.id;
+            queued.question_id = asked.id;
             for (size_t i = 0; i < COUNT_OF(question_answers); ++i) {
                 queued.answers[i] = (Agent_Question_Answer){question_answers[i].choices,
                                                            builder_text(&question_answers[i].text)};
@@ -5072,8 +5092,12 @@ static void question_action(bool enabled, bool dismiss, bool back, bool next, bo
     }
 }
 
+static int question_option_height(const Text_Layout *option) {
+    return QUESTION_ROW_HEIGHT + (option->visible - 1) * editing.line_height;
+}
+
 static int draw_question(int bottom, bool enabled) {
-    const Agent_Question *q = &view.question;
+    const Agent_Question *q = &asked;
     if (!q->id) return bottom;
     const Agent_Question_Item *item = &q->items[question_page];
     Question_Draft *answer = &question_answers[question_page];
@@ -5081,10 +5105,17 @@ static int draw_question(int bottom, bool enabled) {
     bool show_microphone = item->freeform || voice_active(&voice);
     if (enabled) question_choice_keys(item, answer);
     int left = chat_margin + QUESTION_PAD, width = chat_width - 2 * QUESTION_PAD;
+    const char *question = builder_text(&item->text);
     Text_Layout text = {0};
-    editor_layout(&editing, &text, item->text, 0, width, true, NULL);
+    editor_layout(&editing, &text, question, 0, width, true, NULL);
     int nav_y = bottom - QUESTION_PAD - QUESTION_ROW_HEIGHT;
-    int fixed_height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * (2 + (int)item->count);
+    Text_Layout options[AGENT_OPTION_LIMIT] = {0};
+    int marker = 4 * editing.cell_width, fixed_height = 2 * QUESTION_PAD + QUESTION_ROW_HEIGHT * 2;
+    for (uint32_t i = 0; i < item->count; ++i) {
+        options[i].max_visible = QUESTION_OPTION_ROWS;
+        editor_layout(&editing, &options[i], builder_text(&item->options[i]), 0, width - 2 * QUESTION_PAD - marker, true, NULL);
+        fixed_height += question_option_height(&options[i]);
+    }
     int footer_room = COMPOSER_GAP + METADATA_SIZE + CONTEXT_SIZE + 4 + ui(STATUS_GAP) + editing.line_height;
     int base_input = item->freeform ? FIELD_HEIGHT : 0;
     int available_rows = (bottom - chat_margin - footer_room - fixed_height - base_input) / editing.line_height;
@@ -5114,13 +5145,13 @@ static int draw_question(int bottom, bool enabled) {
     question_text_top = clamp(question_text_top, 0, text.count - rows);
     for (int i = 0; i < rows; ++i) {
         const Text_Row *row = &text.rows[question_text_top + i];
-        fitted_label(TextFormat("%.*s", (int)(row->end - row->start), item->text + row->start),
+        fitted_label(TextFormat("%.*s", (int)(row->end - row->start), question + row->start),
                      left, y + editing.line_height / 2, width, CHAT_TEXT_SIZE, clanker_gruber.text);
         y += editing.line_height;
     }
     editor_free_layout(&text);
     for (uint32_t i = 0; i < item->count; ++i) {
-        Rectangle row = {left, y, width, QUESTION_ROW_HEIGHT};
+        Rectangle row = {left, y, width, question_option_height(&options[i])};
         bool hover = control_hover(row, enabled);
         if (click(hover)) {
             question_cursor = i;
@@ -5131,9 +5162,18 @@ static int draw_question(int bottom, bool enabled) {
         bool focused = enabled && !question_edit.focused && question_cursor == i;
         if (chosen || hover || focused) DrawRectangleRec(row, chosen ? clanker_gruber.selected : clanker_gruber.hover);
         if (focused || hover) DrawRectangleLinesEx(row, 1, focused ? clanker_gruber.accent : clanker_gruber.border);
-        fitted_label(TextFormat("[%s] %s", chosen ? "x" : " ", item->options[i]), left + QUESTION_PAD,
-                     y + QUESTION_ROW_HEIGHT / 2, width - 2 * QUESTION_PAD, CHAT_TEXT_SIZE, clanker_gruber.text);
-        y += QUESTION_ROW_HEIGHT;
+        int text_x = left + QUESTION_PAD + marker, text_width = width - 2 * QUESTION_PAD - marker;
+        label(chosen ? "[x]" : "[ ]", left + QUESTION_PAD, y + QUESTION_ROW_HEIGHT / 2, CHAT_TEXT_SIZE, clanker_gruber.text);
+        for (int j = 0; j < options[i].visible; ++j) {
+            const Text_Row *part = &options[i].rows[j];
+            const char *start = builder_text(&item->options[i]) + part->start;
+            // The last visible row gets the rest of the text, so that a cut shows.
+            bool rest = j + 1 == options[i].visible;
+            fitted_label(rest ? start : TextFormat("%.*s", (int)(part->end - part->start), start), text_x,
+                         y + QUESTION_ROW_HEIGHT / 2 + j * editing.line_height, text_width, CHAT_TEXT_SIZE, clanker_gruber.text);
+        }
+        editor_free_layout(&options[i]);
+        y += (int)row.height;
     }
     if (item->freeform) {
         DrawRectangleLinesEx(input->rect, 1, question_edit.focused && enabled ? clanker_gruber.accent : clanker_gruber.border);
@@ -5774,7 +5814,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
         layout_chat();
     }
     Agent_Tooltip tip = draw_sidebar(workspace_bottom, !chat_modal_open());
-    bool modal = chat_modal_open(), showing_question = view.question.id != 0;
+    bool modal = chat_modal_open(), showing_question = asked.id != 0;
     int context_bottom = workspace_bottom - chat_margin;
     int panel_bottom = context_bottom - (view.id ? CONTEXT_SIZE + COMPOSER_GAP : 0);
     bool draft_enabled = view.id && !action_pending();
@@ -5786,7 +5826,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     if (!modal && !action_pending() && chat_input_typed()) {
         if (!showing_question) draft_edit.focused |= draft_enabled;
         // With choices, an unfocused answer field means keyboard choice selection (Space toggles).
-        else if (view.question.items[question_page].freeform && !view.question.items[question_page].count)
+        else if (asked.items[question_page].freeform && !asked.items[question_page].count)
             question_edit.focused = true;
     }
     Editor preview = draft_edit;

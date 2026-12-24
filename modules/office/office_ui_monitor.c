@@ -25,13 +25,15 @@
 #define CONTEXT_HIGH 90
 #define CONTEXT_WARNING 70
 #define MENU_ROWS 8
+#define NO_PROMPT_MEMORY "Could not allocate the instructions."
 
 typedef enum { PAGE_ACTIVITY, PAGE_SETTINGS } Page;
 typedef enum { MENU_NONE, MENU_PARENT, MENU_HARNESS, MENU_MODEL, MENU_PROMPT } Menu;
 typedef enum { BUTTON_PLAIN, BUTTON_PRIMARY, BUTTON_DANGER, BUTTON_DANGER_SOLID } Button_Kind;
 
 typedef struct {
-    char name[AGENT_NAME_CAP], threshold[AGENT_THRESHOLD_TEXT_CAP], prompt[AGENT_INITIAL_PROMPT_CAP];
+    char name[AGENT_NAME_CAP], threshold[AGENT_THRESHOLD_TEXT_CAP];
+    Aids_String_Builder prompt;
     char used_model[AGENT_MODEL_CAP];  // The model of the agent, if the catalog does not have it.
     uint32_t parent, avatar;
     size_t harness, model, thinking;
@@ -82,7 +84,7 @@ static void say(const char *text, bool good) {
 
 static void clear_choices(void) {
     for (size_t i = 0; i < AGENT_OFFICE_TEMPLATE_COUNT; ++i) agent_content_clear(&prompts[i]);
-    aids_array_free(&user_prompts);
+    agent_user_prompts_clear(&user_prompts);
     agent_skills_clear(skills, &skill_count);
 }
 
@@ -93,6 +95,7 @@ void office_monitor_save(const Agent_Namespaces *spaces) {
 void office_monitor_close(void) {
     if (monitor.agent) office_chat_close();
     clear_choices();
+    aids_string_builder_free(&monitor.form.prompt);
     memset(&monitor, 0, sizeof monitor);
     info = (Office_Monitor_Info){0};
 }
@@ -149,6 +152,7 @@ static void choose_harness(size_t harness) {
 
 static void fill_form(const Agent_Namespaces *spaces, const Agent_Summary *agent) {
     Form *form = &monitor.form;
+    aids_string_builder_free(&form->prompt);
     *form = (Form){.avatar = monitor.desk};
     agent_threshold_text(form->threshold, sizeof form->threshold, agent ? agent->compact_threshold : AGENT_AUTO_COMPACT_DEFAULT);
     if (agent && !agent->compact_threshold) form->threshold[0] = '\0';
@@ -165,7 +169,7 @@ static void fill_form(const Agent_Namespaces *spaces, const Agent_Summary *agent
     form->auto_claim = agent->auto_claim_todos;
     form->harness = agent_harness_index(agent->provider);
     form->thinking = agent_thinking_index(form->harness, agent->thinking);
-    snprintf(form->prompt, sizeof form->prompt, "%s", agent_namespaces_initial_prompt(spaces, monitor.folder, agent->id));
+    if (!builder_set_text(&form->prompt, agent_namespaces_initial_prompt(spaces, monitor.folder, agent->id))) say(NO_PROMPT_MEMORY, false);
     const Agent_Skill_Set *attached = agent_namespaces_skills(spaces, monitor.folder, agent->id);
     if (attached) form->skills = *attached;
     if (form->harness >= MODEL_HARNESS_COUNT) return;
@@ -209,7 +213,7 @@ static bool submit(Agent_Namespaces *spaces, const Agent_Summary *agent) {
     Form *form = &monitor.form;
     Agent_Request request = {
         .command = agent ? AGENT_EDIT : AGENT_CREATE, .id = monitor.agent,
-        .auto_claim_todos = form->auto_claim, .initial_prompt = form->prompt, .skills = &form->skills,
+        .auto_claim_todos = form->auto_claim, .initial_prompt = builder_text(&form->prompt), .skills = &form->skills,
         .set_parent = 1, .parent_id = form->parent, .avatar = agent ? 0 : form->avatar, .desk = agent ? 0 : monitor.desk,
     };
     Aids_String_Slice name = aids_string_slice_from_cstr(agent ? agent->name : form->name);
@@ -340,16 +344,16 @@ static bool field(Office_UI *ui, const char *name, Editor *editor, char *value, 
     return editor->focused;
 }
 
-static void text_area(Office_UI *ui, const char *name, Editor *editor, char *value, size_t capacity, Rectangle area,
+static void text_area(Office_UI *ui, const char *name, Editor *editor, Aids_String_Builder *value, Rectangle area,
                       const char *placeholder) {
     Text_Layout layout = {.rect.x = area.x + ui->border, .fixed_multiline_height = (int)area.height};
     int bottom = (int)(area.y + area.height), width = (int)area.width - 2 * ui->border;
     remember(name, NULL, area);
-    Text_Buffer buffer = {.fixed = value, .capacity = capacity, .enter_inserts_newline = true};
+    Text_Buffer buffer = {.grow = value, .enter_inserts_newline = true};
     if (monitor.accept) editor_update(&ui->editing, editor, buffer, &layout, bottom, width, true, true, NULL);
-    else editor_layout(&ui->editing, &layout, value, bottom, width, true, NULL);
+    else editor_layout(&ui->editing, &layout, builder_text(value), bottom, width, true, NULL);
     sunken_box(ui, area, editor->focused);
-    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, value, placeholder, true);
+    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, builder_text(value), placeholder, true);
     editor_free_layout(&layout);
 }
 
@@ -428,7 +432,7 @@ static void prompt_choice(const Agent_Prompt_Preset *project, size_t index, cons
     const Agent_Prompt_Preset *preset = index < user_prompts.count ? (const Agent_Prompt_Preset *)user_prompts.items + index
                                                                    : project + (index - user_prompts.count);
     *name = preset->name;
-    *value = preset->text;
+    *value = builder_text(&preset->text);
 }
 
 static void choose_prompt(const char *value) {
@@ -437,7 +441,10 @@ static void choose_prompt(const char *value) {
         say("Could not load this prompt.", false);
         return;
     }
-    snprintf(form->prompt, sizeof form->prompt, "%s", value);
+    if (!builder_set_text(&form->prompt, value)) {
+        say(NO_PROMPT_MEMORY, false);
+        return;
+    }
     form->prompt_edit = (Editor){0};
 }
 
@@ -673,7 +680,7 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     select_box(ui, "Preset", "Use a preset...", boxes[MENU_PROMPT], MENU_PROMPT, true);
     right.y -= GAP - 2;
     Rectangle prompt = {right.x, right.y, right.width, (PROMPT_ROWS - 1) * line + FIELD_HEIGHT};
-    text_area(ui, "Instructions", &form->prompt_edit, form->prompt, sizeof form->prompt, prompt, "What this agent does");
+    text_area(ui, "Instructions", &form->prompt_edit, &form->prompt, prompt, "What this agent does");
     right.y += prompt.height + GAP;
     float space = area.y - form->scroll + content - right.y - line;
     Rectangle skill_box = next_row(&right, TextFormat("Skills (%u)", form->skills.count), space);

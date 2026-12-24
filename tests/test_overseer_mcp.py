@@ -121,7 +121,7 @@ def check_states(client, project_client, build, project):
     for answers, error in (
         ([first], "one answer for each"), ([first, {"selected": ["other"]}], "exact option text"),
         ([first, {"selected": ["main", "next"]}], ""), ([{"text": "Unit"}, {"text": "main"}], ""),
-        ([first, {}], "Invalid tool"), ([], "Invalid tool"), ([first, {"text": 1}], "Invalid tool"),
+        ([first, {}], "Answer 2: give selected"), ([], "one answer for each"), ([first, {"text": 1}], "Answer 2: invalid text"),
     ):
         assert error in client.tool(ANSWER, target | {"answers": answers}, error=True), answers
     good = {"answers": [first, {"text": "release"}]}
@@ -219,7 +219,7 @@ def check_send(client, project_client, build, project, other):
 
     for args, error in ((target, "Unknown agent"), ({"project_id": 9, "agent_id": 1}, "Unknown project"),
                         ({"project_id": OVERSEER, "agent_id": 1}, "Unknown project"), ({"agent_id": project}, "Invalid tool"),
-                        (stopped | {"reply_to": 1}, "Invalid tool"), (stopped | {"message": ""}, "Invalid tool")):
+                        (stopped | {"reply_to": 1}, "Invalid tool"), (stopped | {"message": ""}, "Invalid message: the text is empty")):
         assert error in client.tool(SEND, {"message": "Rejected"} | args, error=True), args
     # A project agent cannot address Clanker.
     assert project_client.tool(SEND, {"agent_id": OVERSEER, "message": "Hi"}, error=True) == "Unknown agent"
