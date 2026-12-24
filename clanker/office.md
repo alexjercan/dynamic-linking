@@ -341,29 +341,42 @@ and solid red under the mouse. A click in the gap next to them does nothing.
 
 ## Coffee table
 
-Click the coffee table in the lounge to call the team. The window opens and
-closes like the one of the printer.
+Click the coffee table in the lounge to meet the team. The window opens and
+closes like the one of the printer, and has the same size in each tab.
 
-| Button | Who comes | Prompt |
-| --- | --- | --- |
-| **Team Retro** | Everybody | What went well, what was the blocker, what fixed it, and what belongs in `AGENTS.md` or the docs |
-| **Coffee Break** | Idle employees, also from their desks | None |
-| **All-Hands** | Everybody | Your message |
+| Tab | What it does |
+| --- | --- |
+| **Team** | Shows the boss, the desk, and the state of each employee. **Call Break** calls the idle ones to the table, also from their desks. It sends no messages and closes the window |
+| **Team Retro** | **Start Retro** asks everybody what went well, what was the blocker, what fixed it, and what belongs in `AGENTS.md` or the docs |
+| **All-Hands** | Sends your message to everybody. The answers come below it |
 
-In a retro, only the agents that report to nobody edit `AGENTS.md` and the docs.
-The others send their notes to their boss, so two agents do not write the same
-lines. `RETRO_QUESTION`, `RETRO_MEMBER`, and `RETRO_BOSS` in
-`office_ui_coffee.c` have the text.
+A retro has three steps:
+
+1. Everybody answers. Nobody edits files.
+2. After the last answer, one agent gets all of them and combines them into a
+   list of takeaways. This is a boss that others report to, or else an agent
+   without a boss. The box below the list has the Markdown files that it names.
+3. You reply to the list, for example "Apply 1 and 3". The reply goes only to that
+   agent, so two agents do not write the same lines.
+
+`RETRO_QUESTION` and `RETRO_COMBINE` in `office_ui_coffee.c` have the text.
+
+Enter sends a message, and Shift+Enter starts a new line. **Mic** or Ctrl+R writes
+what you say into the field, as in the chat bubble. Enter during a recording stops
+it, and sends after the last text. Another tab or a closed window
+stops the recording.
 
 A retro and an all-hands start a turn in each agent, so they use tokens. An agent
 that works gets the message like one from its chat: it takes it in its turn, or
 stops the turn first (Claude and Antigravity). An agent with an open question
-does not get the message, and the window says so.
+does not get the message, and the window says so. Only the takeaways wait until
+the question has an answer.
 
-The window shows the state and the reply of each agent. It reads the replies also
-while it is closed. A reply is complete when the turn ends, so later messages are
-not in it. The next meeting replaces the replies, and a module reload loses them.
-The conversations of the agents keep everything.
+The window reads the answers also while it is closed. An answer is complete when
+the turn ends, so later messages are not in it. If the agent gets a newer message
+from the table first, the older answer stays as it is. The next retro replaces the
+last one. A module reload and another office remove both feeds. The conversations
+of the agents keep everything.
 
 In a meeting, an employee stays at the table while it answers and 10 seconds
 more. After 2 minutes, it continues at its desk. A break is 30 seconds, and work
@@ -488,7 +501,8 @@ names on the desks. The seventh one checks the tool cards, the to-do tickets, an
 the memos in every theme. The eighth one checks the cards of agents, files, and
 jobs, the hidden calls, and **Copy** with all harnesses. The ninth one checks the
 whiteboard, the printer, and the server rack. The tenth one checks
-the coffee table with all harnesses. The eleventh one checks the building
+the team, the retro, the all-hands, and the dictation at the coffee table with all
+harnesses. The eleventh one checks the building
 directory. The last one checks the installed
 standalone program, its start window, and the status bar of `make run-office`.
 

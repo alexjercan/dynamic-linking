@@ -184,7 +184,7 @@ void office_tooltip_prop(Office_Tooltip *tooltip, const Agent_Namespaces *spaces
     case OFFICE_COFFEE_TABLE:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));
         if (office_coffee_status()) line(tooltip, office_theme()->text, "%s", office_coffee_status());
-        line(tooltip, office_theme()->muted, "Click for a retro, an all-hands, or a coffee break");
+        line(tooltip, office_theme()->muted, "Click for the team, a retro, or an all-hands");
         break;
     case OFFICE_DOOR:
         line(tooltip, office_theme()->heading, "%s", office_prop_name(prop->kind));

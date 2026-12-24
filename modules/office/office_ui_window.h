@@ -51,6 +51,23 @@ void office_window_text(const Office_Window *window, const char *text, Rectangle
 /* One of several choices. Returns true for a click. */
 bool office_window_choice(const Office_Window *window, const char *name, const char *label, Rectangle area, bool chosen);
 
+typedef struct {
+    int offset;  // Pixels.
+    Scroll_Drag drag;
+    bool above;  // The user scrolled up from the end.
+} Office_Window_Scroll;
+/* A framed area for content that can be higher. Returns the visible part. The content starts at its top
+ * minus the offset. Call office_window_end_scroll after the content. */
+Rectangle office_window_scroll(const Office_Window *window, const char *name, Rectangle area, int content, bool follow,
+                               Office_Window_Scroll *scroll);
+void office_window_end_scroll(void);
+/* The width inside such an area. */
+int office_window_scroll_width(const Office_Window *window, Rectangle area);
+
+/* A state in a small box, with its right end at right. Returns the left end. */
+typedef enum { OFFICE_BADGE_OK, OFFICE_BADGE_RUN, OFFICE_BADGE_ERROR } Office_Badge_Kind;
+float office_window_badge(const Office_Window *window, const char *label, float right, float y, Office_Badge_Kind kind);
+
 /* A framed list of rows. */
 typedef struct {
     Rectangle rows;
@@ -70,6 +87,9 @@ void office_window_draw_row(const Office_Window *window, Rectangle row, bool sel
 /* One line, or several lines if multiline is true. */
 void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
                          Rectangle area, bool multiline, const char *placeholder);
+/* A text field for a message. Shift+Enter starts a new line. Returns true for Enter. */
+bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+                            Rectangle area, const char *placeholder);
 /* Text to read, select, and copy. While *follow is true, it stays at the end. follow can be NULL. */
 void office_window_viewer(const Office_Window *window, const char *name, Editor *editor, const char *text, Rectangle area, bool *follow);
 

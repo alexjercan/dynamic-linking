@@ -3,79 +3,129 @@
 #include "../agent/chat_transcript.h"
 #include "office_theme.h"
 #include "office_tooltip.h"
+#include "office_ui_voice.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
-#define ACTIONS_PERCENT 36
 #define REFRESH_SECONDS 0.25
-#define WHEEL_LINES 3
 #define FACE_LINES 2
-#define SCROLL_BAR_WIDTH 3
-#define FEED_NAME "Replies"
-#define MESSAGE_NAME "Message"
+#define COMPOSER_LINES 3
+#define ROLE_CAP (AGENT_NAME_CAP + 48)
+#define DOCS_CAP 256
 
-#define RETRO "Team Retro"
-#define BREAK "Coffee Break"
-#define ALL_HANDS "All-Hands"
-#define RETRO_ABOUT "Everybody comes to the table and says what went well, what blocked them, what fixed it, and what belongs in AGENTS.md or the docs."
-#define BREAK_ABOUT "Idle employees come to the table now. This sends no messages."
-#define ALL_HANDS_ABOUT "Send one message to everybody:"
-#define INTERRUPT_NOTE "A retro or an all-hands interrupts agents that work."
+#define TITLE "COFFEE TABLE"
+#define TAB_NAME "Tab"
+#define TEAM_NAME "Employees"
+#define FEED_NAME "Messages"
+#define MESSAGE_NAME "Message"
+#define BREAK_LABEL "Call Break"
+#define RETRO_LABEL "Start Retro"
+#define SEND_LABEL "Send"
+#define MIC_LABEL "Mic"
+#define RECORDING_LABEL "Rec"
+#define FINISHING_LABEL "..."
+#define DOT " \u00b7 "
+
+#define BREAK_ABOUT "Call idle employees away from their desks to the coffee table."
+#define RETRO_ABOUT "Share blockers and fixes, then combine the takeaways for AGENTS.md and the docs."
 
 #define RETRO_QUESTION \
     "Quick friendly team retro at the coffee table: what went well, what blocker or friction did you hit, what fixed it, " \
-    "and what concrete note should we add to AGENTS.md or our docs so we don't hit it again? Keep it short."
-/* One agent edits the files, so that the team does not write the same lines at the same time. */
-#define RETRO_MEMBER RETRO_QUESTION \
-    " Do not edit AGENTS.md or the docs for this retro. If you have a concrete note, also send it to your boss with send_message."
-#define RETRO_BOSS RETRO_QUESTION \
-    " You lead this retro. Agents that report to you can send you their notes as messages. Do not wait or poll for them: " \
-    "answer for yourself, end your turn, and handle the notes when they arrive. Add only crisp notes that are true and useful " \
-    "to AGENTS.md or the docs, and skip the rest. If no note is worth it, change nothing and say so."
+    "and what concrete note should we add to AGENTS.md or our conventions and docs so we don't hit it again? Keep it short. " \
+    "Only answer here. Do not edit files or message other agents for this: one of you gets all answers and combines them."
+/* The notes of the team follow. Only this agent edits the files, so two agents do not write the same lines. */
+#define RETRO_COMBINE \
+    "You combine the notes of the team retro. Merge duplicates, keep only what is true and useful, and skip what the files " \
+    "say already. Answer with one short numbered list of takeaways, and name the file for each one: AGENTS.md, or the " \
+    "conventions or another doc of this project. Do not edit files yet. The user reads your list and replies to you. " \
+    "Then make the changes that the user wants.\n\nNotes of the team:"
 
 typedef struct {
-    uint32_t agent, avatar;
-    char name[AGENT_NAME_CAP], state[AGENT_STATUS_CAP];
-    const char *prompt;       // What this agent got.
+    uint32_t agent, avatar;   // A zero agent means the user.
+    char name[AGENT_NAME_CAP], role[ROLE_CAP], state[AGENT_STATUS_CAP];
+    char docs[DOCS_CAP];      // The files that the takeaways name.
+    Aids_String_Builder prompt, text;
     uint64_t start, revision; // Where the conversation ended before the prompt.
-    bool done, failed;        // The feed does not change after done.
-    Aids_String_Builder reply;
-    int height, width;        // Of the wrapped reply. A zero width means unknown.
-} Guest;
+    bool sent;                // An agent with an open question gets the takeaways prompt later.
+    bool combines;            // The takeaways of a retro.
+    bool done, failed;        // The message does not change after done. state has the reason of a failure.
+    int height, width;        // Of the wrapped text. A zero width means unknown.
+} Message;
+
+typedef struct {
+    Aids_Array messages;
+    Office_Window_Scroll scroll;
+    Editor editor;
+    char draft[AGENT_MESSAGE_CAP];
+} Meeting;
+
+typedef enum { TAB_TEAM, TAB_RETRO, TAB_ALL_HANDS, TAB_COUNT } Tab;
+static const char *const tab_names[TAB_COUNT] = {"Team", "Team Retro", "All-Hands"};
 
 static struct {
     void (*portrait)(uint32_t avatar, Rectangle area);
     Office_Coffee_Call call;
-    const char *meeting;  // The name of the last meeting, or NULL.
-    Guest guests[OFFICE_DESK_COUNT];
-    size_t count;
+    Tab tab, last;             // last is the tab of the last meeting.
+    Meeting meetings[TAB_COUNT];
+    bool voice_sends;          // Send the draft after the last text of the dictation.
+    bool collects;             // The takeaways come after the answers of the retro.
+    Office_Window_Scroll team_scroll;
     double next_refresh;
-    int scroll;           // Pixels.
-    Editor editor;
-    char draft[AGENT_MESSAGE_CAP], message[AGENT_MESSAGE_CAP];  // message is what the last all-hands sent.
-    Aids_String_Builder history, feed;
+    Aids_String_Builder history, plain;
 } table;
 
-static void forget_meeting(void) {
-    for (size_t i = 0; i < table.count; ++i) aids_string_builder_free(&table.guests[i].reply);
-    memset(table.guests, 0, sizeof table.guests);
-    table.count = 0;
-    table.scroll = 0;
-    table.meeting = NULL;
+static size_t message_count(const Meeting *meeting) {
+    return meeting->messages.count;
+}
+
+static Message *message_at(const Meeting *meeting, size_t index) {
+    return (Message *)meeting->messages.items + index;
+}
+
+static void append_text(Aids_String_Builder *builder, const char *text) {
+    aids_string_builder_append_slice(builder, aids_string_slice_from_cstr(text));
+}
+
+/* builder_text needs the zero at the end. */
+static void set_text(Aids_String_Builder *builder, const char *text) {
+    aids_string_builder_clear(builder);
+    append_text(builder, text);
+    aids_string_builder_appendc(builder, '\0');
+}
+
+static void forget_messages(Meeting *meeting) {
+    for (size_t i = 0; i < message_count(meeting); ++i) {
+        aids_string_builder_free(&message_at(meeting, i)->prompt);
+        aids_string_builder_free(&message_at(meeting, i)->text);
+    }
+    aids_array_free(&meeting->messages);
+    aids_array_init(&meeting->messages, sizeof(Message));
+    meeting->scroll = (Office_Window_Scroll){0};
 }
 
 void office_coffee_open(void (*portrait)(uint32_t avatar, Rectangle area)) {
     table.portrait = portrait;
     if (table.history.items.item_size) return;
     aids_string_builder_init(&table.history);
-    aids_string_builder_init(&table.feed);
+    aids_string_builder_init(&table.plain);
+    for (size_t i = 0; i < TAB_COUNT; ++i) aids_array_init(&table.meetings[i].messages, sizeof(Message));
+}
+
+void office_coffee_close(void) {
+    office_voice_cancel();
+    table.voice_sends = false;
 }
 
 void office_coffee_unload(void) {
-    forget_meeting();
+    if (!table.history.items.item_size) return;
+    for (size_t i = 0; i < TAB_COUNT; ++i) {
+        forget_messages(&table.meetings[i]);
+        aids_array_free(&table.meetings[i].messages);
+    }
     aids_string_builder_free(&table.history);
-    aids_string_builder_free(&table.feed);
+    aids_string_builder_free(&table.plain);
     memset(&table, 0, sizeof table);
 }
 
@@ -85,55 +135,59 @@ Office_Coffee_Call office_coffee_take_call(void) {
     return call;
 }
 
-/* Agents that can still answer. */
-static size_t open_replies(void) {
-    size_t count = 0;
-    for (size_t i = 0; i < table.count; ++i) count += !table.guests[i].done;
-    return count;
-}
-
-static size_t failed_guests(void) {
-    size_t count = 0;
-    for (size_t i = 0; i < table.count; ++i) count += table.guests[i].failed;
-    return count;
+static bool open_message(const Meeting *meeting) {
+    for (size_t i = 0; i < message_count(meeting); ++i)
+        if (!message_at(meeting, i)->done) return true;
+    return false;
 }
 
 const char *office_coffee_status(void) {
-    if (table.meeting == NULL) return NULL;
-    size_t failed = failed_guests();
-    const char *problem = failed ? TextFormat(", %zu failed", failed) : "";
-    return TextFormat("%s: %zu of %zu answered%s", table.meeting, table.count - open_replies() - failed, table.count, problem);
-}
-
-const char *office_coffee_feed(void) {
-    aids_string_builder_clear(&table.feed);
-    for (size_t i = 0; i < table.count; ++i) {
-        const Guest *guest = &table.guests[i];
-        const char *line = TextFormat("%s: %s\n", guest->name, guest->state);
-        aids_string_builder_append_slice(&table.feed, aids_string_slice_from_cstr(line));
-        aids_string_builder_append_slice(&table.feed, aids_string_slice_from_cstr(builder_text(&guest->reply)));
-        aids_string_builder_append_slice(&table.feed, aids_string_slice_from_cstr("\n"));
+    const Meeting *meeting = &table.meetings[table.last];
+    size_t asked = 0, answered = 0, failed = 0;
+    for (size_t i = 0; i < message_count(meeting); ++i) {
+        const Message *message = message_at(meeting, i);
+        if (!message->agent) asked = answered = failed = 0;  // Count from the last message of the user.
+        if (!message->agent || message->combines) continue;
+        ++asked;
+        failed += message->failed;
+        answered += message->done && !message->failed;
     }
-    aids_string_builder_appendc(&table.feed, '\0');
-    return builder_text(&table.feed);
+    if (!asked) return NULL;
+    const char *problem = failed ? TextFormat(", %zu failed", failed) : "";
+    return TextFormat("%s: %zu of %zu answered%s", tab_names[table.last], answered, asked, problem);
 }
 
-static void set_state(Guest *guest, const char *text) {
-    snprintf(guest->state, sizeof guest->state, "%s", text);
+const char *office_coffee_text(void) {
+    const Meeting *meeting = &table.meetings[table.tab];
+    aids_string_builder_clear(&table.plain);
+    for (size_t i = 0; i < message_count(meeting); ++i) {
+        const Message *message = message_at(meeting, i);
+        append_text(&table.plain, TextFormat("%s%s: %s\n", message->name, message->combines ? " combines" : "", message->state));
+        append_text(&table.plain, builder_text(&message->text));
+        append_text(&table.plain, "\n");
+        if (message->docs[0] != '\0') append_text(&table.plain, TextFormat("Files: %s\n", message->docs));
+    }
+    aids_string_builder_appendc(&table.plain, '\0');
+    return builder_text(&table.plain);
 }
 
-static void fail(Guest *guest, const char *reason) {
-    guest->done = guest->failed = true;
-    set_state(guest, reason);
+static void set_state(Message *message, const char *text) {
+    snprintf(message->state, sizeof message->state, "%s", text);
 }
 
-/* Read the conversation of a guest from the start of the meeting, or send its prompt. */
-static bool request(Agent_Namespaces *spaces, uint32_t folder, Guest *guest, uint32_t command, Agent_Reply *reply) {
+static void fail(Message *message, const char *reason) {
+    message->done = message->failed = true;
+    message->width = 0;
+    set_state(message, reason);
+}
+
+/* Read the conversation of an agent from the start of the message, or send the prompt. */
+static bool request(Agent_Namespaces *spaces, uint32_t folder, Message *message, uint32_t command, Agent_Reply *reply) {
     Agent_Request request = {
-        .command = command, .id = guest->agent, .namespace_id = folder, .prompt = guest->prompt,
-        .history_id = guest->agent, .history_namespace = folder, .history_at = guest->start, .history_revision = guest->revision,
+        .command = command, .id = message->agent, .namespace_id = folder, .prompt = builder_text(&message->prompt),
+        .history_id = message->agent, .history_namespace = folder, .history_at = message->start, .history_revision = message->revision,
     };
-    return agent_namespaces_request(spaces, &request, reply, &table.history) && reply->id == guest->agent;
+    return agent_namespaces_request(spaces, &request, reply, &table.history) && reply->id == message->agent;
 }
 
 static const Agent_Summary *find_agent(const Agent_Namespaces *spaces, uint32_t folder, uint32_t id) {
@@ -151,197 +205,446 @@ static bool same_text(Aids_String_Slice text, const char *expected) {
 }
 
 /* Take what the agent says after the prompt. Returns false if the agent does not have the prompt yet. */
-static bool read_reply(Guest *guest, const char *history) {
+static bool read_reply(Message *message, const char *history) {
     bool asked = false;
     Aids_String_Builder reply;
     aids_string_builder_init(&reply);
     for (const char *cursor = history; *cursor != '\0';) {
         bool assistant = strncmp(cursor, AGENT_TRANSCRIPT_ASSISTANT, sizeof AGENT_TRANSCRIPT_ASSISTANT - 1) == 0;
-        Chat_Message message = chat_next_message(&cursor);
-        if (message.user && same_text(message.text, guest->prompt)) {
+        Chat_Message record = chat_next_message(&cursor);
+        if (record.user && same_text(record.text, builder_text(&message->prompt))) {
             asked = true;
             aids_string_builder_clear(&reply);
         } else if (asked && assistant) {
-            aids_string_slice_trim(&message.text);
-            if (message.text.len == 0) continue;
-            if (reply.items.count) aids_string_builder_append_slice(&reply, aids_string_slice_from_cstr("\n\n"));
-            aids_string_builder_append_slice(&reply, message.text);
+            aids_string_slice_trim(&record.text);
+            if (record.text.len == 0) continue;
+            if (reply.items.count) append_text(&reply, "\n\n");
+            aids_string_builder_append_slice(&reply, record.text);
         }
     }
     if (reply.items.count) aids_string_builder_appendc(&reply, '\0');
-    if (strcmp(builder_text(&guest->reply), builder_text(&reply)) != 0) guest->width = 0;
-    aids_string_builder_free(&guest->reply);
-    guest->reply = reply;
+    if (strcmp(builder_text(&message->text), builder_text(&reply)) != 0) message->width = 0;
+    aids_string_builder_free(&message->text);
+    message->text = reply;
     return asked;
 }
 
-static void refresh(Agent_Namespaces *spaces, uint32_t folder, Guest *guest) {
-    const Agent_Summary *agent = find_agent(spaces, folder, guest->agent);
-    if (agent == NULL) {
-        fail(guest, "Does not work here anymore");
-        return;
+static bool path_character(char c) {
+    return isalnum((unsigned char)c) || strchr("_-./", c) != NULL;
+}
+
+/* List each Markdown file that the takeaways name. */
+static void find_docs(Message *message) {
+    static const char extension[] = ".md";
+    size_t used = 0;
+    for (const char *text = builder_text(&message->text); *text != '\0';) {
+        size_t length = 0;
+        while (text[length] != '\0' && path_character(text[length])) ++length;
+        size_t name = length;
+        while (name && text[name - 1] == '.') --name;  // The end of a sentence.
+        if (name >= sizeof extension && strncmp(text + name - (sizeof extension - 1), extension, sizeof extension - 1) == 0) {
+            const char *path = TextFormat("%.*s", (int)name, text), *separator = used ? " + " : "";
+            if (strstr(message->docs, path) == NULL && used + strlen(separator) + name < sizeof message->docs)
+                used += (size_t)snprintf(message->docs + used, sizeof message->docs - used, "%s%s", separator, path);
+        }
+        text += length ? length : 1;
     }
-    memcpy(guest->name, agent->name, sizeof guest->name);
-    guest->avatar = agent->avatar;
+}
+
+static void send(Agent_Namespaces *spaces, uint32_t folder, Message *message) {
     Agent_Reply reply;
-    if (!request(spaces, folder, guest, AGENT_LIST, &reply)) {
-        fail(guest, "Could not read the conversation");
+    if (!request(spaces, folder, message, AGENT_LIST, &reply)) {
+        fail(message, "Could not read the conversation");
         return;
     }
-    if (reply.history_end < guest->start) {
-        fail(guest, "The conversation was cleared");
+    message->start = reply.history_end;
+    message->revision = reply.history_revision;
+    message->sent = true;
+    if (!request(spaces, folder, message, AGENT_PROMPT, &reply)) {
+        fail(message, "Could not send the message");
         return;
     }
-    guest->revision = reply.history_revision;
+    const Agent_Summary *agent = find_agent(spaces, folder, message->agent);
+    if (!reply.ok) fail(message, agent != NULL && agent->waiting ? "Did not get it. Answer its question first." : reply.status);
+    else set_state(message, "Gets the message");
+}
+
+static void refresh(Agent_Namespaces *spaces, uint32_t folder, Message *message) {
+    const Agent_Summary *agent = find_agent(spaces, folder, message->agent);
+    if (agent == NULL) {
+        fail(message, "Does not work here anymore");
+        return;
+    }
+    if (!message->sent) {
+        set_state(message, office_agent_state(agent));
+        if (!agent->waiting) send(spaces, folder, message);
+        return;
+    }
+    Agent_Reply reply;
+    if (!request(spaces, folder, message, AGENT_LIST, &reply)) {
+        fail(message, "Could not read the conversation");
+        return;
+    }
+    if (reply.history_end < message->start) {
+        fail(message, "The conversation was cleared");
+        return;
+    }
+    message->revision = reply.history_revision;
     // A changed older record brings more text than was requested.
-    size_t skip = guest->start - reply.history_at;
+    size_t skip = message->start - reply.history_at;
     aids_string_builder_appendc(&table.history, '\0');
-    bool asked = read_reply(guest, builder_text(&table.history) + skip);
+    bool asked = read_reply(message, builder_text(&table.history) + skip);
     if (agent->failed) {
-        const char *status = agent_namespaces_status(spaces, folder, guest->agent);
-        fail(guest, TextFormat("%s: %s", office_agent_state(agent), status));
+        const char *status = agent_namespaces_status(spaces, folder, message->agent);
+        fail(message, TextFormat("%s: %s", office_agent_state(agent), status));
         return;
     }
-    guest->done = asked && !agent->busy && !agent->waiting && !agent->starting;
-    set_state(guest, guest->done ? "Answered" : office_agent_state(agent));
+    message->done = asked && !agent->busy && !agent->waiting && !agent->starting;
+    bool speaks = agent->busy && !agent->waiting && message->text.items.count;
+    set_state(message, message->done ? "Done" : speaks ? "Speaking..." : office_agent_state(agent));
+    if (message->done && message->combines) find_docs(message);
+}
+
+/* An agent answers only its newest message. The older one keeps the text that it has. */
+static void close_messages(Agent_Namespaces *spaces, uint32_t folder, uint32_t agent) {
+    for (size_t i = 0; i < TAB_COUNT; ++i) {
+        const Meeting *meeting = &table.meetings[i];
+        for (size_t j = 0; j < message_count(meeting); ++j) {
+            Message *message = message_at(meeting, j);
+            if (message->agent != agent || message->done) continue;
+            refresh(spaces, folder, message);
+            if (message->done) continue;
+            message->done = true;
+            set_state(message, "Got a newer message");
+        }
+    }
+}
+
+/* The pointer is valid until the next message. Returns NULL without memory. */
+static Message *add_message(Meeting *meeting) {
+    Message message = {0};
+    aids_string_builder_init(&message.prompt);
+    aids_string_builder_init(&message.text);
+    if (aids_array_append(&meeting->messages, &message) == AIDS_OK) return message_at(meeting, message_count(meeting) - 1);
+    office_window_say("There is not enough memory for the message.");
+    return NULL;
+}
+
+static void describe(const Agent_Summary *agent, bool combines, char *role) {
+    if (combines) snprintf(role, ROLE_CAP, "%sCombined takeaways", agent->parent_id ? "" : "Boss" DOT);
+    else snprintf(role, ROLE_CAP, "%sDesk %u", agent->parent_id ? "" : "Boss" DOT, agent->desk);
+}
+
+/* Give a prompt to one agent. */
+static void ask(Agent_Namespaces *spaces, uint32_t folder, Meeting *meeting, const Agent_Summary *agent, const char *prompt, bool combines) {
+    close_messages(spaces, folder, agent->id);
+    Message *message = add_message(meeting);
+    if (message == NULL) return;
+    message->agent = agent->id;
+    message->avatar = agent->avatar;
+    message->combines = combines;
+    memcpy(message->name, agent->name, sizeof message->name);
+    describe(agent, combines, message->role);
+    set_text(&message->prompt, prompt);
+    if (combines) refresh(spaces, folder, message);
+    else send(spaces, folder, message);
+}
+
+static const Message *takeaways(void) {
+    const Meeting *retro = &table.meetings[TAB_RETRO];
+    for (size_t i = 0; i < message_count(retro); ++i)
+        if (message_at(retro, i)->combines) return message_at(retro, i);
+    return NULL;
+}
+
+/* A boss of others is the best choice, and then an agent without a boss. */
+static const Agent_Summary *choose_lead(const Agent_Namespaces *spaces, uint32_t folder) {
+    const Meeting *retro = &table.meetings[TAB_RETRO];
+    const Agent_Summary *best = NULL;
+    int best_score = -1;
+    for (size_t i = 0; i < message_count(retro); ++i) {
+        const Agent_Summary *agent = find_agent(spaces, folder, message_at(retro, i)->agent), *other;
+        if (agent == NULL || agent->failed) continue;
+        bool leads = false;
+        for (size_t j = 0; (other = agent_namespaces_agent(spaces, folder, j)) != NULL; ++j) leads = leads || other->parent_id == agent->id;
+        int score = 2 * !agent->parent_id + leads;
+        if (score > best_score) best = agent, best_score = score;
+    }
+    return best;
+}
+
+/* The second half of the retro: one agent gets all answers. */
+static void combine(Agent_Namespaces *spaces, uint32_t folder) {
+    Meeting *retro = &table.meetings[TAB_RETRO];
+    table.collects = false;
+    Aids_String_Builder prompt;
+    aids_string_builder_init(&prompt);
+    append_text(&prompt, RETRO_COMBINE);
+    size_t notes = 0;
+    for (size_t i = 0; i < message_count(retro); ++i) {
+        const Message *message = message_at(retro, i);
+        if (!message->text.items.count) continue;
+        ++notes;
+        append_text(&prompt, "\n\n");
+        append_text(&prompt, message->name);
+        append_text(&prompt, ": ");
+        append_text(&prompt, builder_text(&message->text));
+    }
+    aids_string_builder_appendc(&prompt, '\0');
+    const Agent_Summary *lead = notes ? choose_lead(spaces, folder) : NULL;
+    if (lead != NULL) ask(spaces, folder, retro, lead, builder_text(&prompt), true);
+    aids_string_builder_free(&prompt);
 }
 
 void office_coffee_tick(Agent_Namespaces *spaces, uint32_t folder) {
     if (GetTime() < table.next_refresh) return;
     table.next_refresh = GetTime() + REFRESH_SECONDS;
-    for (size_t i = 0; i < table.count; ++i)
-        if (!table.guests[i].done) refresh(spaces, folder, &table.guests[i]);
+    for (size_t i = 0; i < TAB_COUNT; ++i)
+        for (size_t j = 0; j < message_count(&table.meetings[i]); ++j)
+            if (!message_at(&table.meetings[i], j)->done) refresh(spaces, folder, message_at(&table.meetings[i], j));
+    if (table.collects && !open_message(&table.meetings[TAB_RETRO])) combine(spaces, folder);
 }
 
-/* Send a prompt to everybody. text is for all of them, or NULL for the retro. */
-static void start_meeting(const Office_Window *window, const char *name, const char *text) {
-    forget_meeting();
-    table.meeting = name;
+/* Send a prompt to everybody. Returns false if nobody got it. */
+static bool ask_everybody(const Office_Window *window, Tab tab, const char *prompt) {
+    Meeting *meeting = &table.meetings[tab];
+    size_t first = message_count(meeting), failed = 0;
+    table.last = tab;
     table.call = OFFICE_COFFEE_MEETING;
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Agent_Summary *agent = &window->sim->workers[i].info;
-        if (!agent->id) continue;
-        Guest *guest = &table.guests[table.count++];
-        *guest = (Guest){.agent = agent->id, .avatar = agent->avatar};
-        aids_string_builder_init(&guest->reply);
-        memcpy(guest->name, agent->name, sizeof guest->name);
-        guest->prompt = text != NULL ? text : agent->parent_id ? RETRO_MEMBER : RETRO_BOSS;
-        Agent_Reply reply;
-        if (!request(window->spaces, window->folder, guest, AGENT_LIST, &reply)) {
-            fail(guest, "Could not read the conversation");
-            continue;
-        }
-        guest->start = reply.history_end;
-        guest->revision = reply.history_revision;
-        bool sent = request(window->spaces, window->folder, guest, AGENT_PROMPT, &reply);
-        if (!sent) fail(guest, "Could not send the message");
-        else if (!reply.ok) fail(guest, agent->waiting ? "Did not get it. Answer its question first." : reply.status);
-        else set_state(guest, "Gets the message");
+        if (agent->id) ask(window->spaces, window->folder, meeting, agent, prompt, false);
     }
-    size_t failed = failed_guests();
-    office_window_say(failed ? TextFormat("%zu of %zu agents did not get the message.", failed, table.count) : NULL);
+    size_t asked = message_count(meeting) - first;
+    for (size_t i = first; i < message_count(meeting); ++i) failed += message_at(meeting, i)->failed;
+    office_window_say(failed ? TextFormat("%zu of %zu agents did not get the message.", failed, asked) : NULL);
+    return failed < asked;
+}
+
+static void start_retro(const Office_Window *window) {
+    forget_messages(&table.meetings[TAB_RETRO]);
+    table.collects = ask_everybody(window, TAB_RETRO, RETRO_QUESTION);
 }
 
 static bool blank(const char *text) {
     return text[strspn(text, " \t\r\n")] == '\0';
 }
 
-/* Draw muted text and move the top of the area below it. */
-static void draw_about(const Office_Window *window, const char *text, Rectangle *area) {
-    int height = office_ui_wrapped_height(window->ui, text, (int)area->width) + OFFICE_WINDOW_GAP;
-    office_ui_draw_wrapped(window->ui, text, (int)area->x, (int)area->y, (int)area->width, office_theme()->muted);
-    area->y += height;
-    area->height -= height;
-}
-
-static void draw_actions(const Office_Window *window, Rectangle area) {
-    const int gap = OFFICE_WINDOW_GAP, button = office_ui_button_height(window->ui);
-    bool staffed = false;
-    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) staffed = staffed || window->sim->workers[i].info.id;
-    // A second click must not send the retro again while the team answers.
-    bool retro_runs = table.meeting != NULL && strcmp(table.meeting, RETRO) == 0 && open_replies() > 0;
-
-    Rectangle row = {area.x, area.y, area.width, button};
-    if (office_window_button(window, RETRO, row, staffed && !retro_runs, OFFICE_BUTTON_PRIMARY)) start_meeting(window, RETRO, NULL);
-    area.y += button + gap;
-    area.height -= button + gap;
-    draw_about(window, RETRO_ABOUT, &area);
-
-    row.y = area.y;
-    if (office_window_button(window, BREAK, row, staffed, OFFICE_BUTTON_PLAIN)) table.call = OFFICE_COFFEE_BREAK;
-    area.y += button + gap;
-    area.height -= button + gap;
-    draw_about(window, BREAK_ABOUT, &area);
-
-    draw_about(window, ALL_HANDS_ABOUT, &area);
-    int note = office_ui_wrapped_height(window->ui, INTERRUPT_NOTE, (int)area.width);
-    office_ui_draw_wrapped(window->ui, INTERRUPT_NOTE, (int)area.x, (int)(area.y + area.height) - note, (int)area.width, office_theme()->muted);
-    area.height -= note + gap;
-    row.y = area.y + area.height - button;
-    office_window_field(window, MESSAGE_NAME, &table.editor, table.draft, sizeof table.draft,
-                        (Rectangle){area.x, area.y, area.width, area.height - button - gap}, true, "What everybody must know or answer");
-    if (!office_window_button(window, ALL_HANDS, row, staffed && !blank(table.draft), OFFICE_BUTTON_PRIMARY)) return;
-    memcpy(table.message, table.draft, sizeof table.message);
-    start_meeting(window, ALL_HANDS, table.message);
-    if (failed_guests() == table.count) return;  // Nobody got it, so keep the text.
-    table.draft[0] = '\0';
-    table.editor = (Editor){0};
-}
-
-static void draw_feed(const Office_Window *window, Rectangle area) {
-    Office_UI *ui = window->ui;
-    const Office_Theme *theme = office_theme();
-    const int gap = OFFICE_WINDOW_GAP, line = ui->editing.line_height, cell = ui->editing.cell_width, face = FACE_LINES * line;
-    office_ui_box(ui, area, theme->border, theme->input);
-    office_window_clicked(window, FEED_NAME, NULL, area);
-    int inset = ui->border + gap;
-    Rectangle inner = {area.x + inset, area.y + inset, area.width - 2 * inset - 2 * SCROLL_BAR_WIDTH, area.height - 2 * inset};
-    if (table.count == 0) {
-        office_window_text(window, "The replies of the team show here.", (Rectangle){inner.x, inner.y, inner.width, line}, theme->muted);
+/* A message for everybody, or a reply to the agent that combined the retro. */
+static void send_draft(const Office_Window *window) {
+    Meeting *meeting = &table.meetings[table.tab];
+    Message *message = add_message(meeting);
+    if (message == NULL) return;
+    size_t index = message_count(meeting) - 1;
+    message->done = true;
+    snprintf(message->name, sizeof message->name, "You");
+    snprintf(message->role, sizeof message->role, "%s", table.tab == TAB_ALL_HANDS ? "To everybody" : TextFormat("To %s", takeaways()->name));
+    set_text(&message->text, meeting->draft);
+    meeting->scroll.above = false;
+    bool sent;
+    if (table.tab == TAB_ALL_HANDS) {
+        sent = ask_everybody(window, TAB_ALL_HANDS, meeting->draft);
+    } else {
+        const Agent_Summary *lead = find_agent(window->spaces, window->folder, takeaways()->agent);
+        if (lead != NULL) ask(window->spaces, window->folder, meeting, lead, meeting->draft, false);
+        sent = lead != NULL && !message_at(meeting, message_count(meeting) - 1)->failed;
+        office_window_say(lead == NULL ? TextFormat("%s does not work here anymore.", takeaways()->name) :
+                          sent ? NULL : TextFormat("%s did not get the message.", lead->name));
+    }
+    if (!sent) {  // Keep the text in the field. The answers below say why.
+        message_at(meeting, index)->failed = true;
+        set_state(message_at(meeting, index), "Not sent");
         return;
     }
-    int indent = face + cell, width = (int)inner.width - indent, total = 0;
-    for (size_t i = 0; i < table.count; ++i) {
-        Guest *guest = &table.guests[i];
-        if (guest->width != width) {
-            const char *text = builder_text(&guest->reply);
-            guest->height = text[0] != '\0' ? office_ui_wrapped_height(ui, text, width) : 0;
-            guest->width = width;
-        }
-        total += line + (guest->height > line ? guest->height : line) + 2 * gap;
-    }
-    int limit = total > (int)inner.height ? total - (int)inner.height : 0;
-    if (office_window_hover(window, area)) table.scroll -= (int)(ui_mouse_wheel() * WHEEL_LINES * line);
-    table.scroll = table.scroll > limit ? limit : table.scroll < 0 ? 0 : table.scroll;
+    meeting->draft[0] = '\0';
+    meeting->editor = (Editor){.focused = true, .blink_start = GetTime()};
+}
 
-    BeginScissorMode((int)inner.x, (int)inner.y, (int)inner.width, (int)inner.height);
-    int y = (int)inner.y - table.scroll;
-    for (size_t i = 0; i < table.count; ++i) {
-        const Guest *guest = &table.guests[i];
-        int x = (int)inner.x + indent, name = office_ui_columns(guest->name) * cell;
-        int height = line + (guest->height > line ? guest->height : line) + 2 * gap;
-        if (y + height > inner.y && y < inner.y + inner.height) {
-            table.portrait(guest->avatar, (Rectangle){inner.x, y, face, face});
-            office_ui_text(ui, guest->name, x, y, width / cell, theme->heading);
-            office_window_text(window, guest->state, (Rectangle){x + name + 2 * cell, y, width - name - 2 * cell, line},
-                               guest->failed ? theme->danger_text : guest->done ? theme->led : theme->muted);
-            office_ui_draw_wrapped(ui, builder_text(&guest->reply), x, y + line, width, theme->text);
+/* A line about the tab and its button. Returns true for a click. */
+static bool draw_toolbar(const Office_Window *window, Rectangle *area, const char *about, const char *label, bool enabled, Office_Button_Kind kind) {
+    const Office_Theme *theme = office_theme();
+    const int inset = window->ui->border + OFFICE_WINDOW_GAP, button = office_ui_button_height(window->ui);
+    Rectangle bar = {area->x, area->y, area->width, button + 2 * inset};
+    office_ui_box(window->ui, bar, theme->border, theme->panel);
+    float right = bar.x + bar.width - inset;
+    bool clicked = office_window_button(window, label, office_window_from_right(window, &right, bar.y + inset, label), enabled, kind);
+    office_window_text(window, about, (Rectangle){bar.x + inset, bar.y, right - bar.x - inset, bar.height}, theme->muted);
+    area->y += bar.height + OFFICE_WINDOW_GAP;
+    area->height -= bar.height + OFFICE_WINDOW_GAP;
+    return clicked;
+}
+
+static bool staffed(const Office_Sim *sim) {
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i)
+        if (sim->workers[i].info.id) return true;
+    return false;
+}
+
+static void draw_team(const Office_Window *window, Rectangle area) {
+    const Office_UI *ui = window->ui;
+    const Office_Theme *theme = office_theme();
+    const int gap = OFFICE_WINDOW_GAP, line = ui->editing.line_height, cell = ui->editing.cell_width;
+    const int inset = ui->border + gap, face = FACE_LINES * line, card = face + 2 * inset;
+    if (draw_toolbar(window, &area, BREAK_ABOUT, BREAK_LABEL, staffed(window->sim), OFFICE_BUTTON_PLAIN)) table.call = OFFICE_COFFEE_BREAK;
+    int count = 0;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) count += window->sim->workers[i].info.id != 0;
+    Rectangle view = office_window_scroll(window, TEAM_NAME, area, count * (card + gap) - gap, false, &table.team_scroll);
+    if (!count) office_window_text(window, "Nobody works here yet. Click a free desk to hire somebody.", (Rectangle){view.x, view.y, view.width, line}, theme->muted);
+    float y = view.y - table.team_scroll.offset;
+    for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
+        const Office_Worker *worker = &window->sim->workers[i];
+        const Agent_Summary *agent = &worker->info;
+        if (!agent->id) continue;
+        const Office_Worker *boss = agent->parent_id ? office_sim_worker(window->sim, agent->parent_id) : NULL;
+        bool rests = !agent->failed && !agent->waiting && !agent->starting && !agent->busy && !agent->background_active;
+        const char *state = office_agent_state(agent);
+        if (rests && worker->arrived && worker->place == OFFICE_AT_LOUNGE) state = "Lounge";
+        if (rests && worker->place == OFFICE_AT_COFFEE_TABLE) state = "Coffee table";
+        office_ui_box(ui, (Rectangle){view.x, y, view.width, card}, theme->border, theme->panel);
+        table.portrait(agent->avatar, (Rectangle){view.x + inset, y + inset, face, face});
+        float x = view.x + inset + face + cell;
+        float right = office_window_badge(window, state, view.x + view.width - inset, y + (int)(card - line - 2 * ui->border) / 2,
+                                          agent->failed ? OFFICE_BADGE_ERROR : rests ? OFFICE_BADGE_OK : OFFICE_BADGE_RUN) - cell;
+        office_window_text(window, agent->name, (Rectangle){x, y + inset, right - x, line}, theme->heading);
+        const char *role = boss != NULL ? TextFormat("Reports to %s" DOT "Desk %zu", boss->info.name, i + 1) :
+                                          TextFormat("Boss" DOT "Reports to you" DOT "Desk %zu", i + 1);
+        office_window_text(window, role, (Rectangle){x, y + inset + line, right - x, line}, theme->muted);
+        y += card + gap;
+    }
+    office_window_end_scroll();
+}
+
+static int message_height(const Office_Window *window, Message *message, int width) {
+    Office_UI *ui = window->ui;
+    const int line = ui->editing.line_height, inset = ui->border + OFFICE_WINDOW_GAP;
+    if (message->width != width) {
+        const char *text = builder_text(&message->text);
+        message->height = text[0] != '\0' ? office_ui_wrapped_height(ui, text, width) : 0;
+        message->width = width;
+    }
+    int head = message->agent ? FACE_LINES * line : line + 2 * ui->border;
+    int reason = message->agent && message->failed ? office_ui_wrapped_height(ui, message->state, width) : 0;
+    int docs = message->docs[0] != '\0' ? line + 2 * ui->border + OFFICE_WINDOW_GAP : 0;
+    return 2 * inset + head + (message->height || reason ? OFFICE_WINDOW_GAP : 0) + reason + message->height + docs;
+}
+
+static void draw_message(const Office_Window *window, const Message *message, Rectangle area) {
+    Office_UI *ui = window->ui;
+    const Office_Theme *theme = office_theme();
+    const int line = ui->editing.line_height, cell = ui->editing.cell_width, inset = ui->border + OFFICE_WINDOW_GAP;
+    const int width = (int)area.width - 2 * inset, badge = line + 2 * ui->border;
+    bool user = !message->agent;
+    office_ui_box(ui, area, user ? theme->accent_border : message->combines ? theme->ok_border : theme->border, user ? theme->accent : theme->panel);
+    int head = user ? badge : FACE_LINES * line, y = (int)area.y + inset;
+    float x = area.x + inset, right = area.x + area.width - inset;
+    if (!user) {
+        table.portrait(message->avatar, (Rectangle){x, y, head, head});
+        x += head + cell;
+    }
+    if (message->state[0] != '\0') {
+        const char *label = message->failed && !user ? "Failed" : message->state;
+        Office_Badge_Kind kind = message->failed ? OFFICE_BADGE_ERROR : message->done ? OFFICE_BADGE_OK : OFFICE_BADGE_RUN;
+        right = office_window_badge(window, label, right, y + (head - badge) / 2, kind) - cell;
+    }
+    int name = (office_ui_columns(message->name) + 2) * cell;
+    office_window_text(window, message->name, (Rectangle){x, y, right - x, head}, user ? theme->accent_text : theme->heading);
+    office_window_text(window, message->role, (Rectangle){x + name, y, right - x - name, head}, user ? theme->accent_text : theme->muted);
+    x = area.x + inset;
+    y += head + OFFICE_WINDOW_GAP;
+    if (!user && message->failed) {
+        office_ui_draw_wrapped(ui, message->state, (int)x, y, width, theme->err_text);
+        y += office_ui_wrapped_height(ui, message->state, width);
+    }
+    office_ui_draw_wrapped(ui, builder_text(&message->text), (int)x, y, width, user ? theme->accent_text : theme->text);
+    if (message->docs[0] == '\0') return;
+    y += message->height + OFFICE_WINDOW_GAP;
+    int columns = office_ui_columns(message->docs) + 2, limit = width / cell;
+    office_window_badge(window, message->docs, x + (columns < limit ? columns : limit) * cell, y, OFFICE_BADGE_OK);
+}
+
+static void draw_feed(const Office_Window *window, Rectangle area, const char *hint) {
+    Meeting *meeting = &table.meetings[table.tab];
+    const int gap = OFFICE_WINDOW_GAP, line = window->ui->editing.line_height;
+    int width = office_window_scroll_width(window, area) - 2 * (window->ui->border + gap), total = -gap;
+    for (size_t i = 0; i < message_count(meeting); ++i) total += message_height(window, message_at(meeting, i), width) + gap;
+    Rectangle view = office_window_scroll(window, FEED_NAME, area, total, true, &meeting->scroll);
+    if (!message_count(meeting)) office_window_text(window, hint, (Rectangle){view.x, view.y, view.width, line}, office_theme()->muted);
+    float y = view.y - meeting->scroll.offset;
+    for (size_t i = 0; i < message_count(meeting); ++i) {
+        Message *message = message_at(meeting, i);
+        int height = message_height(window, message, width);
+        if (y + height > view.y && y < view.y + view.height) draw_message(window, message, (Rectangle){view.x, y, view.width, height});
+        y += height + gap;
+    }
+    office_window_end_scroll();
+}
+
+/* Ctrl+R does the same as a click. */
+static void draw_microphone(const Office_Window *window, Rectangle area) {
+    bool recording = office_voice_recording(), waiting = office_voice_active() && !recording;
+    bool shortcut = window->accept && !waiting && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
+    const char *label = recording ? RECORDING_LABEL : waiting ? FINISHING_LABEL : MIC_LABEL;
+    if (office_window_button(window, label, area, !waiting, recording ? OFFICE_BUTTON_DANGER : OFFICE_BUTTON_PLAIN) || shortcut)
+        office_window_say(office_voice_toggle());
+}
+
+static void draw_composer(const Office_Window *window, Rectangle *area, bool enabled, const char *hint) {
+    Office_UI *ui = window->ui;
+    Meeting *meeting = &table.meetings[table.tab];
+    const int gap = OFFICE_WINDOW_GAP, button = office_ui_button_height(ui);
+    int height = COMPOSER_LINES * ui->editing.line_height + 2 * (ui->border + OFFICE_WINDOW_FIELD_PAD);
+    Rectangle bar = {area->x, area->y + area->height - height, area->width, height};
+    area->height -= height + gap;
+    if (office_voice_active()) {
+        const char *problem = office_voice_poll(ui, (Text_Buffer){.fixed = meeting->draft, .capacity = sizeof meeting->draft}, &meeting->editor);
+        if (problem != NULL) {
+            office_window_say(problem);
+            table.voice_sends = false;
         }
-        y += height;
     }
-    EndScissorMode();
-    if (limit > 0) {
-        float height = inner.height * inner.height / total;
-        DrawRectangleRec((Rectangle){area.x + area.width - ui->border - 2 * SCROLL_BAR_WIDTH,
-                                     inner.y + (inner.height - height) * table.scroll / limit, SCROLL_BAR_WIDTH, height}, theme->border_active);
+    bool spoken = table.voice_sends && !office_voice_active() && office_voice_heard();
+    if (!office_voice_active()) table.voice_sends = false;
+    float right = bar.x + bar.width, y = bar.y + bar.height - button;
+    Rectangle send = office_window_from_right(window, &right, y, SEND_LABEL), microphone = office_window_from_right(window, &right, y, MIC_LABEL);
+    meeting->editor.focused = true;  // The only text field.
+    bool enter = office_window_composer(window, MESSAGE_NAME, &meeting->editor, meeting->draft, sizeof meeting->draft,
+                                        (Rectangle){bar.x, bar.y, right - bar.x, bar.height}, hint);
+    draw_microphone(window, microphone);
+    if (enter && office_voice_recording()) {
+        office_window_say(office_voice_toggle());
+        table.voice_sends = true;
     }
+    bool ready = enabled && !blank(meeting->draft) && !office_voice_active();
+    if (office_window_button(window, SEND_LABEL, send, ready, OFFICE_BUTTON_PRIMARY) || ((enter || spoken) && ready)) send_draft(window);
+}
+
+static void draw_retro(const Office_Window *window, Rectangle area) {
+    // A second click must not send the retro again while the team answers.
+    bool runs = table.collects || open_message(&table.meetings[TAB_RETRO]);
+    if (draw_toolbar(window, &area, RETRO_ABOUT, RETRO_LABEL, staffed(window->sim) && !runs, OFFICE_BUTTON_PRIMARY)) start_retro(window);
+    const Message *combined = takeaways();
+    draw_composer(window, &area, combined != NULL && combined->done, combined != NULL ? TextFormat("Reply to %s...", combined->name) :
+                  "Reply to the takeaways of the retro...");
+    draw_feed(window, area, "Everybody answers here, and the boss combines the takeaways.");
+}
+
+static void draw_all_hands(const Office_Window *window, Rectangle area) {
+    draw_composer(window, &area, staffed(window->sim), "Send a message to everybody in the office...");
+    draw_feed(window, area, "Your message and the answers of everybody show here.");
 }
 
 void office_coffee_update(const Office_Window *window, Rectangle header, Rectangle body) {
-    const char *status = office_coffee_status();
-    office_window_text(window, status != NULL ? status : "What should the team do?", header, office_theme()->heading);
-    Rectangle left = {body.x, body.y, (int)(body.width * ACTIONS_PERCENT / 100), body.height};
-    draw_actions(window, left);
-    float x = left.x + left.width + 2 * OFFICE_WINDOW_GAP;
-    draw_feed(window, (Rectangle){x, body.y, body.x + body.width - x, body.height});
+    static void (*const draw[TAB_COUNT])(const Office_Window *window, Rectangle area) = {draw_team, draw_retro, draw_all_hands};
+    const int cell = window->ui->editing.cell_width;
+    float x = header.x + (office_ui_columns(TITLE) + 2) * cell;
+    office_window_text(window, TITLE, header, office_theme()->heading);
+    Tab next = table.tab;
+    for (Tab tab = 0; tab < TAB_COUNT; ++tab) {
+        Rectangle area = {x, header.y, office_ui_button_width(window->ui, tab_names[tab]), header.height};
+        if (office_window_choice(window, TAB_NAME, tab_names[tab], area, tab == table.tab)) next = tab;
+        x += area.width + OFFICE_WINDOW_GAP;
+    }
+    if (next != table.tab) office_coffee_close();  // It writes only into a visible field.
+    table.tab = next;
+    draw[table.tab](window, body);
 }

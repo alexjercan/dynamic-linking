@@ -8,6 +8,7 @@
 #define HOVER_LIGHT 0.12f
 #define EDGE_SHADE -0.35f
 #define SCROLL_BAR_WIDTH 3
+#define WHEEL_LINES 3
 
 static Office_Window_Info info;
 static char notice[AGENT_STATUS_CAP];
@@ -155,8 +156,8 @@ static void keep_caret(Editor *editor, const char *text) {
     if (editor->caret > length || editor->anchor > length) editor->caret = editor->anchor = length;
 }
 
-void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
-                         Rectangle area, bool multiline, const char *placeholder) {
+static void draw_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+                       Rectangle area, bool multiline, bool enter_inserts_newline, const char *placeholder) {
     Office_UI *ui = window->ui;
     int width = (int)area.width - 2 * ui->border, y = (int)(multiline ? area.y + area.height : area.y);
     Text_Layout layout = {.rect = {.x = area.x + ui->border, .height = area.height},
@@ -164,7 +165,7 @@ void office_window_field(const Office_Window *window, const char *name, Editor *
     keep_caret(editor, text);
     office_window_clicked(window, name, NULL, area);
     if (window->accept) {
-        Text_Buffer buffer = {.fixed = text, .capacity = capacity, .enter_inserts_newline = multiline};
+        Text_Buffer buffer = {.fixed = text, .capacity = capacity, .enter_inserts_newline = enter_inserts_newline};
         editor_update(&ui->editing, editor, buffer, &layout, y, width, true, multiline, NULL);
     } else {
         editor_layout(&ui->editing, &layout, text, y, width, multiline, NULL);
@@ -172,6 +173,60 @@ void office_window_field(const Office_Window *window, const char *name, Editor *
     sunken_box(ui, area, editor->focused);
     editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, text, placeholder, true);
     editor_free_layout(&layout);
+}
+
+void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+                         Rectangle area, bool multiline, const char *placeholder) {
+    draw_field(window, name, editor, text, capacity, area, multiline, multiline, placeholder);
+}
+
+bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+                            Rectangle area, const char *placeholder) {
+    draw_field(window, name, editor, text, capacity, area, true, false, placeholder);
+    return window->accept && editor->focused && !editor_shift_down() && ui_enter_pressed();
+}
+
+int office_window_scroll_width(const Office_Window *window, Rectangle area) {
+    return (int)area.width - 2 * (window->ui->border + OFFICE_WINDOW_GAP) - 2 * SCROLL_BAR_WIDTH;
+}
+
+Rectangle office_window_scroll(const Office_Window *window, const char *name, Rectangle area, int content, bool follow,
+                               Office_Window_Scroll *scroll) {
+    int inset = window->ui->border + OFFICE_WINDOW_GAP, line = window->ui->editing.line_height;
+    Rectangle view = {area.x + inset, area.y + inset, office_window_scroll_width(window, area), area.height - 2 * inset};
+    Rectangle track = {area.x + area.width - window->ui->border - 3 * SCROLL_BAR_WIDTH, view.y, 2 * SCROLL_BAR_WIDTH, view.height};
+    int limit = content > (int)view.height ? content - (int)view.height : 0;
+    sunken_box(window->ui, area, false);
+    office_window_clicked(window, name, NULL, area);
+    if (follow && !scroll->above) scroll->offset = limit;
+    if (office_window_hover(window, area)) scroll->offset -= (int)(ui_mouse_wheel() * WHEEL_LINES * line);
+    scroll->offset = limit_int(scroll->offset, 0, limit);
+    if (limit > 0) {
+        Rectangle thumb = scroll_thumb(track, view.height, content, scroll->offset, limit, line);
+        scroll_drag(&scroll->drag, track, thumb, office_window_hover(window, track), &scroll->offset, limit);
+        DrawRectangleRec(scroll_thumb(track, view.height, content, scroll->offset, limit, line), office_theme()->border_active);
+    } else scroll->drag.active = false;
+    scroll->above = scroll->offset < limit;
+    BeginScissorMode((int)view.x, (int)view.y, (int)view.width, (int)view.height);
+    return view;
+}
+
+void office_window_end_scroll(void) {
+    EndScissorMode();
+}
+
+float office_window_badge(const Office_Window *window, const char *label, float right, float y, Office_Badge_Kind kind) {
+    const Office_Theme *theme = office_theme();
+    const struct { Color fill, border, text; } looks[] = {
+        [OFFICE_BADGE_OK] = {theme->ok, theme->ok_border, theme->ok_text},
+        [OFFICE_BADGE_RUN] = {theme->run, theme->run_border, theme->run_text},
+        [OFFICE_BADGE_ERROR] = {theme->err, theme->err_border, theme->err_text},
+    }, *look = &looks[kind];
+    int cell = window->ui->editing.cell_width, text = office_ui_columns(label) * cell;
+    Rectangle area = {right - text - 2 * cell, y, text + 2 * cell, window->ui->editing.line_height + 2 * window->ui->border};
+    office_ui_box(window->ui, area, look->border, look->fill);
+    office_window_text(window, label, (Rectangle){area.x + cell, y, text, area.height}, look->text);
+    return area.x;
 }
 
 void office_window_viewer(const Office_Window *window, const char *name, Editor *editor, const char *text, Rectangle area, bool *follow) {

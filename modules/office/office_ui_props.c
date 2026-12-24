@@ -21,7 +21,7 @@ static const Page pages[OFFICE_PROP_KIND_COUNT] = {
     [OFFICE_WHITEBOARD] = {"WHITEBOARD", office_todos_update},
     [OFFICE_PRINTER] = {"PRINTER", office_files_update},
     [OFFICE_SERVER_RACK] = {"SERVER RACK", office_jobs_update},
-    [OFFICE_COFFEE_TABLE] = {"COFFEE TABLE", office_coffee_update},
+    [OFFICE_COFFEE_TABLE] = {"OFFICE LOUNGE TERMINAL", office_coffee_update},
 };
 
 static struct {
@@ -47,6 +47,7 @@ void office_props_open(Office_Prop_Kind kind, uint32_t folder) {
 void office_props_close(void) {
     if (props.open && props.kind == OFFICE_PRINTER) office_files_close();
     if (props.open && props.kind == OFFICE_SERVER_RACK) office_jobs_close();
+    if (props.open && props.kind == OFFICE_COFFEE_TABLE) office_coffee_close();
     props.open = props.accept = false;
     office_window_say(NULL);
     office_window_begin();
@@ -66,7 +67,7 @@ void office_props_unload(void) {
 Office_Props_Info office_props_info(void) {
     Office_Props_Info info = {.kind = props.kind};
     if (!props.open) return info;
-    if (props.kind == OFFICE_COFFEE_TABLE) info.detail = office_coffee_feed();
+    if (props.kind == OFFICE_COFFEE_TABLE) info.detail = office_coffee_text();
     if (props.kind == OFFICE_SERVER_RACK) info.detail = office_jobs_output();
     if (props.kind == OFFICE_PRINTER) {
         info.detail = office_files_text();

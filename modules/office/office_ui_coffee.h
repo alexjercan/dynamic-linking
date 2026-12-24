@@ -3,12 +3,14 @@
 
 #include "office_ui_window.h"
 
-/* The coffee table: start a team retro, an all-hands, or a coffee break, and read the replies. */
+/* The coffee table: see the team and call a break, run a team retro, or talk to everybody. */
 
 /* portrait draws the face of an avatar, from 1. */
 void office_coffee_open(void (*portrait)(uint32_t avatar, Rectangle area));
+/* Stop the dictation. The drafts and the conversations stay. */
+void office_coffee_close(void);
 void office_coffee_update(const Office_Window *window, Rectangle header, Rectangle body);
-/* Read the replies. Call each frame, also while the window is closed. */
+/* Read the replies and continue the retro. Call each frame, also while the window is closed. */
 void office_coffee_tick(Agent_Namespaces *spaces, uint32_t folder);
 
 /* What the user started since the last call. The employees must walk to the table. */
@@ -17,9 +19,9 @@ Office_Coffee_Call office_coffee_take_call(void);
 
 /* One line about the last meeting, or NULL. */
 const char *office_coffee_status(void);
-/* The replies as plain text, for tests. */
-const char *office_coffee_feed(void);
-/* Forget the last meeting and the unsent text. */
+/* The open tab as plain text, for tests. */
+const char *office_coffee_text(void);
+/* Forget the meetings and the unsent text. */
 void office_coffee_unload(void);
 
 #endif
