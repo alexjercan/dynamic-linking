@@ -13,3 +13,15 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
         }
     }
 });
+
+// Test only: the page sets its title to a command, and gets the toolbar badge back.
+const COMMANDS = {'clanker:pause': pause, 'clanker:resume': resume, 'clanker:stop': unpin};
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+    const command = COMMANDS[change.title];
+    if (!command) return;
+    await command(tabId);
+    const badge = await chrome.action.getBadgeText({tabId});
+    await chrome.scripting.executeScript({target: {tabId}, args: [badge], func: text => {
+        document.documentElement.dataset.badge = text;
+    }});
+});

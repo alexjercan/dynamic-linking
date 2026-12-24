@@ -120,7 +120,7 @@ def test_browser_review_firefox(work, display, state_home):
 def main():
     with chat_window() as args:
         test_browser_review_firefox(*args)
-    print("PASS: Firefox review pins an agent, crops, stitches tall elements, sends elements and text, and drops an Esc draft")
+    print("PASS: Firefox review pins an agent, crops, stitches tall elements, sends elements and text, drops an Esc draft, and pauses")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,16 @@ async function call(message) {
     return response.value;
 }
 
+// Change the review of the tab, then return the user to the page.
+async function finish(message) {
+    try {
+        await call(message);
+        window.close();
+    } catch (error) {
+        showError(error);
+    }
+}
+
 function showError(error) {
     status.hidden = false;
     status.className = 'error';
@@ -25,11 +35,22 @@ function folderName(path) {
     return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-function render(tabId, workspaces, pinned) {
-    list.replaceChildren();
+// The controls of a pinned tab. They must also work when Clanker is not running.
+function renderPin(tabId, pinned) {
     const pinBox = document.getElementById('pin');
     pinBox.hidden = !pinned;
-    if (pinned) document.getElementById('pinned').textContent = 'Sending to ' + pinned.agent.name;
+    if (pinned) {
+        const name = document.getElementById('pinned');
+        name.textContent = name.title = (pinned.paused ? 'Paused: ' : 'Sending to ') + pinned.agent.name;
+        const toggle = document.getElementById('toggle');
+        toggle.textContent = pinned.paused ? 'Resume' : 'Pause';
+        toggle.onclick = () => finish({type: pinned.paused ? MESSAGE.resume : MESSAGE.pause, tabId});
+        document.getElementById('stop').onclick = () => finish({type: MESSAGE.unpin, tabId});
+    }
+}
+
+function render(tabId, workspaces, pinned) {
+    list.replaceChildren();
     const agents = workspaces.reduce((count, workspace) => count + workspace.agents.length, 0);
     status.hidden = agents > 0;
     status.className = '';
@@ -53,18 +74,10 @@ function render(tabId, workspaces, pinned) {
             const state = document.createElement('small');
             state.textContent = agent.running ? '' : 'stopped';
             button.append(name, state);
-            button.addEventListener('click', async () => {
-                const recipient = {
-                    workspace: {id: workspace.id, path: workspace.path},
-                    agent: {id: agent.id, name: agent.name},
-                };
-                try {
-                    await call({type: MESSAGE.pin, tabId, recipient});
-                    window.close();
-                } catch (error) {
-                    showError(error);
-                }
-            });
+            button.addEventListener('click', () => finish({type: MESSAGE.pin, tabId, recipient: {
+                workspace: {id: workspace.id, path: workspace.path},
+                agent: {id: agent.id, name: agent.name},
+            }}));
             section.append(button);
         }
         list.append(section);
@@ -78,10 +91,7 @@ async function load() {
     try {
         const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
         const pinned = await call({type: MESSAGE.pinned, tabId: tab.id});
-        document.getElementById('stop').onclick = async () => {
-            await call({type: MESSAGE.unpin, tabId: tab.id});
-            window.close();
-        };
+        renderPin(tab.id, pinned);
         render(tab.id, await call({type: MESSAGE.agents}), pinned);
     } catch (error) {
         showError(error);

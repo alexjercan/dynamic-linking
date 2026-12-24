@@ -192,7 +192,7 @@ def test_browser_review(work, display, state_home):
 def main():
     with chat_window() as args:
         test_browser_review(*args)
-    print("PASS: browser review pins an agent, outlines, crops, stitches tall elements, sends elements and text, and reconnects")
+    print("PASS: browser review pins an agent, outlines, crops, stitches tall elements, sends elements and text, reconnects, pauses, and stops")
 
 
 if __name__ == "__main__":

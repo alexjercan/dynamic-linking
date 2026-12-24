@@ -23,10 +23,9 @@
         * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
         #outline { position: fixed; pointer-events: none; border: 2px solid #ffdd33; background: #ffdd3322;
                    z-index: 2147483646; display: none; }
-        #badge { position: fixed; top: 8px; right: 8px; z-index: 2147483647; display: flex; gap: 8px;
-                 align-items: center; padding: 4px 6px 4px 10px; border-radius: 4px; background: #181818;
-                 color: #e4e4e4; box-shadow: 0 2px 8px #0008; }
-        #badge b { color: #ffdd33; font-weight: 600; }
+        #toast { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; max-width: 360px; padding: 6px 12px;
+                 border-left: 3px solid #ffdd33; border-radius: 4px; background: #181818; color: #e4e4e4;
+                 box-shadow: 0 2px 8px #0008; pointer-events: none; display: none; }
         button { cursor: pointer; color: #e4e4e4; background: #282828; border: 1px solid #555; border-radius: 3px;
                  padding: 2px 8px; }
         #composer { position: fixed; z-index: 2147483647; width: ${COMPOSER_WIDTH}px; padding: 10px;
@@ -43,7 +42,7 @@
         #status.error { color: #f43841; }
     </style>
     <div id="outline"></div>
-    <div id="badge"><span>Reviewing with <b id="agent"></b></span><button id="stop" type="button">Stop</button></div>
+    <div id="toast" role="status"></div>
     <div id="composer" role="dialog" aria-label="Send feedback to Clanker">
         <div id="target"></div>
         <div id="shot"><img id="thumb" alt="Screenshot of the target"><button id="remove" type="button">Remove</button></div>
@@ -51,9 +50,9 @@
         <div id="status">Enter sends. Shift+Enter adds a line. Esc cancels.</div>
     </div>`;
     const $ = id => root.getElementById(id);
-    const outline = $('outline'), composer = $('composer'), prompt = $('prompt'), status = $('status');
+    const outline = $('outline'), composer = $('composer'), toast = $('toast'), prompt = $('prompt'), status = $('status');
 
-    let active = false;
+    let active = false; // Pinned and not paused. Only then does the page lose its clicks.
     let agentName = '';
     let hovered = null;
     let draft = null;
@@ -115,12 +114,13 @@
         composer.style.top = top + 'px';
     }
 
-    // Show a short result on the badge after the composer has closed.
+    // Show a short result after the composer has closed.
     function notice(text) {
-        $('agent').textContent = `${agentName} (${text})`;
+        toast.textContent = text;
+        toast.style.display = 'block';
         clearTimeout(notice.timer);
         notice.timer = setTimeout(() => {
-            $('agent').textContent = agentName;
+            toast.style.display = 'none';
         }, SENT_NOTICE_MS);
     }
 
@@ -284,7 +284,7 @@
             own.sending = false;
             // Clanker rejected this nonce. A retry is a new message.
             if (settled) own.nonce = newNonce();
-            if (draft !== own) return notice('not sent: ' + error);
+            if (draft !== own) return notice(`Not sent to ${agentName}: ${error}`);
             prompt.disabled = false;
             prompt.focus();
             setStatus(error, true);
@@ -296,7 +296,7 @@
                 finished = true;
                 port.disconnect();
                 if (draft === own) closeComposer();
-                notice('sent');
+                notice('Sent to ' + agentName);
             } else if (state === STATUS.failed) {
                 port.disconnect();
                 fail(error, settled);
@@ -391,10 +391,13 @@
 
     function activate(name) {
         agentName = name;
-        $('agent').textContent = name;
+        document.documentElement.append(host);
+        resume();
+    }
+
+    function resume() {
         if (active) return;
         active = true;
-        document.documentElement.append(host);
         addEventListener('mousemove', onMove, true);
         addEventListener('click', onClick, true);
         for (const type of BLOCKED_EVENTS) addEventListener(type, onBlocked, true);
@@ -402,11 +405,13 @@
         addEventListener('resize', onViewport, true);
     }
 
-    function deactivate() {
+    // The page gets its clicks back. The host stays for the result of a message that is still on its way.
+    function pause() {
         if (!active) return;
         active = false;
-        closeComposer();
-        host.remove();
+        if (draft) closeComposer();
+        outline.style.display = 'none';
+        hovered = null;
         removeEventListener('mousemove', onMove, true);
         removeEventListener('click', onClick, true);
         for (const type of BLOCKED_EVENTS) removeEventListener(type, onBlocked, true);
@@ -414,11 +419,12 @@
         removeEventListener('resize', onViewport, true);
     }
 
+    function deactivate() {
+        pause();
+        host.remove();
+    }
+
     for (const type of ['keydown', 'keyup', 'keypress']) prompt.addEventListener(type, onKey);
-    $('stop').addEventListener('click', () => {
-        deactivate();
-        chrome.runtime.sendMessage({type: MESSAGE.unpin});
-    });
     $('remove').addEventListener('click', () => {
         if (!draft || draft.sending) return;
         draft.image = null;
@@ -428,7 +434,8 @@
 
     chrome.runtime.onMessage.addListener(message => {
         if (message?.type === MESSAGE.activate) activate(String(message.agent));
+        else if (message?.type === MESSAGE.pause) pause();
         else if (message?.type === MESSAGE.deactivate) deactivate();
     });
-    globalThis.ClankerReview = {activate, deactivate};
+    globalThis.ClankerReview = {activate, pause, deactivate};
 })();

@@ -4,6 +4,12 @@
 if (typeof importScripts === 'function') importScripts('protocol.js');
 const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, ERROR} = ClankerProtocol;
 const PIN_PREFIX = 'pin:';
+// Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
+const BADGE = Object.freeze({
+    off: {text: '', color: '#606060'},
+    on: {text: 'ON', color: '#ffdd33'},
+    paused: {text: '||', color: '#606060'},
+});
 const CAPTURE_TYPE = 'image/png';
 // Stitched screenshots shrink to fit all three limits. A tall element stays readable along its short edge.
 const CAPTURE_SHORT_EDGE_LIMIT = 2000;
@@ -61,14 +67,43 @@ function listAgents() {
     return exchange({type: NATIVE.agents}, frame => frame?.type === NATIVE.agents ? frame.workspaces : undefined);
 }
 
+async function setBadge(tabId, {text, color}) {
+    await chrome.action.setBadgeBackgroundColor({tabId, color});
+    await chrome.action.setBadgeText({tabId, text});
+}
+
 async function pin(tabId, recipient) {
-    await chrome.storage.session.set({[pinKey(tabId)]: recipient});
+    await chrome.storage.session.set({[pinKey(tabId)]: {...recipient, paused: false}});
+    // The page can be new since the last pin or pause. The content script ignores a second load.
     await chrome.scripting.executeScript({target: {tabId}, files: CONTENT_SCRIPTS});
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.activate, agent: recipient.agent.name});
+    await setBadge(tabId, BADGE.on);
+}
+
+async function pause(tabId) {
+    const recipient = await readPin(tabId);
+    if (!recipient) throw new Error(ERROR.unpinned);
+    await chrome.storage.session.set({[pinKey(tabId)]: {...recipient, paused: true}});
+    await chrome.tabs.sendMessage(tabId, {type: MESSAGE.pause});
+    await setBadge(tabId, BADGE.paused);
+}
+
+async function resume(tabId) {
+    const recipient = await readPin(tabId);
+    if (!recipient) throw new Error(ERROR.unpinned);
+    await pin(tabId, recipient);
+}
+
+// The pin for the popup. A tab without a badge has opened another page, so Resume must start the review there.
+async function pinned(tabId) {
+    const recipient = await readPin(tabId);
+    if (!recipient) return null;
+    return {...recipient, paused: recipient.paused || await chrome.action.getBadgeText({tabId}) !== BADGE.on.text};
 }
 
 async function unpin(tabId) {
     await chrome.storage.session.remove(pinKey(tabId));
+    await setBadge(tabId, BADGE.off);
     await chrome.tabs.sendMessage(tabId, {type: MESSAGE.deactivate}).catch(() => {});
 }
 
@@ -163,13 +198,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
             case MESSAGE.captureFinish: return captureFinish(tab.id);
             }
         }
-        if (message?.type === MESSAGE.unpin && sender.tab && !page) return unpin(sender.tab.id);
         if (!page) throw new Error('Unsupported request.');
         switch (message?.type) {
         case MESSAGE.agents: return listAgents();
-        case MESSAGE.pinned: return readPin(message.tabId);
+        case MESSAGE.pinned: return pinned(message.tabId);
         case MESSAGE.pin: return pin(message.tabId, message.recipient);
         case MESSAGE.unpin: return unpin(message.tabId);
+        case MESSAGE.pause: return pause(message.tabId);
+        case MESSAGE.resume: return resume(message.tabId);
         }
         throw new Error('Unsupported request.');
     };

@@ -10,6 +10,7 @@
     h1 { margin: 0; font-size: 14px; color: #ffdd33; }
     #pin { margin-top: 6px; display: flex; gap: 8px; align-items: center; }
     #pin[hidden] { display: none; }
+    #pinned { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #status { padding: 10px 12px; color: #a0a0a0; }
     #status.error { color: #f43841; }
     section { padding: 6px 0; border-bottom: 1px solid #2a2a2a; }
@@ -21,13 +22,13 @@
     .agent:hover, .agent:focus-visible { background: #333; outline: none; }
     .agent.pinned { color: #ffdd33; }
     .agent small { color: #808080; }
-    #stop, #retry { padding: 2px 8px; border: 1px solid #555; border-radius: 3px; background: #282828; }
+    #toggle, #stop, #retry { padding: 2px 8px; border: 1px solid #555; border-radius: 3px; background: #282828; }
 </style>
 </head>
 <body>
 <header>
     <h1>Review with Clanker</h1>
-    <div id="pin" hidden><span id="pinned"></span><button id="stop" type="button">Stop</button></div>
+    <div id="pin" hidden><span id="pinned"></span><button id="toggle" type="button"></button><button id="stop" type="button">Stop</button></div>
 </header>
 <div id="status">Loading agents...</div>
 <div id="workspaces"></div>

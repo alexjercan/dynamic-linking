@@ -79,6 +79,31 @@ await send('browsingContext.navigate', {context: page, url, wait: 'complete'});
 await until(() => evaluate(page, `document.querySelector('clanker-review') !== null`), 'pinned review mode');
 await step('pinned');
 
+// The review UI is in a closed shadow root. BiDi can still serialize it.
+async function reviewDisplay(id) {
+    const {result} = await send('script.evaluate', {expression: `document.querySelector('clanker-review')`,
+        target: {context: page}, awaitPromise: false, serializationOptions: {includeShadowTree: 'all', maxDomDepth: 5}});
+    const node = (function search(item) {
+        if (item?.value?.attributes?.id === id) return item;
+        for (const child of [...item?.value?.children ?? [], item?.value?.shadowRoot].filter(Boolean)) {
+            const found = search(child);
+            if (found) return found;
+        }
+        return null;
+    })(result);
+    if (!node) return null;
+    const answer = await send('script.callFunction', {functionDeclaration: 'node => getComputedStyle(node).display',
+        arguments: [{sharedId: node.sharedId}], target: {context: page}, awaitPromise: false});
+    return answer.result.value;
+}
+// The test copy of the extension does what the popup would, and reports the toolbar badge.
+async function control(command, badge) {
+    await evaluate(page, `(document.title = 'clanker:${command}')`);
+    await until(() => evaluate(page, `document.documentElement.dataset.badge === '${badge}'`), `${command} badge`);
+}
+assert.equal(await reviewDisplay('badge'), null);
+for (const id of ['toast', 'outline', 'composer']) assert.equal(await reviewDisplay(id), 'none', id);
+
 // Agent switches in Clanker must not move the pin.
 await step('switch-agent');
 
@@ -96,7 +121,9 @@ assert.equal(await evaluate(page, 'window.clicks'), 0, 'review clicks reach the 
 await send('input.performActions', {context: page, actions: [keys([
     ...typed('Make this box blue'), ...press(KEY.enter, KEY.shift), ...typed('and round its corners'), ...press(KEY.enter),
 ])]});
-await shot('2-element-typed');
+await until(async () => await reviewDisplay('toast') === 'block', 'sent toast');
+await shot('2-toast');
+await until(async () => await reviewDisplay('toast') === 'none', 'the toast goes away');
 await step('element-sent');
 
 // Esc drops a draft without sending it.
@@ -147,6 +174,22 @@ await sleep(500);
 await shot('3-tall-composer');
 await send('input.performActions', {context: page, actions: [keys([...typed('Stitch this tall card'), ...press(KEY.enter)])]});
 await step('tall-sent');
+
+// While paused, the page gets its clicks. Resume blocks them again.
+await evaluate(page, 'scrollTo(0, 0)');
+const clickBlue = () => send('input.performActions', {context: page, actions: [pointer([
+    {type: 'pointerMove', x: blue.x, y: blue.y}, {type: 'pointerDown', button: 0}, {type: 'pointerUp', button: 0},
+])]});
+await control('pause', '||');
+await clickBlue();
+await until(() => evaluate(page, 'window.clicks === 1'), 'the page gets clicks while paused');
+for (const id of ['outline', 'composer']) assert.equal(await reviewDisplay(id), 'none', id);
+await control('resume', 'ON');
+await clickBlue();
+await until(async () => await reviewDisplay('composer') === 'block', 'composer after resume');
+assert.equal(await evaluate(page, 'window.clicks'), 1, 'review clicks reach the page after resume');
+await control('stop', '');
+assert.equal(await evaluate(page, `document.querySelector('clanker-review')`), null);
 
 console.log('DONE');
 socket.close();

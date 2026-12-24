@@ -49,8 +49,8 @@ package has them in `share/clanker/build/extensions`.
 
 1. Open the page and click the **Review with Clanker** toolbar button.
 2. Choose an agent. The list groups agents by workspace. The tab is now pinned
-   to that agent, and the page shows a badge with its name. The pin stays when
-   you select a different agent in Clanker.
+   to that agent, and the toolbar button shows **ON**. The pin stays when you
+   select a different agent in Clanker.
 3. Move the pointer to outline an element. Click it, or drag to select text.
    Clicks in review mode do not reach the page.
 4. Type in the composer. **Enter** sends. **Shift+Enter** adds a line. **Esc**
@@ -76,8 +76,30 @@ edge, and 8 million pixels in total. If the PNG is still larger than the 8 MB
 that Clanker accepts, the composer shows an error. Press Enter to send the
 comment without the screenshot.
 
-Click **Stop** on the badge, or **Stop** in the toolbar popup, to leave review
-mode. Click the toolbar button again after you navigate to another page.
+The page shows no permanent controls. After you send a comment, a short message
+shows the result for two seconds. It does not block clicks.
+
+### Pause, resume, or stop
+
+Click the toolbar button to open the controls for the tab. The top of the popup
+shows the agent that receives your comments. The controls also work when Clanker
+is not running.
+
+- **Pause** lets you use the page normally. Clicks reach the page, and nothing
+  is outlined. An open draft is discarded. The tab stays pinned.
+- **Resume** starts review mode again with the same agent.
+- **Stop** leaves review mode and unpins the tab.
+
+The badge on the toolbar button shows the state of the current tab:
+
+| Badge | State |
+|---|---|
+| **ON** | Review mode is active. |
+| **\|\|** | Review mode is paused. |
+| None | The tab is not in review mode. |
+
+Review mode ends on a page when you reload it or open another page. The tab
+keeps its agent. Click the toolbar button and **Resume** to continue there.
 
 ## What the agent receives
 
@@ -102,10 +124,10 @@ directory. Clanker keeps these files.
 Clanker delivers the message like a browser review comment. If the agent is
 busy, the composer shows that the message is queued. If the agent has an open
 question, answer it in Clanker first. Once the message is queued, Esc closes
-the composer and the badge shows the result. If Clanker is not running or
-rejects the message, the composer shows an error and keeps the draft. Start Clanker and press Enter again. While Clanker
-keeps running, a retry after a lost connection does not deliver the message
-twice.
+the composer, and a short message on the page shows the result. If Clanker is
+not running or rejects the message, the composer shows an error and keeps the
+draft. Start Clanker and press Enter again. While Clanker keeps running, a retry
+after a lost connection does not deliver the message twice.
 
 ## How it connects
 

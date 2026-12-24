@@ -21,6 +21,8 @@ globalThis.ClankerProtocol = Object.freeze({
         pin: 'clanker-pin',
         unpin: 'clanker-unpin',
         pinned: 'clanker-pinned',
+        pause: 'clanker-pause',
+        resume: 'clanker-resume',
         activate: 'clanker-activate',
         deactivate: 'clanker-deactivate',
         // A screenshot is one start, one tile per scroll position, and one finish.

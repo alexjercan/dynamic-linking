@@ -1,6 +1,7 @@
 // Drive the Clanker Review extension in headless Chromium. The Python test owns Clanker and answers each
 // "STEP name" line on stdout with a line on stdin before the driver continues.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {createInterface} from 'node:readline';
 import {inflateSync} from 'node:zlib';
 
@@ -15,6 +16,37 @@ async function step(name, detail = '') {
 
 async function targets() {
     return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+}
+// Open the popup as a page for the review tab. A real popup is not a DevTools target in headless mode.
+async function openPopup(ready = "document.querySelectorAll('.agent').length === 2") {
+    const {targetId} = await page.cdp('Target.createTarget', {url: 'about:blank', newWindow: true, background: true});
+    const popup = await session(await find(t => t.id === targetId));
+    await popup.cdp('Page.enable');
+    await popup.cdp('Emulation.setDeviceMetricsOverride', {width: 300, height: 220, deviceScaleFactor: 2, mobile: false});
+    await popup.cdp('Page.addScriptToEvaluateOnNewDocument', {source: `if (globalThis.chrome?.tabs) {
+        chrome.tabs.query = async () => [{id: ${tabId}}];
+        window.close = () => { window.finished = true; };
+    }`});
+    await popup.cdp('Page.navigate', {url: `chrome-extension://${extensionId}/popup.html`});
+    await until(() => popup.evaluate(ready), 'popup content');
+    return {
+        ...popup,
+        async press(id) {
+            await popup.evaluate(`document.getElementById('${id}').click()`);
+            await until(() => popup.evaluate('window.finished === true'), `popup closes after ${id}`);
+            await page.cdp('Target.closeTarget', {targetId});
+            popup.close();
+        },
+        async dismiss() {
+            await page.cdp('Target.closeTarget', {targetId});
+            popup.close();
+        },
+    };
+}
+async function screenshot(target, name) {
+    if (!process.env.CLANKER_REVIEW_SHOTS) return;
+    const {data} = await target.cdp('Page.captureScreenshot');
+    fs.writeFileSync(`${process.env.CLANKER_REVIEW_SHOTS}/${name}.png`, Buffer.from(data, 'base64'));
 }
 async function find(test) {
     for (let i = 0; i < 80; ++i) {
@@ -176,8 +208,14 @@ await worker.evaluate(`pin(${tabId}, ${JSON.stringify({
     workspace: {id: first.workspace.id, path: first.workspace.path},
     agent: {id: first.agent.id, name: first.agent.name},
 })})`);
-await until(() => visible('#badge'), 'review badge');
-assert.equal(await text('#agent'), 'First');
+const badge = () => worker.evaluate(`chrome.action.getBadgeText({tabId: ${tabId}})`);
+await until(() => shadow('#toast'), 'review mode');
+await until(async () => await badge() === 'ON', 'toolbar badge');
+
+// Nothing covers the page until the user points at something.
+assert.equal(await shadow('#badge'), null);
+for (const part of ['#toast', '#outline', '#composer']) assert.equal(await visible(part), false, part);
+await screenshot(page, '1-page-active');
 
 // Hover outlines the element under the pointer.
 const red = await rect('#red');
@@ -207,6 +245,10 @@ assert.equal(await text('#prompt'), 'Make this box blue\nand round its corners')
 await step('switch-agent');
 await key('Enter', ENTER);
 await until(async () => !(await visible('#composer')), 'composer closes after sending');
+await until(() => visible('#toast'), 'sent toast');
+assert.equal(await text('#toast'), 'Sent to First');
+await screenshot(page, '2-toast');
+await until(async () => !(await visible('#toast')), 'the toast goes away');
 await step('element-sent');
 
 // Esc discards a draft.
@@ -221,8 +263,12 @@ await until(async () => !(await visible('#composer')), 'Esc closes the composer'
 await click(center(blue));
 await until(() => visible('#thumb'), 'blue thumbnail');
 const remove = await visible('#remove');
+assert.equal(await page.evaluate('window.clicks'), 0, 'the page must not see review clicks');
 await click({x: (remove.border[0] + remove.border[2]) / 2, y: (remove.border[1] + remove.border[5]) / 2});
 await until(async () => !(await visible('#thumb')), 'thumbnail removed');
+// A click on the composer itself bubbles to the page, as a click on the review host element.
+const clicks = await page.evaluate('window.clicks');
+assert.equal(clicks, 1);
 await typeText('No screenshot here');
 await key('Enter', ENTER);
 await until(async () => !(await visible('#composer')), 'composer closes without screenshot');
@@ -259,6 +305,12 @@ await typeText('Sent after reconnecting');
 await key('Enter', ENTER);
 await until(async () => /not running/.test(await text('#status')), 'disconnected error');
 assert.equal(await text('#prompt'), 'Sent after reconnecting');
+// The popup can still end the review.
+const offline = await openPopup("document.getElementById('status').className === 'error'");
+assert.equal(await offline.evaluate("document.getElementById('stop').checkVisibility()"), true, 'Stop without Clanker');
+assert.equal(await offline.evaluate("document.getElementById('toggle').textContent"), 'Pause');
+await offline.dismiss();
+await page.cdp('Page.bringToFront');
 await step('start-clanker');
 await key('Enter', ENTER);
 await until(async () => !(await visible('#composer')), 'composer closes after reconnecting');
@@ -286,6 +338,56 @@ await typeText('Stitch this tall card');
 await key('Enter', ENTER);
 await until(async () => !(await visible('#composer')), 'tall composer closes');
 await step('tall-sent');
+
+// Pause in the popup drops the draft and gives the page its clicks back. The pin stays.
+await page.evaluate('scrollTo(0, 0)');
+await click(center(blue));
+await until(() => visible('#composer'), 'composer before the pause');
+let popup = await openPopup();
+assert.equal(await popup.evaluate("document.getElementById('pinned').textContent"), 'Sending to First');
+assert.equal(await popup.evaluate("document.getElementById('toggle').textContent"), 'Pause');
+await screenshot(popup, '3-popup-active');
+await popup.press('toggle');
+await until(async () => await badge() === '||', 'paused badge');
+await page.cdp('Page.bringToFront');
+assert.equal(await visible('#composer'), false);
+assert.equal(await page.evaluate('window.clicks'), clicks);
+await click(center(blue));
+assert.equal(await page.evaluate('window.clicks'), clicks + 1, 'the page gets clicks while paused');
+assert.equal(await visible('#outline'), false);
+assert.equal(await visible('#composer'), false);
+
+// Resume blocks them again.
+popup = await openPopup();
+assert.equal(await popup.evaluate("document.getElementById('pinned').textContent"), 'Paused: First');
+assert.equal(await popup.evaluate("document.getElementById('toggle').textContent"), 'Resume');
+await screenshot(popup, '4-popup-paused');
+await popup.press('toggle');
+await until(async () => await badge() === 'ON', 'badge after resume');
+await page.cdp('Page.bringToFront');
+await click(center(blue));
+await until(() => visible('#composer'), 'composer after resume');
+assert.equal(await page.evaluate('window.clicks'), clicks + 1, 'the page must not see clicks after resume');
+await key('Escape', ESCAPE);
+await until(async () => !(await visible('#composer')), 'Esc after resume');
+
+// A new page has no review UI and no badge. The popup offers Resume, which starts the review there.
+await page.cdp('Page.reload');
+await until(async () => await badge() === '' && !(await shadow('#toast')), 'reload ends the review on the page');
+await until(() => page.evaluate("document.readyState === 'complete' && window.clicks === 0"), 'page reloaded');
+popup = await openPopup();
+assert.equal(await popup.evaluate("document.getElementById('toggle').textContent"), 'Resume');
+await popup.press('toggle');
+await until(async () => await badge() === 'ON' && await shadow('#toast'), 'review on the new page');
+
+// Stop removes the UI, the badge, and the pin.
+popup = await openPopup();
+await popup.press('stop');
+await until(async () => await badge() === '' && !(await shadow('#toast')), 'review stopped');
+assert.equal(await worker.evaluate(`readPin(${tabId})`), null);
+await page.cdp('Page.bringToFront');
+await click(center(blue));
+assert.equal(await page.evaluate('window.clicks'), 1, 'the page gets clicks after Stop');
 
 worker.close();
 page.close();
