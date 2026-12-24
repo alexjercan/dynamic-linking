@@ -1,28 +1,30 @@
 # Review pages from Chromium and Firefox
 
 The Clanker Review extension sends feedback from any Chromium or Firefox tab to
-a Clanker agent. Point at an element or select text, type a comment, and press
-Enter. The agent receives one message with your comment, the page URL, and a
-citation. Linux only. Windows does not register the browser host yet.
+an agent in Clanker or the [Office](office.md). Point at an element or select
+text, type a comment, and press Enter. The agent receives one message with your
+comment, the page URL, and a citation. Linux only. Windows does not register the browser host yet.
 
 ## Install
 
-Start the browser once before you start Clanker so that its profile exists.
-At startup, Clanker registers its browser host for each Chromium and Google
-Chrome profile in `~/.config` (or `$XDG_CONFIG_HOME`), and for Firefox in
+Start the browser once before you start Clanker or the Office so that its profile
+exists. The app that [has the connection](#clanker-and-the-office) registers its
+browser host for each Chromium and Google Chrome profile in `~/.config` (or `$XDG_CONFIG_HOME`), and for Firefox in
 `~/.mozilla/native-messaging-hosts`.
 
 ### Chromium
 
-Clanker copies the extension to `~/.local/share/clanker/extensions/chromium`
-(or `$XDG_DATA_HOME/clanker/extensions/chromium`) at each start, so this folder
-stays current when you update Clanker.
+The app copies the extension to `~/.local/share/clanker/extensions/chromium`
+(or `$XDG_DATA_HOME/clanker/extensions/chromium`) when it connects, so this
+folder stays current when you update the app.
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and select that folder. You can also extract
    `Clanker-Review-Chromium.zip` from a release and select the extracted
    folder.
-3. After you update Clanker, click the reload icon on Clanker Review.
+3. After you update Clanker or the Office, click the reload icon on Clanker
+   Review. If the two apps have different versions, do this also when the other
+   app takes over, because each app copies its own files.
 
 The extension ID is always `jmonmdfmfkbjgekejhagfofcmlocpjdg`. The registered
 host accepts only this ID.
@@ -31,7 +33,7 @@ host accepts only this ID.
 
 Download `Clanker-Review-Firefox.xpi` from a release and open it in Firefox.
 Mozilla signs this file, so regular Firefox installs it. Install the new file
-after you update Clanker.
+after you update Clanker or the Office.
 
 For development, open `about:debugging#/runtime/this-firefox`, click **Load
 Temporary Add-on**, and select `build/extensions/firefox/manifest.json`. Firefox
@@ -42,8 +44,25 @@ this ID.
 
 ### Build from source
 
-`make run-clanker` builds the host and both extensions in `build/extensions`. The Nix
-package has them in `share/clanker/build/extensions`.
+`make run-clanker` and `make run-office` build the host and both extensions in
+`build/extensions`. The Nix packages have them in `share/clanker/build/extensions`
+and `share/office/build/extensions`.
+
+## Clanker and the Office
+
+Only one app has the connection at a time: the first one that starts. The other
+app tries again every 2 seconds and takes over when the first one closes. The
+title of the popup shows the connected app, for example **Review with Office**.
+The app without the connection says so in its settings: **Settings** in Clanker,
+and the clock on the wall in the Office. If the first app cannot start browser
+review because of an error, it does not try again until it restarts.
+
+A pin belongs to one app. After a takeover, or when the Office opens another
+folder, a comment from an old pin is refused and the draft stays. Open the popup
+and choose an agent. The old pin works again when its app and folder are back.
+
+The Office gives up the connection for a moment when it opens another folder. If
+Clanker waits, it can take the connection then.
 
 ## Review a page
 
@@ -82,8 +101,8 @@ shows the result for two seconds. It does not block clicks.
 ### Pause, resume, or stop
 
 Click the toolbar button to open the controls for the tab. The top of the popup
-shows the agent that receives your comments. The controls also work when Clanker
-is not running.
+shows the agent that receives your comments. The controls also work when no app
+is running.
 
 - **Pause** lets you use the page normally. Clicks reach the page, and nothing
   is outlined. An open draft is discarded. The tab stays pinned.
@@ -119,23 +138,24 @@ Element text:
 
 For a text selection, `Element` is `Selection in`, followed by `Selected text`
 and `Nearby text`. The agent reads the screenshot from the workspace state
-directory. Clanker keeps these files.
+directory. The app keeps these files.
 
 Clanker delivers the message like a browser review comment. If the agent is
 busy, the composer shows that the message is queued. If the agent has an open
-question, answer it in Clanker first. Once the message is queued, Esc closes
-the composer, and a short message on the page shows the result. If Clanker is
+question, answer it in the app first. Once the message is queued, Esc closes
+the composer, and a short message on the page shows the result. If the app is
 not running or rejects the message, the composer shows an error and keeps the
-draft. Start Clanker and press Enter again. While Clanker keeps running, a retry
+draft. Start the app and press Enter again. While the app keeps running, a retry
 after a lost connection does not deliver the message twice.
 
 ## How it connects
 
 The browser starts `clanker-browser-host` through native messaging. The host reads
 the loopback port and a random token from a single JSON object in `browser.json`
-in the Clanker state directory. It connects, sends the token, and then relays
-messages unchanged.
-Only one Clanker owns browser review at a time.
+in the Clanker state directory. The Office uses the same file. The host connects,
+sends the token, and then relays messages unchanged. A lock in the same directory
+gives the connection to one app. The workspace IDs of the Office differ from
+those of Clanker, so a pin never matches the other app.
 
 The page cannot choose the recipient or send messages. The background script
 stores the pin for each tab and adds it to each message. The content script runs
@@ -144,10 +164,12 @@ scripts still see keystrokes in the composer, so do not type secrets there.
 
 ## Test
 
-The tests need Chromium or Firefox, and Node.js, on `PATH`. CI does not run
-them.
+`test_office_browser.py` uses the native host without a browser: delivery in the
+Office, takeover, and old pins. The other tests need Chromium or Firefox, and
+Node.js, on `PATH`. CI does not run those.
 
 ```fish
+python3 tests/test_office_browser.py
 python3 tests/test_browser_review.py
 python3 tests/test_browser_review_firefox.py
 ```

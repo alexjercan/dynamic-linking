@@ -23,6 +23,7 @@ const char *office_clock_preview(const char *folder);
 typedef struct {
     Rectangle area, close, themes[OFFICE_THEME_LIMIT], sounds;
     Office_Settings_Page page;
+    const char *browser;  // Why there is no browser review, or NULL.
     Office_Settings_Info settings;
 } Office_Clock_Info;
 const Office_Clock_Info *office_clock_info(void);

@@ -31,6 +31,7 @@
 #define KEY_PATH "path"
 #define KEY_ALLOWED_ORIGINS "allowed_origins"
 #define KEY_ALLOWED_EXTENSIONS "allowed_extensions"
+#define KEY_APP "app"
 #define KEY_WORKSPACES "workspaces"
 #define KEY_AGENTS "agents"
 #define KEY_ID "id"
@@ -54,6 +55,8 @@
 #define TYPE_AGENTS "agents"
 #define TYPE_SEND "send"
 #define TYPE_STATUS "status"
+#define APP_CLANKER "Clanker"
+#define APP_OFFICE "Office"
 #define TARGET_ELEMENT "element"
 #define TARGET_TEXT "text"
 #define STATUS_WAITING "waiting"
@@ -63,19 +66,25 @@
 #define STATUS_FAILED "failed"
 #define PNG_DATA_URL "data:image/png;base64,"
 
-#define ERROR_INVALID "Clanker rejected the request."
-#define ERROR_AGENT "The pinned agent is no longer in Clanker."
+#define ISSUE_OTHER_APP "Another app has browser review."
+#define ISSUE_UNAVAILABLE "Browser review is not available."
+
+#define ERROR_INVALID "The app rejected the request."
+#define ERROR_AGENT "The pinned agent is not in the connected app. Choose an agent for this tab again."
 #define ERROR_STOPPED "The pinned agent is not running."
-#define ERROR_DELIVERY "Clanker could not deliver the message."
-#define ERROR_CAPTURE "Clanker could not save the screenshot."
-#define ERROR_BUSY "Clanker has too many browser messages in progress."
+#define ERROR_DELIVERY "The app could not deliver the message."
+#define ERROR_CAPTURE "The app could not save the screenshot."
+#define ERROR_BUSY "The app has too many browser messages in progress."
 
 enum {
     CLIENT_LIMIT = 8, SEND_LIMIT = 64, LISTEN_BACKLOG = 8, IO_LIMIT = 64 * 1024,
     FRAME_LIMIT = 12 * 1024 * 1024, HELLO_LIMIT = 256, TOKEN_BYTES = AGENT_BROWSER_TOKEN_LENGTH / 2,
     NONCE_LENGTH = 36, PROMPT_LIMIT = 8 * 1024, URL_LIMIT = 4096, TITLE_LIMIT = 512, SELECTOR_LIMIT = 1024,
     LABEL_LIMIT = 1024, TEXT_LIMIT = 4096, CONTEXT_LIMIT = 2048, IMAGE_LIMIT = 8 * 1024 * 1024,
-    EXTENSION_FILE_LIMIT = 1024 * 1024,
+    EXTENSION_FILE_LIMIT = 1024 * 1024, CLAIM_INTERVAL_MS = 2000,
+    // Clanker and the Office can have the same folder and agent ID. This bit in the workspace ID of the Office
+    // makes each app refuse the pins of the other one.
+    OFFICE_WORKSPACE = 0x40000000,
 };
 
 typedef struct {
@@ -96,8 +105,11 @@ typedef struct {
 } Send;
 
 struct Agent_Browser {
-    Platform_Socket *listener;
+    const char *resources;
+    Platform_Socket *listener; // NULL while another app has the connection.
     Platform_State *state;
+    bool unavailable;
+    int64_t next_claim_ms;
     char token[AGENT_BROWSER_TOKEN_LENGTH + 1];
     Client clients[CLIENT_LIMIT];
     uint64_t serial;
@@ -228,28 +240,45 @@ static bool install_host(const char *resources) {
     return true;
 }
 
+/* The first app gets the lock and the connection. False means that another app has it, or that review is unavailable. */
+static bool claim(Agent_Browser *browser) {
+    browser->state = platform_state_open(AGENT_BROWSER_STATE_APP, NULL, BROWSER_LOCK);
+    if (!browser->state && (errno == EWOULDBLOCK || errno == EAGAIN)) return false;
+    unsigned port = 0;
+    bool ok = browser->state != NULL;
+    if (!ok) aids_log(AIDS_ERROR, "Agents: Could not open the browser review state: %s", strerror(errno));
+    // Register the files of the app that has the connection. The other app can be gone later.
+    ok = ok && install_host(browser->resources);
+    if (ok && (!new_token(browser->token) || !(browser->listener = platform_listen_loopback(LISTEN_BACKLOG, &port)) ||
+               !publish(browser, port))) {
+        aids_log(AIDS_ERROR, "Agents: Could not start browser review: %s", strerror(errno));
+        ok = false;
+    }
+    if (ok) {
+        aids_log(AIDS_INFO, "Agents: Browser review is connected");
+        return true;
+    }
+    platform_socket_close(browser->listener);
+    platform_state_close(browser->state);
+    browser->listener = NULL;
+    browser->state = NULL;
+    browser->unavailable = true;
+    return false;
+}
+
 Agent_Browser *agent_browser_open(const char *resources) {
     Agent_Browser *browser = calloc(1, sizeof *browser);
     if (!browser) return NULL;
+    browser->resources = resources;
     aids_array_init(&browser->sends, sizeof(Send));
-    if (!install_host(resources)) {
-        agent_browser_close(browser);
-        return NULL;
-    }
-    unsigned port = 0;
-    browser->state = platform_state_open(AGENT_BROWSER_STATE_APP, NULL, BROWSER_LOCK);
-    if (!browser->state) {
-        aids_log(AIDS_ERROR, "Agents: Another Clanker owns browser review, or its state is unavailable");
-        agent_browser_close(browser);
-        return NULL;
-    }
-    if (!new_token(browser->token) || !(browser->listener = platform_listen_loopback(LISTEN_BACKLOG, &port)) ||
-        !publish(browser, port)) {
-        aids_log(AIDS_ERROR, "Agents: Could not start browser review: %s", strerror(errno));
-        agent_browser_close(browser);
-        return NULL;
-    }
+    if (!claim(browser) && !browser->unavailable)
+        aids_log(AIDS_INFO, "Agents: Another app has browser review. This app takes over when it closes");
     return browser;
+}
+
+const char *agent_browser_issue(const Agent_Browser *browser) {
+    if (!browser || browser->unavailable) return ISSUE_UNAVAILABLE;
+    return browser->listener ? NULL : ISSUE_OTHER_APP;
 }
 
 static bool queue_frame(Client *client, struct json_object *message) {
@@ -299,6 +328,10 @@ static void report(Agent_Browser *browser, Send *send) {
     if (client && !queue_frame(client, status_message(send->nonce, send->state, send->error))) close_client(client);
 }
 
+static uint32_t workspace_mask(const Agent_Namespaces *spaces) {
+    return agent_namespaces_is_office(spaces) ? OFFICE_WORKSPACE : 0;
+}
+
 static bool reply_agents(Client *client, Agent_Namespaces *spaces) {
     struct json_object *message = json_object_new_object(), *workspaces = json_object_new_array();
     if (!message || !workspaces) {
@@ -307,12 +340,13 @@ static bool reply_agents(Client *client, Agent_Namespaces *spaces) {
         return false;
     }
     json_object_object_add(message, AGENT_BROWSER_KEY_TYPE, json_object_new_string(TYPE_AGENTS));
+    json_object_object_add(message, KEY_APP, json_object_new_string(agent_namespaces_is_office(spaces) ? APP_OFFICE : APP_CLANKER));
     json_object_object_add(message, KEY_WORKSPACES, workspaces);
     for (uint32_t ns = 1; ns <= agent_namespaces_count(spaces); ++ns) {
         Agent_Namespace_View view = agent_namespaces_view(spaces, ns);
         if (!view.available) continue;
         struct json_object *workspace = json_object_new_object(), *agents = json_object_new_array();
-        json_object_object_add(workspace, KEY_ID, json_object_new_int64(ns));
+        json_object_object_add(workspace, KEY_ID, json_object_new_int64(ns | workspace_mask(spaces)));
         json_object_object_add(workspace, KEY_PATH, json_object_new_string(view.path));
         json_object_object_add(workspace, KEY_AGENTS, agents);
         for (size_t i = 0; i < view.count; ++i) {
@@ -449,6 +483,7 @@ static bool accept_send(Agent_Browser *browser, Client *client, Agent_Namespaces
     if (!id_field(data, KEY_WORKSPACE, &ns) || !id_field(data, KEY_AGENT, &agent) ||
         !json_object_is_type(target, json_type_object))
         return reply_status(client, nonce, REVIEW_FAILED, ERROR_INVALID);
+    ns ^= workspace_mask(spaces);
     const char *path = text_field(data, KEY_PATH, PATH_MAX);
     Agent_Namespace_View view = agent_namespaces_view(spaces, ns);
     if (!path || !view.available || strcmp(path, view.path) || !find_agent(spaces, ns, agent))
@@ -561,8 +596,12 @@ static void deliver(Agent_Browser *browser, Agent_Namespaces *spaces) {
 }
 
 void agent_browser_tick(Agent_Browser *browser, Agent_Namespaces *spaces, int64_t now_ms) {
-    (void)now_ms;
-    if (!browser) return;
+    if (!browser || browser->unavailable) return;
+    if (!browser->listener) {
+        if (now_ms < browser->next_claim_ms) return;
+        browser->next_claim_ms = now_ms + CLAIM_INTERVAL_MS;
+        if (!claim(browser)) return;
+    }
     for (Platform_Socket *socket; (socket = platform_socket_accept(browser->listener));) {
         Client *slot = NULL;
         for (size_t i = 0; i < CLIENT_LIMIT && !slot; ++i)

@@ -19,9 +19,7 @@ clanker-appimage:
 install-clanker: clanker
 	install -Dm755 build/clanker '$(DESTDIR)$(PREFIX)/bin/clanker'
 	install -Dm755 build/agents.so '$(DESTDIR)$(PREFIX)/lib/agents.so'
-	install -Dm755 $(BROWSER_HOST) '$(DESTDIR)$(PREFIX)/share/clanker/$(BROWSER_HOST)'
-	@set -e; for browser in $(EXTENSION_BROWSERS); do \
-	    install -Dm644 -t '$(DESTDIR)$(PREFIX)/share/clanker/build/extensions/'"$$browser" build/extensions/"$$browser"/*; done
+	$(call install_browser_review,clanker)
 	install -Dm644 assets/Iosevka-Term.ttf '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-Term.ttf'
 	install -Dm644 assets/Iosevka-LICENSE.md '$(DESTDIR)$(PREFIX)/share/clanker/assets/Iosevka-LICENSE.md'
 	install -Dm644 $(PI_EXTENSION) '$(DESTDIR)$(PREFIX)/share/clanker/$(PI_EXTENSION)'

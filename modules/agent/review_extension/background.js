@@ -2,7 +2,7 @@
 // Content scripts supply only the user's draft and the target they selected.
 // Chromium runs this as a service worker. Firefox loads protocol.js from the manifest instead.
 if (typeof importScripts === 'function') importScripts('protocol.js');
-const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, ERROR} = ClankerProtocol;
+const {HOST, NATIVE, STATUS, MESSAGE, SEND_PORT, CONTENT_SCRIPTS, DEFAULT_APP, ERROR} = ClankerProtocol;
 const PIN_PREFIX = 'pin:';
 // Toolbar badge of a tab. The browser clears it when the tab opens another page, which also ends the review there.
 const BADGE = Object.freeze({
@@ -64,7 +64,8 @@ function exchange(message, finish, update = () => {}) {
 }
 
 function listAgents() {
-    return exchange({type: NATIVE.agents}, frame => frame?.type === NATIVE.agents ? frame.workspaces : undefined);
+    return exchange({type: NATIVE.agents}, frame => frame?.type === NATIVE.agents
+        ? {app: String(frame.app ?? DEFAULT_APP), workspaces: frame.workspaces} : undefined);
 }
 
 async function setBadge(tabId, {text, color}) {

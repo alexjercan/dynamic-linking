@@ -103,6 +103,10 @@ The office saves the theme ID in the file `theme` of its state folder, and `on` 
 `off` in the file `sounds`, so each folder can have its own settings. A bad
 `sounds` file opens the settings with a message, and the sounds are on.
 
+The tab also says when the Office has no
+[browser review](browser-extension.md#clanker-and-the-office), for example because
+Clanker has the connection.
+
 - **Accounts** shows each provider's sign-in state. The usage windows show the
   percent used and the reset time when the CLI reports them. The vertical mark
   on a usage bar shows how much of the window is over. If the bar goes past the
@@ -549,7 +553,8 @@ the room.
 
 Call `agent_office_open(resources, folder)` instead of `agent_namespaces_open`.
 The other `agent_namespaces_*` functions work in the same way. An Office has
-one folder. It has no Clanker agent, no folder list, and no browser review.
+one folder. It has no Clanker agent and no folder list.
+[Browser review](browser-extension.md) sends comments from a web page to an employee.
 Commands that add, close, move, or fold a folder return an error.
 
 State is in `$XDG_STATE_HOME/clanker-office/<key>/`. The key is the SHA-256 of

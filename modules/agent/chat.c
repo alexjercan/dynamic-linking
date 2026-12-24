@@ -3887,6 +3887,8 @@ static int layout_settings_body(int x, int y, int width, time_t now, Rectangle a
                                 now, area, draw, controls, settings_view.card_focus == i, &activated);
         if (activated) cards[i].open();
     }
+    const char *issue = manager ? agent_namespaces_browser_issue(manager) : NULL;
+    if (issue) y += SETTINGS_GAP + dialog_paragraph(issue, x, y + SETTINGS_GAP, width, draw, clanker_gruber.muted);
     return y - top;
 }
 

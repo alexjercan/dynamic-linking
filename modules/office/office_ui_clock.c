@@ -160,10 +160,10 @@ static bool draw_row(const Office_UI *ui, Rectangle row, const char *label, bool
     return hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT);
 }
 
-static int room_height(const Office_UI *ui) {
+static int room_height(const Office_UI *ui, const char *browser) {
     int line = ui->editing.line_height, row = line + 2 * GAP, label = line + GAP / 2;
     return 2 * label + (int)office_theme_count() * (row + GAP / 2) + GAP + row +
-           (settings.notice ? GAP + line : 0);
+           (settings.notice ? GAP + line : 0) + (browser ? GAP + line : 0);
 }
 
 static void draw_room_settings(const Office_UI *ui, Agent_Namespaces *spaces, Rectangle content, Rectangle clip) {
@@ -199,6 +199,11 @@ static void draw_room_settings(const Office_UI *ui, Agent_Namespaces *spaces, Re
     office_ui_text(ui, value, (int)(x + content.width) - GAP - value_columns * cell, y + GAP, value_columns,
                    sounds ? office_theme()->accent_text : office_theme()->text);
     y += row_height + GAP;
+    info.browser = agent_namespaces_browser_issue(spaces);
+    if (info.browser != NULL) {
+        office_ui_text(ui, info.browser, x, y, columns, office_theme()->muted);
+        y += line + GAP;
+    }
     if (settings.notice != NULL) office_ui_text(ui, settings.notice, x, y, columns, office_theme()->danger_text);
     office_cues_error(settings.notice);
 
@@ -254,7 +259,8 @@ void office_clock_update(Office_UI *ui, Agent_Namespaces *spaces) {
     office_window_begin();
     info = (Office_Clock_Info){0};
     int button = office_settings_button_height(ui), cell = ui->editing.cell_width;
-    int room = room_height(ui), width = CLOCK_CASE_WIDTH - CLOCK_RIM;
+    const char *browser = agent_namespaces_browser_issue(spaces);
+    int room = room_height(ui, browser), width = CLOCK_CASE_WIDTH - CLOCK_RIM;
     int fit = GetScreenWidth() - 2 * OFFICE_UI_MARGIN - CLOCK_RIM;
     Rectangle measure = {0, 0, (fit < width ? fit : width) - 2 * GAP, 0};
     int body_height = room;

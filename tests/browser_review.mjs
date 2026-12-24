@@ -199,7 +199,8 @@ function png(dataUrl) {
 // Pin the first agent to the page tab, as the popup does.
 // DevTools can attach before the service worker script has run.
 await until(() => worker.evaluate("typeof listAgents === 'function'"), 'service worker script');
-const workspaces = await worker.evaluate('listAgents()');
+const {app, workspaces} = await worker.evaluate('listAgents()');
+assert.equal(app, 'Clanker');
 const agents = workspaces.flatMap(workspace => workspace.agents.map(agent => ({workspace, agent})));
 const first = agents.find(({agent}) => agent.name === 'First');
 assert(first && agents.some(({agent}) => agent.name === 'Second'), JSON.stringify(workspaces));
@@ -379,6 +380,28 @@ popup = await openPopup();
 assert.equal(await popup.evaluate("document.getElementById('toggle').textContent"), 'Resume');
 await popup.press('toggle');
 await until(async () => await badge() === 'ON' && await shadow('#toast'), 'review on the new page');
+
+// The popup says when the pinned agent is not in the connected app, also with the same folder and agent ID.
+const saved = JSON.stringify(await worker.evaluate(`readPin(${tabId})`));
+const setPin = value => worker.evaluate(`chrome.storage.session.set({[pinKey(${tabId})]: ${value}})`);
+const foreign = JSON.parse(saved);
+foreign.workspace.id += 0x40000000;
+await setPin(JSON.stringify(foreign));
+popup = await openPopup();
+assert.equal(await popup.evaluate("document.getElementById('title').textContent"), 'Review with Clanker');
+assert.equal(await popup.evaluate("document.getElementById('status').checkVisibility()"), true);
+assert.equal(await popup.evaluate("document.getElementById('status').textContent"),
+    'First is not in Clanker. Choose an agent for this tab.');
+assert.equal(await popup.evaluate("document.querySelectorAll('.agent.pinned').length"), 0);
+await screenshot(popup, '5-popup-other-app');
+
+// The background script of the version before an update sends only the list.
+await worker.evaluate('const listNow = listAgents; listAgents = async () => (await listNow()).workspaces');
+popup = await openPopup("document.getElementById('status').className === 'error'");
+assert.match(await popup.evaluate("document.getElementById('status').textContent"), /was updated\. Click its reload icon/);
+await worker.evaluate('listAgents = listNow');
+await popup.dismiss();
+await setPin(saved);
 
 // Stop removes the UI, the badge, and the pin.
 popup = await openPopup();

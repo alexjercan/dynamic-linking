@@ -1,6 +1,6 @@
 // Chromium or Firefox starts this native messaging host for the Clanker Review extension.
-// It connects to the running Clanker, sends the bridge token, and then relays
-// length-prefixed frames between the extension and Clanker unchanged.
+// It connects to the running app (Clanker or the Office), sends the bridge token, and then
+// relays length-prefixed frames between the extension and the app unchanged.
 #define _GNU_SOURCE
 #define AIDS_IMPLEMENTATION
 #include "../../vendor/aids.h"
@@ -20,8 +20,8 @@
 
 #define KEY_ERROR "error"
 #define TYPE_ERROR "error"
-#define ERROR_NOT_RUNNING "Clanker is not running. Start Clanker and try again."
-#define ERROR_ORIGIN "Clanker accepts only the Clanker Review extension."
+#define ERROR_NOT_RUNNING "Clanker and the Office are not running. Start one of them and try again."
+#define ERROR_ORIGIN "This host accepts only the Clanker Review extension."
 
 enum { STATE_LIMIT = 4096, RELAY_CHUNK = 64 * 1024 };
 
@@ -54,7 +54,7 @@ static int fail(const char *error) {
     return EXIT_FAILURE;
 }
 
-// Read the address that the running Clanker published. A missing file means Clanker never started.
+// Read the address that the running app published. A missing file means that no app started yet.
 static bool read_bridge(unsigned *port, char token[AGENT_BROWSER_TOKEN_LENGTH + 1]) {
     Platform_State *state = platform_state_open(AGENT_BROWSER_STATE_APP, NULL, NULL);
     char *text = NULL;

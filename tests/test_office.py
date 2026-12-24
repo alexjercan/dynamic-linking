@@ -96,6 +96,11 @@ def files(folder):
     return {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 
 
+def clanker_files(folder):
+    """Without the address of browser review, which is of the app that has the connection."""
+    return {path: data for path, data in files(folder).items() if path != Path("browser.json")}
+
+
 def test_isolation(folder, temp):
     """Clanker and an Office can use one folder at the same time, and neither sees the other's agents or to-dos."""
     key = sha256(str(folder).encode()).hexdigest()
@@ -131,12 +136,12 @@ def test_isolation(folder, temp):
             assert [task["title"] for task in project_agent.tool(TODO_LIST, {})["tasks"]] == ["Project task"]
             assert request(projects, LIST).agents[0].name == b"Project agent"
 
-    saved = files(clanker)
+    saved = clanker_files(clanker)
     with host(temp / "office", folder, temp) as build:
         reopened = request(build, LIST)
         assert [agent.name for agent in reopened.agents[:reopened.count]] == [b"Boss"]
         assert request(build, DELETE, 1).ok
-    assert files(clanker) == saved
+    assert clanker_files(clanker) == saved
     assert sorted(path.name for path in office.iterdir()) == [key]
 
 

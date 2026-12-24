@@ -34,7 +34,8 @@ nix run .#office
 
 The Office package includes `bin/office` and `lib/office.so`. Under
 `share/office` it includes the Iosevka Term font and license, Office art,
-themes, prompts, and skills, the Pi MCP extension, and the Linux AGY policy.
+themes, prompts, and skills, the Pi MCP extension, the Linux AGY policy, and the
+[Clanker Review extension](browser-extension.md) with its native host.
 
 ## Portable Linux AppImage
 

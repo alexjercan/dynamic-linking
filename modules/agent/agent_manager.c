@@ -3248,6 +3248,7 @@ Agent_Namespaces *agent_office_open(const char *resources, const char *folder) {
     if (manager && (spaces->launch = namespace_append(spaces, canonical, true, manager))) {
         spaces->active = spaces->launch;
         start_all(manager);
+        spaces->browser = agent_browser_open(spaces->resources);
         return spaces;
     }
     if (manager) {
@@ -3322,7 +3323,7 @@ Agent_Namespaces *agent_namespaces_open(const char *resources) {
     if (active && namespace_at(spaces, active)->manager) spaces->active = active;
     else if (active && !namespace_at(spaces, active)->closed && namespace_at(spaces, spaces->launch)->manager)
         spaces->active = spaces->launch;
-    // Browser review is optional. agent_browser_open logs why it is unavailable.
+    // Browser review is optional. agent_browser.c logs why it is unavailable.
     spaces->browser = agent_browser_open(spaces->resources);
     return spaces;
 
@@ -3545,6 +3546,14 @@ size_t agent_namespaces_events(Agent_Namespaces *spaces, uint32_t ns, Agent_Even
     *lost = manager->events.lost;
     manager->events.lost = 0;
     return count;
+}
+
+bool agent_namespaces_is_office(const Agent_Namespaces *spaces) {
+    return spaces->office;
+}
+
+const char *agent_namespaces_browser_issue(const Agent_Namespaces *spaces) {
+    return agent_browser_issue(spaces->browser);
 }
 
 size_t agent_namespaces_count(const Agent_Namespaces *spaces) {

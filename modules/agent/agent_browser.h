@@ -27,9 +27,12 @@ typedef enum {
 typedef struct Agent_Browser Agent_Browser;
 typedef struct Agent_Namespaces Agent_Namespaces;
 
-/* Listen on loopback, publish the address, and register the native host. */
+/* Register the native host, listen on loopback, and publish the address. Only one app has the connection.
+ * The others try again in agent_browser_tick. resources must stay valid until agent_browser_close. */
 Agent_Browser *agent_browser_open(const char *resources);
 void agent_browser_tick(Agent_Browser *, Agent_Namespaces *, int64_t now_ms);
 void agent_browser_close(Agent_Browser *);
+/* Text for the window while this app has no connection, or NULL. */
+const char *agent_browser_issue(const Agent_Browser *);
 
 #endif

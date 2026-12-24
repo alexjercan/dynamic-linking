@@ -168,6 +168,7 @@ static void write_settings_page(json_object *json, const Office_Clock_Info *cloc
         json_object_object_add(providers, agent_harnesses[i].id, entry);
     }
     json_object_object_add(json, "page", json_object_new_string(names[clock->page]));
+    json_object_object_add(json, "browser", json_object_new_string(clock->browser ? clock->browser : ""));
     json_object_object_add(json, "tabs", tabs);
     json_object_object_add(json, "controls", controls);
     json_object_object_add(json, "accounts", providers);

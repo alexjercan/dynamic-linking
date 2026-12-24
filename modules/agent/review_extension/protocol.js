@@ -35,15 +35,16 @@ globalThis.ClankerProtocol = Object.freeze({
         element: 'element',
         text: 'text',
     }),
+    DEFAULT_APP: 'Clanker', // Apps before the Office connection do not send their name.
     SEND_PORT: 'clanker-send',
     CONTENT_SCRIPTS: ['protocol.js', 'content.js'],
     ERROR: Object.freeze({
-        unavailable: 'Clanker is not running, or its browser host is not registered. Start Clanker and try again.',
-        lost: 'Lost the connection to Clanker. Check that Clanker is running and try again.',
-        unpinned: 'Choose a Clanker agent for this tab first.',
+        unavailable: 'The browser host is not registered. Start Clanker or the Office and try again.',
+        lost: 'Lost the connection. Check that Clanker or the Office is running and try again.',
+        unpinned: 'Choose an agent for this tab first.',
         capture: 'The screenshot came back empty. Enter sends the comment without it.',
         captureOrder: 'The screenshot tiles arrived out of order. Click the element again.',
         captureScroll: 'The page did not scroll to the next part of the element. Enter sends the comment without a screenshot.',
-        captureSize: 'The screenshot is larger than Clanker accepts. Enter sends the comment without it.',
+        captureSize: 'The screenshot is larger than the app accepts. Enter sends the comment without it.',
     }),
 });

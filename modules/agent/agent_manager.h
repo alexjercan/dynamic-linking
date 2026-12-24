@@ -10,7 +10,7 @@
 
 /* Bump when changing the persisted manager, agent, or protocol state, including
  * the meaning of its fields and enum values. */
-#define AGENT_MANAGER_STATE_VERSION 50u
+#define AGENT_MANAGER_STATE_VERSION 51u
 #define AGENT_CONTEXT_UNKNOWN UINT64_MAX
 #define AGENT_AUTO_COMPACT_DEFAULT 250000u
 #define AGENT_AUTO_COMPACT_MAX 1000000000u
@@ -272,6 +272,9 @@ typedef struct {
  * the last call because nobody read them in time. Projects of Clanker never have events. */
 size_t agent_namespaces_events(Agent_Namespaces *spaces, uint32_t ns, Agent_Event *out, size_t capacity, uint64_t *lost);
 size_t agent_namespaces_count(const Agent_Namespaces *spaces);
+bool agent_namespaces_is_office(const Agent_Namespaces *spaces);
+/* Why this app has no browser review, or NULL while it has the connection. */
+const char *agent_namespaces_browser_issue(const Agent_Namespaces *spaces);
 // Folder ID at sidebar position index, or zero.
 uint32_t agent_namespaces_at(const Agent_Namespaces *spaces, size_t index);
 typedef struct Todo_Tree Todo_Tree;

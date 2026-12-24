@@ -303,9 +303,9 @@
             } else if (draft !== own) {
                 return;
             } else if (state === STATUS.waiting) {
-                setStatus(`Queued. Clanker sends it when ${agentName} is free. Esc closes this box.`);
+                setStatus(`Queued. ${agentName} gets it when free. Esc closes this box.`);
             } else if (state === STATUS.question) {
-                setStatus(`${agentName} is waiting for your answer in Clanker. Esc closes this box.`);
+                setStatus(`${agentName} is waiting for your answer to a question. Esc closes this box.`);
             } else if (state === STATUS.sending) {
                 setStatus('Sending to ' + agentName + '...');
             }
