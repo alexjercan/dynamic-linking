@@ -2,7 +2,7 @@
 
 #define BLOCK 2       // In borders.
 #define TAIL_BLOCKS 4
-#define HEAD_ROOM 10  // For the hair and the crown above the area of an employee, in room pixels.
+#define HEAD_ROOM 10  // For the hair above the area of an employee, in room pixels.
 #define SHADOW_ALPHA 0.22f
 
 static int max_int(int a, int b) { return a > b ? a : b; }

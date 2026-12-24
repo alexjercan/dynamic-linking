@@ -71,6 +71,20 @@ class Office:
             return worker if worker["arrived"] and stays else None
         return until(check, f"agent {id} settled", timeout=WALK + DESK_IDLE)
 
+    def clear(self, point):
+        """Wait until no employee and no popup is in front of the point. A click on them opens the chat bubble."""
+        def covers(area):
+            x, y, width, height = area
+            return x <= point[0] < x + width and y <= point[1] < y + height
+
+        def free():
+            return not any(covers((worker["x"], worker["y"], 32, 32)) or covers(worker["toast_area"])
+                           for worker in self.workers().values())
+        self.xdo("sleep", "0.2")  # A turn that ended now makes a popup in the next frames.
+        if not free():
+            self.xdo("mousemove", "--window", self.window, "5", "5")  # A popup stays while the mouse is on it.
+            until(free, f"free way to {point}")
+
     def screenshot(self, name):
         directory = os.environ.get(SCREENSHOT_ENV)
         if directory:

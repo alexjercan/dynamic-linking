@@ -52,17 +52,8 @@ def write(office, name, text):
                "type", "--delay", "15", text)
 
 
-def uncovered(office, point):
-    """No employee and no popup is in front of the point. Both open the chat bubble."""
-    def covers(area):
-        x, y, width, height = area
-        return x <= point[0] < x + width and y <= point[1] < y + height
-    return not any(covers((worker["x"], worker["y"], 32, 32)) or covers(worker["toast_area"])
-                   for worker in office.workers().values())
-
-
 def open_prop(office, point, name):
-    until(lambda: uncovered(office, point), f"free way to {name}")
+    office.clear(point)
     click_at(office, point)
     return shown(office, f"open {name}", lambda state: state["open"] == name and state["controls"])
 

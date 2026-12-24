@@ -740,18 +740,6 @@ def badge(symbol):
     return c
 
 
-def crown():
-    """Sits on the head of an employee without a boss. The rest of the frame is empty."""
-    c = Canvas(TILE, TILE)
-    c.rect(11, 26, 10, 4, YELLOW)
-    for x in (11, 15, 19):
-        c.rect(x, 23, 2, 3, YELLOW)
-    c.rect(11, 29, 10, 1, WOOD_LIGHT)
-    c.rect(15, 26, 2, 2, RED)
-    c.outline()
-    return c
-
-
 def speech(dots):
     c = Canvas(TILE, TILE)
     c.rounded(4, 6, 24, 15, WHITE)
@@ -899,7 +887,7 @@ def assets():
         "coffee_table.png": coffee_table(),
         "box.png": box(),
         "tool_icons.png": tool_icons(),
-        "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3)),
+        "badges.png": sheet([badge("?"), badge("!"), *(speech(dots) for dots in (1, 2, 3)),
                              hourglass((1, 2, 3, 4)), hourglass((2, 3, 4, 5, 8, 9)), hourglass((4, 7, 8, 9)), hourglass((), turned=True)]),
     }
     for index, employee in enumerate(EMPLOYEES, 1):

@@ -152,9 +152,9 @@ or it failed. After a failure, hover the employee or open its computer to read
 the reason. A prompt or `/new` starts the CLI again. Clanker still starts an
 agent only when you open it.
 
-A crown shows an agent that reports to you. A `?` means that the agent asks
-you a question. A `!` means that its CLI failed. Hover an employee to see lines
-to its boss (yellow) and to the agents that report to it (purple).
+A `?` means that the agent asks you a question. A `!` means that its CLI failed.
+Hover an employee to see lines to its boss (yellow) and to the agents that report
+to it (purple).
 
 The room has eight desks, so an office has at most eight agents. An agent keeps
 its desk until it is deleted. `desk` in an `AGENT_CREATE` request selects a free

@@ -13,7 +13,7 @@
 /* The size of one pixel of the paper art, and of the space for the tail. */
 int office_paper_block(const Office_UI *ui);
 int office_paper_tail(const Office_UI *ui);
-/* The part of the screen that the tail points at: an employee with its hair and crown. */
+/* The part of the screen that the tail points at: an employee with its hair. */
 Rectangle office_paper_anchor(Office_View view, const Office_Worker *worker);
 /* An area above the anchor, or below it if there is more space. It stays inside the window. */
 Rectangle office_paper_place(const Office_UI *ui, Rectangle anchor, int width, int height);

@@ -81,6 +81,7 @@ def write(office, name, text):
 
 
 def open_desk(office, point, desk):
+    office.clear(point)
     move(office, point)
     office.xdo("sleep", "0.05")
     click(office)

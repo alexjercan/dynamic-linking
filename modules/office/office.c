@@ -57,9 +57,7 @@
 #define LINE_ALPHA 0.9f
 #define LINE_WIDTH 2
 /* Position of overhead art above the image of an employee, in room pixels. */
-#define CROWN_RISE 26
 #define BADGE_RISE 24
-#define BADGE_CROWN_RISE 31
 #define BADGE_PULSE_RATE 5.0
 #define BADGE_PULSE 2.0
 /* Position of the box of a new or fired employee, from the image of the employee, in room pixels. */
@@ -96,7 +94,6 @@ typedef enum {
 typedef enum {
     BADGE_QUESTION,
     BADGE_ERROR,
-    BADGE_CROWN,
     BADGE_SPEECH,
     BADGE_SPEECH_COUNT = 3,
     BADGE_HOURGLASS = BADGE_SPEECH + BADGE_SPEECH_COUNT,
@@ -455,12 +452,9 @@ static void draw_badges(Office_View view) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &state->sim.workers[i];
         if (!worker->info.id) continue;
-        bool boss = worker->info.parent_id == 0;
-        if (boss) draw_badge(view, worker, BADGE_CROWN, CROWN_RISE);
-        int rise = boss ? BADGE_CROWN_RISE : BADGE_RISE;
         Badge badge = state_badge(worker);
         if (badge == BADGE_NONE) continue;
-        int frame = 0;
+        int frame = 0, rise = BADGE_RISE;
         if (badge == BADGE_SPEECH) frame = animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT);
         else if (badge == BADGE_HOURGLASS) frame = animation_frame(HOURGLASS_FRAME_RATE, 0, BADGE_HOURGLASS_COUNT);
         else rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
