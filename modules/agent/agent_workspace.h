@@ -6,7 +6,11 @@
 #include "platform.h"
 
 /* The state of all Offices, below the state home. */
+#define AGENT_STATE_DIRECTORY "clanker"
 #define AGENT_OFFICE_STATE_DIRECTORY "clanker-office"
+
+/* Read a Clanker settings file without creating or changing the file. */
+bool agent_read_clanker_setting(const char *file, char **data, size_t *size, size_t limit);
 
 /* Keep the directory and its exclusive lock across module reloads. */
 typedef struct {

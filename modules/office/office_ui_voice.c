@@ -1,5 +1,6 @@
 #include "office_ui_voice.h"
 
+#include "../agent/agent_workspace.h"
 #include "../agent/voice_capture.h"
 
 #include <stdio.h>
@@ -30,12 +31,13 @@ const char *office_voice_toggle(void) {
     if (voice_active(&capture)) return NULL;
     const char *problem = voice_capture_unavailable();
     if (problem != NULL) return problem;
-    // Clanker can change the settings while the Office runs.
     Voice_Settings settings = {0};
-    problem = voice_settings_load(&settings) ? voice_service_unavailable(&settings) :
-                                               "Could not read the speech-to-text settings.";
+    const char *warning;
+    problem = voice_settings_load(AGENT_OFFICE_STATE_DIRECTORY, &settings, &warning)
+        ? voice_service_unavailable(&settings) : "Could not read the speech-to-text settings.";
+    if (warning) TraceLog(LOG_WARNING, "OFFICE: %s", warning);
     if (problem != NULL) {
-        snprintf(notice, sizeof notice, "%s Open Dictation in the Clanker settings.", problem);
+        snprintf(notice, sizeof notice, "%s Open the clock settings and select Dictation.", problem);
         return notice;
     }
     int error = voice_start(&capture, &settings);

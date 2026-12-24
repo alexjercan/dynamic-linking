@@ -270,11 +270,13 @@ def test_windows():
 def test_dictation(office, id, clip, replies):
     """The microphone writes into the prompt or the answer. Only Enter sends the prompt."""
     build = office.build
+    settings = Path(office.env["XDG_STATE_HOME"]) / "clanker-office/voice.json"
+    settings.parent.mkdir(mode=0o700, exist_ok=True)
+    settings.write_text(json.dumps({"url": "", "model": "", "keyEnv": ""}))
+    settings.chmod(0o600)
     open_bubble(office, id)
     press(office, "microphone")
-    until(lambda: "Dictation in the Clanker settings" in (windows(office)["notice"] or ""), "missing speech-to-text service")
-    settings = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
-    settings.parent.mkdir(mode=0o700, exist_ok=True)
+    until(lambda: "Open the clock settings and select Dictation." in (windows(office)["notice"] or ""), "missing speech-to-text service")
     settings.write_text(json.dumps({"url": replies.url, "model": "", "keyEnv": ""}))
     settings.chmod(0o600)
     write(office, "Typed")

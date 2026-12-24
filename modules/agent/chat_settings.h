@@ -1,6 +1,9 @@
 #ifndef CLANKER_CHAT_SETTINGS_H
 #define CLANKER_CHAT_SETTINGS_H
 
+#include <time.h>
+
+#include "agent_workspace.h"
 #include "connections.h"
 #include "model_catalog.h"
 #include "voice_recorder.h"
@@ -14,10 +17,12 @@ typedef struct {
 } Voice_Microphone_Check;
 
 typedef struct {
+    const char *app;  // State directory for dictation and models.
     Connections accounts;
     Model_Catalog models;
     const char *models_error;
     Voice_Settings speech;
+    const char *speech_warning;
     bool speech_read;
     Voice_Microphone_Check microphone;
     Voice_Validation validation;
@@ -28,8 +33,13 @@ typedef struct {
     bool checking;
 } Settings_Health;
 
+void chat_settings_check_harnesses(const char *resources, const char *issues[MODEL_HARNESS_COUNT]);
+void chat_settings_quota_period(char *out, size_t cap, int64_t seconds);
+bool chat_settings_quota_reset(char *out, size_t cap, int64_t reset_unix, time_t now);
 void chat_settings_load(Chat_Settings *settings);
 void chat_settings_refresh(Chat_Settings *settings, bool pi_available);
+void chat_settings_refresh_accounts(Chat_Settings *settings, bool pi_available);
+void chat_settings_check_microphone(Chat_Settings *settings);
 void chat_settings_refresh_voice(Chat_Settings *settings);
 void chat_settings_close_view(Chat_Settings *settings);
 void chat_settings_poll(Chat_Settings *settings);

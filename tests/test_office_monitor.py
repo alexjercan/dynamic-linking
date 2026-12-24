@@ -31,8 +31,8 @@ LEVELS = {"pi": "Minimal", "claude": "Max", "agy": "XHigh", "codex": "Medium", "
 
 
 def write_catalog(office):
-    """The model list of Clanker, with the models that the fake CLIs accept."""
-    folder = Path(office.env["XDG_STATE_HOME"]) / "clanker"
+    """The model list of Office, with the models that the fake CLIs accept."""
+    folder = Path(office.env["XDG_STATE_HOME"]) / "clanker-office"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     models = folder / "models.json"
     models.touch(mode=0o600)
@@ -533,7 +533,7 @@ def test_speech():
     clip = Path(os.environ[PCM_PATH])
     clip.write_bytes(PCM + TAIL)
     with office_window() as open_office, speech("hello world", "again", "send this", "now") as service, open_office() as office:
-        settings = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
+        settings = Path(office.env["XDG_STATE_HOME"]) / "clanker-office/voice.json"
         settings.parent.mkdir(mode=0o700, exist_ok=True)
         settings.write_text(json.dumps(service))
         settings.chmod(0o600)

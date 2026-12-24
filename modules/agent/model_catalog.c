@@ -1,12 +1,12 @@
 #include "model_catalog.h"
 #include "agent_protocol.h"
+#include "agent_workspace.h"
 #include "platform.h"
 
 #include <json-c/json.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define MODEL_STATE_APP "clanker"
 #define MODEL_STATE_LOCK "models.lock"
 #define MODEL_STATE_TEMP "models.json.tmp"
 #define MODEL_STATE_LIMIT (6 * sizeof(Model_Catalog) + 4096)
@@ -123,36 +123,58 @@ static bool write_catalog(Platform_State *state, const Model_Catalog *catalog) {
     return ok;
 }
 
-static const char *read_catalog(Platform_State *state, Model_Catalog *catalog) {
+static const char *seed_catalog(Platform_State *state, Model_Catalog *catalog, bool office) {
+    *catalog = initial_catalog;
+    char *source = NULL;
+    size_t size = 0;
+    if (office && !agent_read_clanker_setting(MODEL_CATALOG_FILE, &source, &size, MODEL_STATE_LIMIT))
+        return "Could not read the Clanker model catalog. Using default models.";
+    if (!source) {
+        if (write_catalog(state, catalog)) return NULL;
+        if (!office) *catalog = (Model_Catalog){0};
+        return "Could not create " MODEL_CATALOG_FILE ".";
+    }
+
+    Model_Catalog imported = {0};
+    bool valid = parse_catalog(&imported, source, size);
+    bool saved = valid && platform_state_replace(state, MODEL_CATALOG_FILE, MODEL_STATE_TEMP, source, size);
+    free(source);
+    if (!valid) return "The Clanker model catalog is invalid. Using default models.";
+    if (!saved) return "Could not copy the Clanker model catalog. Using default models.";
+    *catalog = imported;
+    return NULL;
+}
+
+static const char *read_catalog(Platform_State *state, Model_Catalog *catalog, bool office) {
     char *text;
     size_t size;
     if (!platform_state_read(state, MODEL_CATALOG_FILE, &text, &size, MODEL_STATE_LIMIT))
         return "Could not read " MODEL_CATALOG_FILE ".";
-    if (!text) {
-        *catalog = initial_catalog;
-        return write_catalog(state, catalog) ? NULL : "Could not create " MODEL_CATALOG_FILE ".";
-    }
+    if (!text) return seed_catalog(state, catalog, office);
     bool ok = parse_catalog(catalog, text, size);
     free(text);
-    return ok ? NULL : "Fix the invalid model catalog in " MODEL_CATALOG_FILE ".";
+    if (!ok) {
+        *catalog = (Model_Catalog){0};
+        return "Fix the invalid model catalog in " MODEL_CATALOG_FILE ".";
+    }
+    return NULL;
 }
 
-const char *model_catalog_load(Model_Catalog *catalog) {
+const char *model_catalog_load(const char *app, Model_Catalog *catalog) {
     *catalog = (Model_Catalog){0};
-    Platform_State *state = platform_state_open(MODEL_STATE_APP, NULL, MODEL_STATE_LOCK);
+    Platform_State *state = platform_state_open(app, NULL, MODEL_STATE_LOCK);
     if (!state) return "Could not open the model catalog.";
-    const char *error = read_catalog(state, catalog);
+    const char *error = read_catalog(state, catalog, strcmp(app, AGENT_OFFICE_STATE_DIRECTORY) == 0);
     platform_state_close(state);
-    if (error) *catalog = (Model_Catalog){0};
     return error;
 }
 
-const char *model_catalog_change(Model_Catalog *catalog, Model_Harness harness,
+const char *model_catalog_change(const char *app, Model_Catalog *catalog, Model_Harness harness,
                                  const char *id, const char *label) {
-    Platform_State *state = platform_state_open(MODEL_STATE_APP, NULL, MODEL_STATE_LOCK);
+    Platform_State *state = platform_state_open(app, NULL, MODEL_STATE_LOCK);
     if (!state) return "Could not open the model catalog.";
     Model_Catalog current = {0};
-    const char *error = read_catalog(state, &current);
+    const char *error = read_catalog(state, &current, strcmp(app, AGENT_OFFICE_STATE_DIRECTORY) == 0);
     if (!error) {
         Model_List *list = &current.lists[harness];
         if (label) {

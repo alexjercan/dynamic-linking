@@ -1,4 +1,5 @@
 #include "voice_transcribe.h"
+#include "agent_workspace.h"
 #include "platform.h"
 
 #include <curl/curl.h>
@@ -16,7 +17,7 @@
 #define JSON_FORMAT "json"
 #define JSON_TEXT_FIELD "text"
 #define FORM_MODEL_FIELD "model"
-#define VOICE_SETTINGS_APP "clanker"
+#define OFFICE_VOICE_DEFAULT_URL "http://127.0.0.1:10301/inference"
 #define VOICE_SETTINGS_FILE "voice.json"
 #define VOICE_SETTINGS_TEMP "voice.json.tmp"
 #define VOICE_SETTINGS_LOCK "voice.lock"
@@ -78,37 +79,22 @@ static bool read_setting(struct json_object *root, const char *key, char *out, s
     return true;
 }
 
-bool voice_settings_load(Voice_Settings *settings) {
-    Platform_State *state = platform_state_open(VOICE_SETTINGS_APP, NULL, VOICE_SETTINGS_LOCK);
-    if (!state) return false;
-    char *data;
-    size_t size;
-    bool ok = platform_state_read(state, VOICE_SETTINGS_FILE, &data, &size, VOICE_SETTINGS_LIMIT);
-    platform_state_close(state);
-    if (!ok) return false;
-    Voice_Settings loaded = {0};
-    if (data) {
-        struct json_tokener *parser = json_tokener_new();
-        if (parser) json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
-        struct json_object *root = parser ? json_tokener_parse_ex(parser, data, (int)size) : NULL;
-        ok = root && json_tokener_get_error(parser) == json_tokener_success &&
-             json_tokener_get_parse_end(parser) == size &&
-             read_setting(root, VOICE_URL_KEY, loaded.url, sizeof loaded.url) &&
-             read_setting(root, VOICE_MODEL_KEY, loaded.model, sizeof loaded.model) &&
-             read_setting(root, VOICE_KEY_ENV_KEY, loaded.key_env, sizeof loaded.key_env) &&
-             !voice_settings_error(&loaded);
-        json_object_put(root);
-        if (parser) json_tokener_free(parser);
-        free(data);
-    }
-    if (ok) *settings = loaded;
+static bool parse_settings(const char *data, size_t size, Voice_Settings *loaded) {
+    struct json_tokener *parser = json_tokener_new();
+    if (parser) json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    struct json_object *root = parser ? json_tokener_parse_ex(parser, data, (int)size) : NULL;
+    bool ok = root && json_tokener_get_error(parser) == json_tokener_success &&
+              json_tokener_get_parse_end(parser) == size &&
+              read_setting(root, VOICE_URL_KEY, loaded->url, sizeof loaded->url) &&
+              read_setting(root, VOICE_MODEL_KEY, loaded->model, sizeof loaded->model) &&
+              read_setting(root, VOICE_KEY_ENV_KEY, loaded->key_env, sizeof loaded->key_env) &&
+              !voice_settings_error(loaded);
+    json_object_put(root);
+    if (parser) json_tokener_free(parser);
     return ok;
 }
 
-bool voice_settings_save(const Voice_Settings *settings) {
-    if (voice_settings_error(settings)) return false;
-    Platform_State *state = platform_state_open(VOICE_SETTINGS_APP, NULL, VOICE_SETTINGS_LOCK);
-    if (!state) return false;
+static bool write_settings(Platform_State *state, const Voice_Settings *settings) {
     struct json_object *root = json_object_new_object();
     bool ok = root != NULL;
     const struct { const char *key, *value; } fields[] = {
@@ -122,6 +108,53 @@ bool voice_settings_save(const Voice_Settings *settings) {
     const char *data = ok ? json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN) : NULL;
     ok = data && platform_state_replace(state, VOICE_SETTINGS_FILE, VOICE_SETTINGS_TEMP, data, strlen(data));
     json_object_put(root);
+    return ok;
+}
+
+static const char *seed_office_settings(Platform_State *state, Voice_Settings *loaded) {
+    *loaded = (Voice_Settings){.url = OFFICE_VOICE_DEFAULT_URL};
+    char *source;
+    size_t size;
+    if (!agent_read_clanker_setting(VOICE_SETTINGS_FILE, &source, &size, VOICE_SETTINGS_LIMIT))
+        return "Could not read the Clanker dictation settings. Using the default endpoint.";
+    if (!source)
+        return write_settings(state, loaded) ? NULL : "Could not save the default Office dictation settings.";
+
+    Voice_Settings imported = {0};
+    bool valid = parse_settings(source, size, &imported);
+    bool saved = valid && platform_state_replace(state, VOICE_SETTINGS_FILE, VOICE_SETTINGS_TEMP, source, size);
+    free(source);
+    if (!valid) return "The Clanker dictation settings are invalid. Using the default endpoint.";
+    if (!saved) return "Could not copy the Clanker dictation settings. Using the default endpoint.";
+    *loaded = imported;
+    return NULL;
+}
+
+bool voice_settings_load(const char *app, Voice_Settings *settings, const char **warning) {
+    if (warning) *warning = NULL;
+    Platform_State *state = platform_state_open(app, NULL, VOICE_SETTINGS_LOCK);
+    if (!state) return false;
+    char *data;
+    size_t size;
+    Voice_Settings loaded = {0};
+    bool ok = platform_state_read(state, VOICE_SETTINGS_FILE, &data, &size, VOICE_SETTINGS_LIMIT);
+    if (ok && data) {
+        ok = parse_settings(data, size, &loaded);
+        free(data);
+    } else if (ok && strcmp(app, AGENT_OFFICE_STATE_DIRECTORY) == 0) {
+        const char *issue = seed_office_settings(state, &loaded);
+        if (warning) *warning = issue;
+    }
+    platform_state_close(state);
+    if (ok) *settings = loaded;
+    return ok;
+}
+
+bool voice_settings_save(const char *app, const Voice_Settings *settings) {
+    if (voice_settings_error(settings)) return false;
+    Platform_State *state = platform_state_open(app, NULL, VOICE_SETTINGS_LOCK);
+    if (!state) return false;
+    bool ok = write_settings(state, settings);
     platform_state_close(state);
     return ok;
 }

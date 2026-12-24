@@ -35,8 +35,9 @@ typedef struct {
 
 const char *voice_settings_error(const Voice_Settings *settings);
 const char *voice_service_unavailable(const Voice_Settings *settings);
-bool voice_settings_load(Voice_Settings *settings);
-bool voice_settings_save(const Voice_Settings *settings);
+/* A warning can accompany usable Office defaults if the Clanker copy failed. */
+bool voice_settings_load(const char *app, Voice_Settings *settings, const char **warning);
+bool voice_settings_save(const char *app, const Voice_Settings *settings);
 Voice_Transcription *voice_transcription_start(const Voice_Settings *settings, const unsigned char *pcm, size_t bytes);
 // Pump once per frame. On completion, clear the request and set reply or return an error.
 const char *voice_transcription_poll(Voice_Transcription **request, Voice_Reply *reply);

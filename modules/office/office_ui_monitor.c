@@ -1,6 +1,7 @@
 #include "office_ui_monitor.h"
 #include "office_cues.h"
 
+#include "../agent/agent_workspace.h"
 #include "../agent/agent_options.h"
 #include "../agent/agent_protocol.h"
 #include "office_theme.h"
@@ -116,7 +117,7 @@ static void report_first(const char *problem) {
 }
 
 static void load_choices(const char *resources) {
-    const char *problem = model_catalog_load(&catalog);
+    const char *problem = model_catalog_load(AGENT_OFFICE_STATE_DIRECTORY, &catalog);
     report_first(problem);
     for (size_t i = 0; i < MODEL_HARNESS_COUNT; ++i)
         unavailable[i] = agent_protocol_unavailable(agent_harnesses[i].id, resources);
@@ -676,7 +677,7 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     }
     boxes[MENU_MODEL] = next_row(&left, "Model", field_height);
     size_t models = model_count();
-    select_box(ui, "Model", form->model < models ? model_label(form->model) : "Add models in the Clanker settings",
+    select_box(ui, "Model", form->model < models ? model_label(form->model) : "Add models in the clock settings",
                boxes[MENU_MODEL], MENU_MODEL, models > 0);
     draw_thinking(ui, next_row(&left, "Thinking", field_height));
 

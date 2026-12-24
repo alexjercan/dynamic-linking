@@ -28,11 +28,11 @@ typedef struct {
     Model_List lists[MODEL_HARNESS_COUNT];
 } Model_Catalog;
 
-// Return an error message on failure. Load seeds the file only if it is absent.
-const char *model_catalog_load(Model_Catalog *catalog);
+// Load seeds an absent file under its state lock. An Office import warning can accompany built-in models.
+const char *model_catalog_load(const char *app, Model_Catalog *catalog);
 // Apply a single change to the latest file under the state lock.
 // A null label removes the ID. An empty label adds it with its ID as the display name.
-const char *model_catalog_change(Model_Catalog *catalog, Model_Harness harness,
+const char *model_catalog_change(const char *app, Model_Catalog *catalog, Model_Harness harness,
                                  const char *id, const char *label);
 
 #endif

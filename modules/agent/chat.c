@@ -238,7 +238,7 @@ static struct {
     size_t existing_harness;
     Editor name_edit, threshold_edit, prompt_edit, preset_name_edit, skill_search_edit;
 } agent_editor;
-static Chat_Settings settings;
+static Chat_Settings settings = {.app = AGENT_STATE_DIRECTORY};
 static struct {
     bool open;
     enum { SETTINGS_HEALTH, SETTINGS_DICTATION, SETTINGS_MODELS } page;
@@ -431,9 +431,9 @@ typedef struct {
 } Model_Info;
 
 static void check_harnesses(void) {
+    chat_settings_check_harnesses(chat_resources, harness_unavailable);
     available_harness_count = 0;
     for (size_t i = 0; i < MODEL_HARNESS_COUNT; ++i) {
-        harness_unavailable[i] = agent_protocol_unavailable(agent_harnesses[i].id, chat_resources);
         if (!harness_unavailable[i]) available_harnesses[available_harness_count++] = i;
     }
 }
@@ -2799,7 +2799,7 @@ static void open_editor(uint32_t namespace_id, const Agent_Summary *agent) {
     load_prompt_templates();
     load_skill_content();
     check_harnesses();
-    settings.models_error = model_catalog_load(&settings.models);
+    settings.models_error = model_catalog_load(settings.app, &settings.models);
     agent_editor.open = true;
     agent_editor.confirm_delete = false;
     agent_editor.skill_picker = false;
@@ -3584,33 +3584,11 @@ static void leave_settings_page(void) {
     }
 }
 
-static void format_quota_period(char *out, size_t cap, int64_t seconds) {
-    enum { MINUTE = 60, HOUR = 60 * MINUTE, DAY = 24 * HOUR, WEEK = 7 * DAY };
-    if (seconds <= 0) snprintf(out, cap, "Usage limit");
-    else if (seconds == WEEK) snprintf(out, cap, "Weekly limit");
-    else if (seconds % DAY == 0) snprintf(out, cap, "%" PRId64 "-day limit", seconds / DAY);
-    else if (seconds % HOUR == 0) snprintf(out, cap, "%" PRId64 "-hour limit", seconds / HOUR);
-    else if (seconds % MINUTE == 0) snprintf(out, cap, "%" PRId64 "-min limit", seconds / MINUTE);
-    else snprintf(out, cap, "%" PRId64 "-sec limit", seconds);
-}
-
-static bool format_quota_reset(char *out, size_t cap, int64_t reset_unix, time_t now) {
-    if (reset_unix <= 0) return false;
-    time_t deadline = (time_t)reset_unix;
-    struct tm reset, today;
-    if ((int64_t)deadline != reset_unix || !localtime_r(&deadline, &reset)) return false;
-    const char *format = "Resets %Y-%m-%d %H:%M";
-    if (now != (time_t)-1 && localtime_r(&now, &today) && reset.tm_year == today.tm_year) {
-        format = reset.tm_yday == today.tm_yday ? "Resets at %H:%M" : "Resets %a, %b %d %H:%M";
-    }
-    return strftime(out, cap, format, &reset) != 0;
-}
-
 static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, time_t now) {
     double percent = quota->percent_used;
     int64_t period = quota->period_seconds, reset = quota->reset_unix;
     char period_label[48], reset_label[96], used[24];
-    if (!quota->label) format_quota_period(period_label, sizeof period_label, period);
+    if (!quota->label) chat_settings_quota_period(period_label, sizeof period_label, period);
     snprintf(used, sizeof used, "%.0f%% used", percent);
     int left_width = width * 46 / 100;
     int used_width = text_width("100% used", SMALL_TEXT_SIZE);
@@ -3618,7 +3596,7 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     int track_width = width - left_width - used_width - 2 * SETTINGS_GAP;
     int cy = y + SMALL_TEXT_SIZE / 2;
     fitted_label(quota->label ? quota->label : period_label, x, cy, left_width, SMALL_TEXT_SIZE, clanker_gruber.text);
-    if (format_quota_reset(reset_label, sizeof reset_label, reset, now)) {
+    if (chat_settings_quota_reset(reset_label, sizeof reset_label, reset, now)) {
         fitted_label(reset_label, x, cy + SMALL_TEXT_SIZE + 4, left_width,
                      SMALL_TEXT_SIZE, clanker_gruber.muted);
     }

@@ -90,15 +90,39 @@ last office.
 
 ## Settings and themes
 
-Click the clock on the wall to open the settings. Click a color theme, or use
-Up and Down. All windows and the desk plates change at once. The chat bubble
-always has the colors of paper. Escape, **X**, or a click outside closes the
-settings. Below **Audio Settings**, click **Sounds** to turn the
+Click the clock on the wall to open the settings. On the **Office** tab,
+click a color theme or use Up and Down. All windows and the desk plates change
+at once. The chat bubble always has the colors of paper. Escape, **X**, or a
+click outside closes the settings. Below **Audio Settings**, click **Sounds** to turn the
 [sounds](#sounds) on or off. They are on at first.
 
 The office saves the theme ID in the file `theme` of its state folder, and `on` or
 `off` in the file `sounds`, so each folder can have its own settings. A bad
 `sounds` file opens the settings with a message, and the sounds are on.
+
+- **Accounts** shows each provider's sign-in state. The usage windows show the
+  percent used and the reset time when the CLI reports them. The checks run
+  while the room updates. Click **Refresh** to check again.
+- **Dictation** shows recorder and microphone health. Enter an HTTP or HTTPS
+  endpoint, an optional model, and the name of the API key environment
+  variable if the service requires one. The default endpoint is
+  `http://127.0.0.1:10301/inference`. **Save** applies the settings and checks
+  the endpoint.
+- **Models** shows the catalog for the selected harness. Enter an optional
+  display name and the model ID, then click **Add model**. **Remove** takes an
+  entry out of the list. Existing agents keep their configured model IDs.
+
+Dictation and model settings apply to all Office rooms. Office saves
+`voice.json` and `models.json` in `$XDG_STATE_HOME/clanker-office` (by default
+`~/.local/state/clanker-office`). The Accounts tab uses the provider CLIs'
+existing credentials and the Office Pi model list.
+
+When Office first opens a room, it copies each missing settings file from
+Clanker if it can read and validate that file. When that file is absent, Office saves its
+built-in defaults. When that file is damaged or unreadable, Office shows a
+warning and uses its defaults for the session. It retries the copy the next time
+it loads that setting. After Office saves its own file, it reads only that file.
+Clanker keeps its original files.
 
 Each file in `assets/office/themes/` is a theme. The file name without `.json` is
 its ID, and `name` is the text in the settings. `colors` needs all keys of
@@ -261,10 +285,10 @@ text. If there is an error or no text, the prompt stays in the field. In an
 answer, Enter goes to the next question. The recording stops without the last text when the window closes,
 at a reload, and when a question opens or ends.
 
-The Office uses the recorder and the speech-to-text service of Clanker. Set the
-service in the [Clanker settings](agent-settings.md#dictation). The Office reads
-the settings at the start of each recording. `office_ui_voice.c` is for all
-windows of the Office. There is one recording at a time.
+Set the speech-to-text service on the **Dictation** tab. The Office reads these
+settings at the start of each recording. All Office windows use
+`office_ui_voice.c` and share one recording at a time. See
+[Settings and themes](#settings-and-themes).
 
 ## Computer
 
@@ -275,8 +299,8 @@ and the chat bubble are never open at the same time.
 
 **Hire.** A free desk opens the hire form. Set the name, who the agent reports to, its look, harness,
 model, thinking level, instructions, skills, the token count for auto-compact,
-and auto-claim of to-dos. The models are those of Clanker, from
-`$XDG_STATE_HOME/clanker/models.json`. A preset replaces the instructions.
+and auto-claim of to-dos. The model list comes from the **Models** tab of the
+clock settings. A preset replaces the instructions.
 See [Skills and prompts](#skills-and-prompts).
 
 **Activity.** The desk of an agent opens this page. It is the full conversation,
@@ -591,6 +615,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 | `test_office_toast` | The popups |
 | `test_office_monitor` | The computer |
 | `test_office_theme` | The themes, the settings, and the names on the desks |
+| `test_office_settings` | The clock tabs, account probes, dictation and model settings, and process cleanup |
 | `test_office_sfx` | The sound player, without a window |
 | `test_office_tools` | The tool cards, the to-do tickets, and the memos in every theme |
 | `test_office_results` | The cards of agents, files, and jobs, the hidden calls, and **Copy** |

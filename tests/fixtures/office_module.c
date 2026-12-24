@@ -1,10 +1,13 @@
 /* Test-only mailbox and state log. The loader still runs the real Office module and its reload hooks. */
 #define clanker_module office_module
 #include "../../modules/office/office.c"
+#include "../../modules/agent/agent_options.h"
 #undef clanker_module
 
 #include "agent_mailbox.h"
 
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
 #include <json-c/json.h>
 #include <rlgl.h>
 
@@ -132,6 +135,46 @@ static const char *screen_color(int x, int y) {
     return color;
 }
 
+static void write_settings_page(json_object *json, const Office_Clock_Info *clock) {
+    const Office_Settings_Info *settings = &clock->settings;
+    const char *names[] = {"Office", "Accounts", "Dictation", "Models"};
+    json_object *tabs = json_object_new_object(), *controls = json_object_new_array();
+    json_object *providers = json_object_new_object();
+    for (Office_Settings_Page i = 0; i < OFFICE_SETTINGS_PAGE_COUNT; ++i)
+        json_object_object_add(tabs, names[i], json_area(settings->tabs[i]));
+    for (size_t i = 0; i < settings->control_count; ++i) {
+        json_object *entry = json_object_new_object();
+        json_object_object_add(entry, "name", json_object_new_string(settings->controls[i].name));
+        json_object_object_add(entry, "area", json_area(settings->controls[i].area));
+        json_object_array_add(controls, entry);
+    }
+    for (Model_Harness i = 0; i < MODEL_HARNESS_COUNT; ++i) {
+        const ConnectionAccount *account = settings->providers[i].account;
+        if (!account) continue;
+        json_object *entry = json_object_new_object(), *quotas = json_object_new_array();
+        json_object_object_add(entry, "status", json_object_new_string(settings->providers[i].status));
+        json_object_object_add(entry, "badge", json_area(settings->providers[i].badge));
+        for (unsigned int q = 0; q < account->quota_count; ++q) {
+            const ConnectionQuota *quota = &account->quotas[q];
+            json_object *window = json_object_new_object();
+            json_object_object_add(window, "percent", json_object_new_double(quota->percent_used));
+            json_object_object_add(window, "period", json_object_new_int64(quota->period_seconds));
+            json_object_object_add(window, "reset", json_object_new_int64(quota->reset_unix));
+            json_object_object_add(window, "area", json_area(settings->providers[i].quotas[q]));
+            json_object_array_add(quotas, window);
+        }
+        json_object_object_add(entry, "quotas", quotas);
+        json_object_object_add(providers, agent_harnesses[i].id, entry);
+    }
+    json_object_object_add(json, "page", json_object_new_string(names[clock->page]));
+    json_object_object_add(json, "tabs", tabs);
+    json_object_object_add(json, "controls", controls);
+    json_object_object_add(json, "accounts", providers);
+    json_object_object_add(json, "notice", json_object_new_string(settings->notice ? settings->notice : ""));
+    json_object_object_add(json, "microphone", json_object_new_string(settings->microphone ? settings->microphone : ""));
+    json_object_object_add(json, "endpoint", json_object_new_string(settings->endpoint ? settings->endpoint : ""));
+}
+
 /* The settings behind the clock, the selected theme, and the names on the desks. */
 static void write_settings(FILE *output) {
     const Office_Clock_Info *clock = office_clock_info();
@@ -151,6 +194,7 @@ static void write_settings(FILE *output) {
     json_object_object_add(json, "sounds", json_object_new_boolean(office_sfx_enabled()));
     json_object_object_add(json, "sounds_row", json_area(clock->sounds));
     json_object_object_add(json, "nameplates", plates);
+    write_settings_page(json, clock);
     fprintf(output, "\"settings\":%s,", json_object_to_json_string(json));
     json_object_put(json);
 }
@@ -289,6 +333,7 @@ static void write_sim(void) {
 
 static void test_update(float delta_seconds) {
     office_module()->update(delta_seconds * TEST_SPEED);
+    if (IsKeyPressed(KEY_F12)) glfwSetWindowShouldClose(glfwGetCurrentContext(), GLFW_TRUE);
     if (!state) return;
     pump_test_request(state->spaces);
     write_sim();

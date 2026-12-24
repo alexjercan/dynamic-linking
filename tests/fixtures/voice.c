@@ -11,8 +11,8 @@ bool test_voice_configure(const char *url, const char *model, const char *key_en
     snprintf(config.url, sizeof config.url, "%s", url);
     snprintf(config.model, sizeof config.model, "%s", model);
     snprintf(config.key_env, sizeof config.key_env, "%s", key_env);
-    return !voice_settings_error(&config) && voice_settings_save(&config) &&
-           voice_settings_load(&settings.speech);
+    return !voice_settings_error(&config) && voice_settings_save(settings.app, &config) &&
+           voice_settings_load(settings.app, &settings.speech, NULL);
 }
 
 const char *test_voice_capture_error(void) {
@@ -20,7 +20,7 @@ const char *test_voice_capture_error(void) {
 }
 
 void test_voice_health_refresh(void) {
-    settings.speech_read = voice_settings_load(&settings.speech);
+    settings.speech_read = voice_settings_load(settings.app, &settings.speech, NULL);
     chat_settings_refresh_voice(&settings);
 }
 

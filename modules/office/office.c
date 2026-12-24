@@ -562,7 +562,7 @@ static void handle_mouse(const Office_UI *ui, Office_View view) {
     // A click that closes the bubble does nothing else.
     if (!open && worker == NULL && prop != NULL) {
         if (prop->kind == OFFICE_DESK) open_monitor(folder, (uint32_t)prop->number);
-        if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL);
+        if (prop->kind == OFFICE_CLOCK) office_clock_open(NULL, OFFICE_RESOURCES);
         if (prop->kind == OFFICE_COFFEE_TABLE) office_coffee_open(draw_portrait);
         if (prop->kind == OFFICE_DOOR) office_folder_open(open_path(), true);
         if (prop->kind == OFFICE_WATER_DISPENSER) office_cues_play(OFFICE_SFX_water_glug);
@@ -710,8 +710,9 @@ static void update_office(float delta_seconds) {
     }
     if (!restored_settings) {
         restored_settings = true;
+        office_settings_load();
         const char *problem = office_clock_restore(state->spaces);
-        if (problem != NULL) office_clock_open(problem);
+        if (problem != NULL) office_clock_open(problem, OFFICE_RESOURCES);
     }
     draw_ground(view);
     draw_lights(view);
@@ -734,6 +735,7 @@ static void update_office(float delta_seconds) {
 
 static void update(float delta_seconds) {
     chat_input_begin_frame();
+    office_settings_poll();
     update_office(delta_seconds);
     office_cues_windows((Office_Cues_Windows){
         .desk = office_monitor_desk(), .bubble = office_bubble_agent(), .clock = office_clock_is_open(),
@@ -742,6 +744,7 @@ static void update(float delta_seconds) {
 }
 
 static void *reload_state(uint32_t *version) {
+    office_clock_close();
     if (state != NULL) {
         state->bubble_agent = office_bubble_agent();
         office_bubble_save(state->spaces);

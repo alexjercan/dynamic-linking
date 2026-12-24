@@ -190,11 +190,13 @@ def test_all_hands(office, ids, clients):
 
 def test_dictation(office, ids, service):
     """The microphone writes into the message. Closing the window stops it."""
+    path = Path(office.env["XDG_STATE_HOME"]) / "clanker-office/voice.json"
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps({"url": "", "model": "", "keyEnv": ""}))
+    path.chmod(0o600)
     open_prop(office, TABLE, NAME)
     press(office, "Mic")
-    shown(office, "missing speech-to-text service", lambda state: "Dictation in the Clanker settings" in state["notice"])
-    path = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
-    path.parent.mkdir(mode=0o700, exist_ok=True)
+    shown(office, "missing speech-to-text service", lambda state: "Open the clock settings and select Dictation." in state["notice"])
     path.write_text(json.dumps(service))
     path.chmod(0o600)
     press(office, "Mic")

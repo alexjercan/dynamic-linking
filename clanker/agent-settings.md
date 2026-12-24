@@ -26,6 +26,10 @@ Usage limits are shown separately from health. Install a missing CLI and reopen
 Settings or the agent editor to check again. Saved agents keep their history and
 configuration if their CLI is missing.
 
+Office uses the same provider CLIs. It keeps its own dictation settings and
+model catalog in the `clanker-office` state directory. See
+[Office settings and themes](office.md#settings-and-themes).
+
 ## Pick up to-dos when idle
 
 When a running agent is idle, Clanker starts the oldest pending to-do with no

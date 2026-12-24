@@ -307,7 +307,7 @@ def test_desks(office, boss, team):
 
 
 @contextmanager
-def office_window():
+def office_window(setup=None):
     """A private display, folder, and state. Yields a function that opens the office."""
     with chat_window() as (work, display, state_home):
         for folder in ("modules/office", "assets/office"):
@@ -320,6 +320,8 @@ def office_window():
             "PATH": f"{work / 'fake-bin'}:{os.environ['PATH']}",
         }
         env.pop("WAYLAND_DISPLAY", None)
+        if setup:
+            setup(work, env)
         register = subprocess.check_output(["make", "-s", "office-register"], cwd=work, text=True)
         register = register.replace("register modules/office/office.c ", f"register {MODULE} modules/office/office.c ")
         log = work / "office.log"
@@ -334,8 +336,11 @@ def office_window():
                     send(app, register)
                     wait_for(app, log, "OFFICE: Loaded")
                     yield Office(app, log, work / "build", env)
-                    send(app, f"unregister {MODULE}\n")
-                    wait_for(app, log, f"{MODULE}: Unregistered")
+                    if app.poll() is None:
+                        send(app, f"unregister {MODULE}\n")
+                        wait_for(app, log, f"{MODULE}: Unregistered")
+                    else:
+                        assert app.returncode == 0
                 except AssertionError as error:
                     error.add_note(log.read_text(errors="replace")[-6000:])
                     raise

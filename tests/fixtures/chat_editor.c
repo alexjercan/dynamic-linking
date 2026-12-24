@@ -566,7 +566,7 @@ static void test_settings_health(void) {
     Rectangle box = {0, 0, 600, 0};
     int with_quota = layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL);
     char reset[96];
-    assert(format_quota_reset(reset, sizeof reset, account.quotas[0].reset_unix, (time_t)account.quotas[0].reset_unix));
+    assert(chat_settings_quota_reset(reset, sizeof reset, account.quotas[0].reset_unix, (time_t)account.quotas[0].reset_unix));
     assert(!strncmp(reset, "Resets at ", sizeof "Resets at " - 1));
     account.quota_count = 0;
     assert(with_quota - layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL)
@@ -619,19 +619,19 @@ static void write_model_file(const char *json) {
 static void test_voice_settings_json(void) {
     Voice_Settings saved = {.url = "http://localhost/inference"};
     Voice_Settings loaded = {0};
-    assert(voice_settings_save(&saved));
-    assert(voice_settings_load(&loaded) && !strcmp(loaded.url, saved.url));
+    assert(voice_settings_save(settings.app, &saved));
+    assert(voice_settings_load(settings.app, &loaded, NULL) && !strcmp(loaded.url, saved.url));
 
     Platform_State *state = platform_state_open("clanker", NULL, "voice.lock");
     assert(state);
     const char malformed[] = "{\"url\":\"http://localhost/changed\",\"model\":\"\",\"keyEnv\":\"\"}\0trailing";
     assert(platform_state_replace(state, "voice.json", "voice.test.tmp", malformed, sizeof malformed - 1));
     platform_state_close(state);
-    assert(!voice_settings_load(&loaded) && !strcmp(loaded.url, saved.url));
+    assert(!voice_settings_load(settings.app, &loaded, NULL) && !strcmp(loaded.url, saved.url));
 }
 
 static void test_model_settings(void) {
-    settings.models_error = model_catalog_load(&settings.models);
+    settings.models_error = model_catalog_load(settings.app, &settings.models);
     assert(!chat_settings_models_health(&settings).issue);
     assert(settings.models.lists[MODEL_HARNESS_CODEX].count == 2);
     assert(settings.models.lists[MODEL_HARNESS_PI].count == 1);
@@ -656,9 +656,9 @@ static void test_model_settings(void) {
     select_harness(MODEL_HARNESS_COPILOT);
     assert(!strcmp(model_option(0).id, "auto"));
     assert(!strcmp(agent_harnesses[MODEL_HARNESS_COPILOT].levels[agent_editor.thinking], AGENT_THINKING_DEFAULT));
-    assert(!model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", ""));
-    assert(model_catalog_change(&settings.models, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
-    assert(model_catalog_change(&settings.models, MODEL_HARNESS_PI, "missing-provider", ""));
+    assert(!model_catalog_change(settings.app, &settings.models, MODEL_HARNESS_AGY, "custom-agy", ""));
+    assert(model_catalog_change(settings.app, &settings.models, MODEL_HARNESS_AGY, "custom-agy", "Duplicate"));
+    assert(model_catalog_change(settings.app, &settings.models, MODEL_HARNESS_PI, "missing-provider", ""));
     agent_editor.harness = MODEL_HARNESS_AGY;
     assert(model_count() == 2 && !strcmp(model_option(1).label, "custom-agy"));
     close_editor();
@@ -682,19 +682,95 @@ static void test_model_settings(void) {
     close_editor();
 
     write_model_file("{\"codex\":[{\"id\":\"bad id\"}]}");
-    settings.models_error = model_catalog_load(&settings.models);
+    settings.models_error = model_catalog_load(settings.app, &settings.models);
     assert(chat_settings_models_health(&settings).issue && strstr(chat_settings_models_health(&settings).issue, MODEL_CATALOG_FILE));
     assert(!chat_settings_models_health(&settings).checking);
     assert(!settings.models.lists[MODEL_HARNESS_CODEX].count);
-    assert(model_catalog_change(&settings.models, MODEL_HARNESS_CODEX, "valid-model", ""));
-    assert(model_catalog_load(&settings.models));
+    assert(model_catalog_change(settings.app, &settings.models, MODEL_HARNESS_CODEX, "valid-model", ""));
+    assert(model_catalog_load(settings.app, &settings.models));
     const char malformed[] = "{}\0trailing";
     write_model_file_bytes(malformed, sizeof malformed - 1);
-    assert(model_catalog_load(&settings.models));
+    assert(model_catalog_load(settings.app, &settings.models));
     write_model_file("{} \r\n\t");
-    settings.models_error = model_catalog_load(&settings.models);
+    settings.models_error = model_catalog_load(settings.app, &settings.models);
     assert(!chat_settings_models_health(&settings).issue);
     connections_destroy(&settings.accounts);
+}
+
+static void write_clanker_setting(const char *file, const char *json) {
+    Platform_State *state = platform_state_open(AGENT_STATE_DIRECTORY, NULL, NULL);
+    assert(state);
+    assert(platform_state_replace(state, file, "settings.test.tmp", json, strlen(json)));
+    platform_state_close(state);
+}
+
+static void assert_office_setting_absent(const char *file) {
+    Platform_State *state = platform_state_open(AGENT_OFFICE_STATE_DIRECTORY, NULL, NULL);
+    assert(state);
+    char *text;
+    size_t size;
+    assert(platform_state_read(state, file, &text, &size, 1024) && !text);
+    platform_state_close(state);
+}
+
+static void test_office_settings_seed(const char *base) {
+    const char *office = AGENT_OFFICE_STATE_DIRECTORY, *voice_file = "voice.json";
+    const char *default_url = "http://127.0.0.1:10301/inference";
+    const char *imported_model = "{\"codex\":[{\"id\":\"copy-model\",\"label\":\"Copied\"}]}";
+    const char *changed_model = "{\"codex\":[{\"id\":\"new-source-model\"}]}";
+    const char *imported_voice = "{\"url\":\"http://localhost/source\",\"model\":\"first\",\"keyEnv\":\"TEST_KEY\"}";
+    const char *changed_voice = "{\"url\":\"http://localhost/new-source\",\"model\":\"second\",\"keyEnv\":\"\"}";
+    char clean[PATH_MAX], copy[PATH_MAX];
+    assert(snprintf(clean, sizeof clean, "%s/office-defaults-XXXXXX", base) < (int)sizeof clean);
+    assert(snprintf(copy, sizeof copy, "%s/office-import-XXXXXX", base) < (int)sizeof copy);
+    assert(mkdtemp(clean) && mkdtemp(copy));
+
+    Voice_Settings voice = {0};
+    const char *warning;
+    Model_Catalog models = {0};
+    assert(setenv("XDG_STATE_HOME", clean, 1) == 0);
+    assert(!model_catalog_load(office, &models) && models.lists[MODEL_HARNESS_CODEX].count == 2);
+    assert(voice_settings_load(office, &voice, &warning) && !warning && !strcmp(voice.url, default_url));
+    write_clanker_setting(voice_file, imported_voice);
+    write_clanker_setting(MODEL_CATALOG_FILE, imported_model);
+    assert(!model_catalog_load(office, &models) && models.lists[MODEL_HARNESS_CODEX].count == 2);
+    assert(voice_settings_load(office, &voice, &warning) && !warning && !strcmp(voice.url, default_url));
+
+    assert(setenv("XDG_STATE_HOME", copy, 1) == 0);
+    write_clanker_setting(voice_file, "{");
+    write_clanker_setting(MODEL_CATALOG_FILE, "{");
+    assert(model_catalog_load(office, &models) && models.lists[MODEL_HARNESS_CODEX].count == 2);
+    assert(voice_settings_load(office, &voice, &warning) && warning && !strcmp(voice.url, default_url));
+    assert_office_setting_absent(voice_file);
+    assert_office_setting_absent(MODEL_CATALOG_FILE);
+
+    // Repair just the model catalog. Dictation must still be able to import later.
+    write_clanker_setting(MODEL_CATALOG_FILE, imported_model);
+    assert(!model_catalog_load(office, &models));
+    assert(models.lists[MODEL_HARNESS_CODEX].count == 1);
+    assert(!strcmp(models.lists[MODEL_HARNESS_CODEX].items[0].id, "copy-model"));
+    assert(!strcmp(models.lists[MODEL_HARNESS_CODEX].items[0].label, "Copied"));
+    assert_office_setting_absent(voice_file);
+    write_clanker_setting(voice_file, imported_voice);
+    assert(voice_settings_load(office, &voice, &warning) && !warning);
+    assert(!strcmp(voice.url, "http://localhost/source") && !strcmp(voice.model, "first") &&
+           !strcmp(voice.key_env, "TEST_KEY"));
+
+    write_clanker_setting(voice_file, changed_voice);
+    write_clanker_setting(MODEL_CATALOG_FILE, changed_model);
+    assert(voice_settings_load(office, &voice, &warning) && !warning && !strcmp(voice.url, "http://localhost/source"));
+    assert(!model_catalog_load(office, &models));
+    assert(!strcmp(models.lists[MODEL_HARNESS_CODEX].items[0].id, "copy-model"));
+    assert(!model_catalog_change(office, &models, MODEL_HARNESS_CODEX, "copy-model", NULL));
+    voice.url[0] = 0;
+    assert(voice_settings_save(office, &voice));
+    assert(voice_settings_load(office, &voice, &warning) && !warning && !voice.url[0]);
+    assert(!model_catalog_load(office, &models) && !models.lists[MODEL_HARNESS_CODEX].count);
+    assert(voice_settings_load(AGENT_STATE_DIRECTORY, &voice, &warning) && !warning &&
+           !strcmp(voice.url, "http://localhost/new-source"));
+    assert(!model_catalog_load(AGENT_STATE_DIRECTORY, &models));
+    assert(!strcmp(models.lists[MODEL_HARNESS_CODEX].items[0].id, "new-source-model"));
+    assert(setenv("XDG_STATE_HOME", base, 1) == 0);
 }
 
 static void test_provider_errors(void) {
@@ -1556,6 +1632,7 @@ int main(int argc, char **argv) {
     test_agy_health(argv[1]);
     test_model_settings();
     test_voice_settings_json();
+    test_office_settings_seed(argv[1]);
     test_provider_errors();
     test_folder_paths();
     puts("PASS: chat editor, question shortcuts, dictation, Markdown layout and copy, scrolling, status, and actions");

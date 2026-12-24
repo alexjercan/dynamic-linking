@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define APP_STATE_DIRECTORY "clanker"
 #define WORKSPACE_KEY_SIZE (2 * SHA256_DIGEST_LENGTH + 1)
 #define WORKSPACE_LOCK "agents.lock"
 #define WORKSPACE_STATE "agents.json"
@@ -17,6 +16,14 @@
 #define CATALOG_LOCK "namespaces.lock"
 #define CATALOG_STATE "namespaces.json"
 #define CATALOG_TEMP "namespaces.tmp"
+
+bool agent_read_clanker_setting(const char *file, char **data, size_t *size, size_t limit) {
+    Platform_State *state = platform_state_open(AGENT_STATE_DIRECTORY, NULL, NULL);
+    if (!state) return false;
+    bool ok = platform_state_read(state, file, data, size, limit);
+    platform_state_close(state);
+    return ok;
+}
 
 static bool workspace_key(const char *cwd, char key[WORKSPACE_KEY_SIZE]) {
     static const char hex[] = "0123456789abcdef";
@@ -40,7 +47,7 @@ static bool open_folder(Agent_Workspace *workspace, const char *app, const char 
 }
 
 bool agent_workspace_open(Agent_Workspace *workspace, const char *cwd) {
-    return open_folder(workspace, APP_STATE_DIRECTORY, cwd, WORKSPACE_LOCK);
+    return open_folder(workspace, AGENT_STATE_DIRECTORY, cwd, WORKSPACE_LOCK);
 }
 
 bool agent_office_workspace_open(Agent_Workspace *workspace, const char *cwd) {
@@ -52,12 +59,12 @@ bool agent_office_workspace_view(Agent_Workspace *workspace, const char *cwd) {
 }
 
 bool agent_overseer_workspace_open(Agent_Workspace *workspace, char *cwd, size_t capacity) {
-    *workspace = (Agent_Workspace){.state = platform_state_open(APP_STATE_DIRECTORY, OVERSEER_KEY, WORKSPACE_LOCK)};
+    *workspace = (Agent_Workspace){.state = platform_state_open(AGENT_STATE_DIRECTORY, OVERSEER_KEY, WORKSPACE_LOCK)};
     return workspace->state && platform_state_directory(workspace->state, OVERSEER_CWD, cwd, capacity);
 }
 
 bool agent_namespace_catalog_open(Agent_Workspace *workspace) {
-    *workspace = (Agent_Workspace){.state = platform_state_open(APP_STATE_DIRECTORY, NULL, CATALOG_LOCK), .catalog = true};
+    *workspace = (Agent_Workspace){.state = platform_state_open(AGENT_STATE_DIRECTORY, NULL, CATALOG_LOCK), .catalog = true};
     return workspace->state != NULL;
 }
 
