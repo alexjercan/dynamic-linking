@@ -180,11 +180,12 @@ typedef struct {
 } Transcript_Row;
 typedef struct { size_t byte, end, anchor, caret; bool dragging; } Message_Selection;
 static Message_Selection message_selection;
-typedef struct { size_t byte; int selected, scroll; } File_Row_State;
+typedef struct { int offset; Scroll_Drag drag; } File_Scroll;
+typedef struct { size_t byte; int selected; File_Scroll scroll; } File_Row_State;
 static Aids_Array file_states = {.item_size = sizeof(File_Row_State)};
 static Aids_Array file_scroll_areas = {.item_size = sizeof(Rectangle)};
 static char enlarged_file[PATH_MAX];
-static int enlarged_file_scroll;
+static File_Scroll enlarged_file_scroll;
 
 static void close_enlarged_file(void);
 static struct { char text[PATH_MAX]; int x, y; } file_tip;
@@ -321,13 +322,13 @@ static bool sidebar_open = true;
 static int sidebar_top;
 static struct {
     int offset;
-    float grab;
-    bool detached, dragging, over_resume;
+    Scroll_Drag drag;
+    bool detached, over_resume;
 } transcript_scroll;
 
 static void follow_transcript(void) {
     transcript_scroll.offset = 0;
-    transcript_scroll.detached = transcript_scroll.dragging = false;
+    transcript_scroll.detached = transcript_scroll.drag.active = false;
 }
 
 static bool all_tools_open;
@@ -1189,7 +1190,7 @@ static File_Row_State *toggle_file_chip(size_t byte, int index) {
     File_Row_State *state = file_row_state(byte, true);
     if (state) {
         state->selected = state->selected == index ? -1 : index;
-        state->scroll = 0;
+        state->scroll = (File_Scroll){0};
         if (byte < transcript_dirty_at) transcript_dirty_at = byte;
     }
     return state;
@@ -1398,7 +1399,12 @@ static int file_text_layout(Chat_File *file, int width) {
     return file->text_rows;
 }
 
-static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, int *scroll) {
+/* content_height and the track are in pixels. */
+static Rectangle chat_thumb(Rectangle track, int content_height, int offset, int max_offset) {
+    return scroll_thumb(track, track.height, content_height, offset, max_offset, ui(TRANSCRIPT_THUMB_MIN));
+}
+
+static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, File_Scroll *scroll) {
     int size = CHAT_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
     int cell = editing.cell_width;
     int visible = clamp(((int)box.height - 2 * pad) / line, 1, INT_MAX);
@@ -1409,14 +1415,27 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
         return;
     }
     int max_scroll = clamp(count - visible, 0, INT_MAX);
+    // The text leaves this space free on the right.
+    Rectangle gutter = {box.x + box.width - 2 * pad, box.y, 2 * pad, box.height};
+    Rectangle track = gutter;
+    track.width = ui(TRANSCRIPT_SCROLLBAR_WIDTH);
+    track.x += (gutter.width - track.width) / 2;
+    int minimum = ui(TRANSCRIPT_THUMB_MIN);
+    bool scrolling = false;
     if (scroll && max_scroll) {
         Rectangle visible_box = box;
         if (visible_box.y < top) { visible_box.height -= top - visible_box.y; visible_box.y = top; }
         if (visible_box.y + visible_box.height > bottom) visible_box.height = bottom - visible_box.y;
         if (!enlarged_file[0] && visible_box.height > 0) (void)aids_array_append(&file_scroll_areas, &visible_box);
-        if (file_hover(box, top, bottom, enabled)) *scroll -= (int)(ui_mouse_wheel() * 3);
-    }
-    int offset = scroll ? (*scroll = clamp(*scroll, 0, max_scroll)) : 0;
+        if (file_hover(box, top, bottom, enabled)) scroll->offset -= (int)(ui_mouse_wheel() * 3);
+        scroll->offset = clamp(scroll->offset, 0, max_scroll);
+        scrolling = file_hover(gutter, top, bottom, enabled);
+        if (enabled) scrolling |= scroll_drag(&scroll->drag, track, scroll_thumb(track, visible, count, scroll->offset, max_scroll, minimum),
+                                              scrolling, &scroll->offset, max_scroll);
+        else scroll->drag.active = false;
+        over_control |= scrolling;
+    } else if (scroll) *scroll = (File_Scroll){0};
+    int offset = scroll ? scroll->offset : 0;
     const Markdown_Glyph *glyphs = (const Markdown_Glyph *)file->glyphs.items;
     size_t lo = 0, hi = file->glyphs.count;
     while (lo < hi) {
@@ -1449,9 +1468,9 @@ static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, 
         if (g.style & MARKDOWN_STRIKE) DrawRectangle(x, y + size / 2, cell, 1, ink);
     }
     if (max_scroll) {
-        int h = clamp((int)box.height * visible / count, 4, (int)box.height);
-        int y = (int)box.y + ((int)box.height - h) * offset / max_scroll;
-        DrawRectangle((int)(box.x + box.width) - 4, y, 2, h, clanker_gruber.muted);
+        DrawRectangleRec(track, clanker_gruber.panel);
+        DrawRectangleRec(scroll_thumb(track, visible, count, offset, max_scroll, minimum),
+                         scrolling ? clanker_gruber.muted : clanker_gruber.border);
     }
 }
 
@@ -1467,14 +1486,14 @@ static void enlarge_file(const char *path) {
         return;
     }
     memcpy(enlarged_file, file.str, file.len + 1);
-    enlarged_file_scroll = 0;
+    enlarged_file_scroll = (File_Scroll){0};
     if (chat_file_type(path) == FILE_VIDEO) chat_video_open(path);
 }
 
 static void draw_file_video(const char *path, Rectangle box, int top, int bottom, bool enabled, bool enlarged);
 
 static int layout_file_preview(const char *path, int x, int y, int width, int max_height, int top, int bottom,
-                               bool draw, bool enabled, bool enlarged, int *scroll) {
+                               bool draw, bool enabled, bool enlarged, File_Scroll *scroll) {
     Chat_File *file = chat_file_find(path);
     Chat_File_Type type = chat_file_type(path);
     int header = ui(FILE_HEADER_HEIGHT);
@@ -1544,8 +1563,10 @@ static int layout_file_row(struct json_object *paths, bool inline_preview, size_
     size_t count = json_object_array_length(paths);
     int selected = inline_preview ? 0 : state ? state->selected : -1;
     int x = chat_margin, right = x + chat_width, dy = 0;
-    bool enabled = draw && !chat_modal_open() && !transcript_scroll.over_resume &&
-                   (sidebar_open || !CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle()));
+    bool covered = transcript_scroll.over_resume ||
+                   (!sidebar_open && CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle()));
+    // A drag of the scrollbar continues below the controls that cover the chat.
+    bool enabled = draw && !chat_modal_open() && (!covered || (state && state->scroll.drag.active));
     if (!inline_preview) {
         for (size_t i = 0; i < count; ++i) {
             const char *path = file_reference(paths, i);
@@ -2017,17 +2038,6 @@ static void draw_tool_group(const Transcript_Row *row, const char *transcript_te
     }
 }
 
-static Rectangle scroll_thumb(Rectangle track, int content_height, int offset, int max_offset) {
-    Rectangle thumb = track;
-    float height = track.height * track.height / content_height;
-    float minimum = ui(TRANSCRIPT_THUMB_MIN);
-    // Leave room to drag, even when the viewport is very short.
-    if (minimum > track.height / 2) minimum = track.height / 2;
-    thumb.height = height < minimum ? minimum : height;
-    thumb.y += (track.height - thumb.height) * offset / max_offset;
-    return thumb;
-}
-
 static void set_transcript_offset(int offset, int max_offset) {
     transcript_scroll.offset = clamp(offset, 0, max_offset);
     transcript_scroll.detached = transcript_scroll.offset < max_offset;
@@ -2038,8 +2048,10 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     int max_offset = content_height > (int)area.height ? content_height - (int)area.height : 0;
     if (!max_offset) { follow_transcript(); return false; }
     transcript_scroll.offset = transcript_scroll.detached ? clamp(transcript_scroll.offset, 0, max_offset) : max_offset;
-    if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) transcript_scroll.dragging = false;
-    if (!enabled) return false;
+    if (!enabled) {
+        transcript_scroll.drag.active = false;
+        return false;
+    }
 
     Vector2 mouse = ui_mouse_position();
     bool hover = CheckCollisionPointRec(mouse, gutter);
@@ -2051,18 +2063,11 @@ static bool update_transcript_scroll(Rectangle area, Rectangle gutter, Rectangle
     if (editor_key_step(KEY_PAGE_UP)) set_transcript_offset(transcript_scroll.offset - (int)area.height, max_offset);
     if (editor_key_step(KEY_PAGE_DOWN)) set_transcript_offset(transcript_scroll.offset + (int)area.height, max_offset);
 
-    Rectangle thumb = scroll_thumb(track, content_height, transcript_scroll.offset, max_offset);
-    if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
-        transcript_scroll.dragging = true;
-        transcript_scroll.grab = mouse.y >= thumb.y && mouse.y < thumb.y + thumb.height ?
-                                 mouse.y - thumb.y : thumb.height / 2;
-    }
-    if (transcript_scroll.dragging) {
-        float fraction = (mouse.y - track.y - transcript_scroll.grab) / (track.height - thumb.height);
-        int offset = fraction <= 0 ? 0 : fraction >= 1 ? max_offset : (int)(fraction * max_offset + 0.5f);
-        set_transcript_offset(offset, max_offset);
-    }
-    return hover || transcript_scroll.dragging;
+    Rectangle thumb = chat_thumb(track, content_height, transcript_scroll.offset, max_offset);
+    int offset = transcript_scroll.offset;
+    bool dragging = scroll_drag(&transcript_scroll.drag, track, thumb, hover, &offset, max_offset);
+    if (dragging) set_transcript_offset(offset, max_offset);
+    return hover || dragging;
 }
 
 static Rectangle transcript_resume_button(Rectangle area) {
@@ -2074,7 +2079,7 @@ static Rectangle transcript_resume_button(Rectangle area) {
 }
 
 static bool resume_transcript_on_click(Rectangle button, int max_offset, bool enabled) {
-    if (!enabled || transcript_scroll.dragging || !button.width || !CheckCollisionPointRec(ui_mouse_position(), button))
+    if (!enabled || transcript_scroll.drag.active || !button.width || !CheckCollisionPointRec(ui_mouse_position(), button))
         return false;
     if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) set_transcript_offset(max_offset, max_offset);
     return true;
@@ -2345,7 +2350,7 @@ static void draw_transcript(int top, int bottom) {
     bool empty = !transcript.items.count || !*text;
     if (bottom <= top || empty) {
         if (empty) trim_transcript_rows(0);
-        transcript_scroll.dragging = false;
+        transcript_scroll.drag.active = false;
         message_selection.dragging = false;
         return;
     }
@@ -2363,7 +2368,7 @@ static void draw_transcript(int top, int bottom) {
                        ui(TRANSCRIPT_SCROLLBAR_WIDTH), area.height};
     bool under_toggle = !sidebar_open && CheckCollisionPointRec(ui_mouse_position(), sidebar_toggle());
     bool active = update_transcript_scroll(area, gutter, track, transcript_height,
-                                           !modal && (!under_toggle || transcript_scroll.dragging));
+                                           !modal && (!under_toggle || transcript_scroll.drag.active));
     Rectangle resume = transcript_resume_button(area);
     transcript_scroll.over_resume = resume_transcript_on_click(resume, transcript_height - (bottom - top), !modal);
     over_control |= active || transcript_scroll.over_resume;
@@ -2403,7 +2408,7 @@ static void draw_transcript(int top, int bottom) {
     EndScissorMode();
     if (transcript_height > bottom - top) {
         DrawRectangleRec(track, clanker_gruber.panel);
-        DrawRectangleRec(scroll_thumb(track, transcript_height, transcript_scroll.offset, transcript_height - (bottom - top)),
+        DrawRectangleRec(chat_thumb(track, transcript_height, transcript_scroll.offset, transcript_height - (bottom - top)),
                          active ? clanker_gruber.muted : clanker_gruber.border);
     }
 }
@@ -5522,7 +5527,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
                 layout_tool_details_rows(row->text, false, detail_y - row->details->scroll, top, end, true, &row->wrapped);
                 if (row->full_height > row->height) {
                     Rectangle track = {x + width - TOOL_ROW_PAD - JOB_SCROLL_WIDTH, detail_y, JOB_SCROLL_WIDTH, row->height};
-                    DrawRectangleRec(scroll_thumb(track, row->full_height, row->details->scroll,
+                    DrawRectangleRec(chat_thumb(track, row->full_height, row->details->scroll,
                                                        row->full_height - row->height), tool_rule);
                 }
                 EndScissorMode();
@@ -5532,7 +5537,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     }
     if (scrolling) {
         Rectangle track = {x + width - JOB_SCROLL_WIDTH, body_top, JOB_SCROLL_WIDTH, panel->body_height};
-        DrawRectangleRec(scroll_thumb(track, panel->content_height, prefs->scroll,
+        DrawRectangleRec(chat_thumb(track, panel->content_height, prefs->scroll,
                                            panel->content_height - panel->body_height), tool_rule);
     }
     EndScissorMode();

@@ -35,11 +35,17 @@ typedef struct {
 } Text_Buffer;
 
 typedef struct {
+    bool active;
+    float grab;  // From the top of the thumb to the pointer.
+} Scroll_Drag;
+
+typedef struct {
     size_t caret, anchor;
     int top, left, columns;
     bool focused, dragging, row_end;
     float highlight;
     double blink_start;
+    Scroll_Drag scroll;
 } Editor;
 
 typedef struct { size_t start, end; } Text_Row;
@@ -61,6 +67,13 @@ static inline Aids_String_Slice builder_slice(const Aids_String_Builder *text) {
     return aids_string_slice_from_parts((const unsigned char *)builder_text(text),
                                         text->items.count ? text->items.count - 1 : 0);
 }
+
+/* The thumb of a vertical scrollbar. content and visible have the same unit, and so do offset and max_offset. */
+Rectangle scroll_thumb(Rectangle track, float visible, float content, int offset, int max_offset, float minimum);
+/* Move offset with the left button. A press on the thumb keeps the pointer at the same place of the thumb.
+ * A press on another part of the track moves the thumb there first. The drag lasts until the button is up.
+ * hover is true if a press here is for the scrollbar. Returns true during a drag. */
+bool scroll_drag(Scroll_Drag *drag, Rectangle track, Rectangle thumb, bool hover, int *offset, int max_offset);
 
 const char *editor_buffer_text(Text_Buffer field);
 void editor_clear_text(Editor_Context *context, Aids_String_Builder *text);

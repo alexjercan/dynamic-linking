@@ -2,6 +2,7 @@
 #include "../../src/ui.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -359,6 +360,36 @@ static bool edit_keys(Editor_Context *context, Editor *e, Text_Buffer field, con
     return changed;
 }
 
+Rectangle scroll_thumb(Rectangle track, float visible, float content, int offset, int max_offset, float minimum) {
+    Rectangle thumb = track;
+    // Leave room to drag, even when the view is very short.
+    if (minimum > track.height / 2) minimum = track.height / 2;
+    thumb.height = fmaxf(track.height * visible / content, minimum);
+    thumb.y += (track.height - thumb.height) * offset / max_offset;
+    return thumb;
+}
+
+bool scroll_drag(Scroll_Drag *drag, Rectangle track, Rectangle thumb, bool hover, int *offset, int max_offset) {
+    float y = ui_mouse_position().y;
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) drag->active = false;
+    if (ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
+        drag->active = hover;
+        drag->grab = y >= thumb.y && y < thumb.y + thumb.height ? y - thumb.y : thumb.height / 2;
+    }
+    if (!drag->active) return false;
+    float fraction = (y - track.y - drag->grab) / (track.height - thumb.height);
+    *offset = fraction <= 0 ? 0 : fraction >= 1 ? max_offset : (int)(fraction * max_offset + 0.5f);
+    return true;
+}
+
+static Rectangle editor_track(const Text_Layout *l) {
+    return (Rectangle){l->rect.x, l->rect.y + 2, l->rect.width, l->rect.height - 4};
+}
+
+static Rectangle editor_thumb(const Editor_Context *context, const Editor *e, const Text_Layout *l) {
+    return scroll_thumb(editor_track(l), l->visible, l->count, e->top, l->count - l->visible, context->cell_width);
+}
+
 void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_Layout *l,
                    int y, int width, bool enabled, bool multiline, const FilePathList *dropped) {
     const char *text = editor_buffer_text(field);
@@ -370,12 +401,19 @@ void editor_update(Editor_Context *context, Editor *e, Text_Buffer field, Text_L
     bool hover = enabled && CheckCollisionPointRec(mouse, l->rect) &&
                  (!context->clip || CheckCollisionPointRec(mouse, *context->clip));
     bool pressed = ui_mouse_pressed(MOUSE_BUTTON_LEFT);
-    if (pressed) e->focused = e->dragging = hover;
+    bool scrolls = enabled && multiline && l->count > l->visible;
+    // The bar is thin, so the last cell of each row takes the press.
+    bool over_bar = scrolls && hover && mouse.x >= l->rect.x + l->rect.width - context->cell_width;
+    if (pressed) e->focused = hover;
+    if (pressed) e->dragging = hover && !over_bar;
     if (!enabled || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) e->dragging = false;
     int old_caret_row = editor_caret_row(l, e);
     int max_top = l->count - l->visible;
     float wheel = hover && multiline && !context->suppress_wheel ? ui_mouse_wheel() : 0;
     if (wheel) e->top += wheel > 0 ? -1 : 1;
+    e->top = editor_clamp(e->top, 0, max_top);
+    if (scrolls) scroll_drag(&e->scroll, editor_track(l), editor_thumb(context, e, l), over_bar, &e->top, max_top);
+    else e->scroll.active = false;
     if (e->dragging && !pressed) {
         if (mouse.y < l->rect.y) --e->top;
         if (mouse.y >= l->rect.y + l->rect.height) ++e->top;
@@ -471,11 +509,8 @@ void editor_draw(const Editor_Context *context, Font font, float scale,
     if (context->clip) BeginScissorMode((int)context->clip->x, (int)context->clip->y,
                                         (int)context->clip->width, (int)context->clip->height);
     if (l->count > l->visible) {
-        float track = r.height - 4;
-        float thumb = track * l->visible / l->count;
-        if (thumb < editor_pixels(scale, 8)) thumb = editor_pixels(scale, 8);
-        float offset = (track - thumb) * e->top / (l->count - l->visible);
-        DrawRectangleRec((Rectangle){r.x + r.width - editor_pixels(scale, 4), r.y + 2 + offset, editor_pixels(scale, 2), thumb},
+        Rectangle thumb = editor_thumb(context, e, l);
+        DrawRectangleRec((Rectangle){r.x + r.width - editor_pixels(scale, 4), thumb.y, editor_pixels(scale, 2), thumb.height},
                          context->colors.caret);
     }
 }

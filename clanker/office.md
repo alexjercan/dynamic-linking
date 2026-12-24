@@ -288,6 +288,7 @@ tools at once.
 `preview_file`, by desk and newest first. The list comes from the conversations,
 so `/new`, `/clear`, and firing an agent remove its files from the list. The
 files stay on the disk. The window shows images and the first 64 KB of text.
+Scroll the text with the mouse wheel, or drag its scrollbar.
 **Open** uses the default application, also for videos. **Detach** removes a
 file from the list of its agent, also after a restart. It does not delete the
 file or change the chat. If the agent presents the file again, it is back in the

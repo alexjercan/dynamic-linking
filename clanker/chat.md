@@ -90,7 +90,8 @@ or close the preview. Only one chip in each set can be open at a time.
 Use the preview header to copy the absolute path, open the file in its default
 app, or enlarge the preview. You can also click an image to enlarge it. Press
 Escape to close the enlarged preview. Use the mouse wheel over long text to
-scroll within the preview.
+scroll within the preview, or drag its scrollbar. A click on the scrollbar
+track moves the text there.
 
 Choose **Play video** to watch a local MP4, WebM, MOV, or other supported
 video in the enlarged preview. Use the progress bar to seek, Space to pause

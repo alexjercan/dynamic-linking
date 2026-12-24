@@ -66,6 +66,7 @@ Office_Props_Info office_props_info(void) {
     if (props.kind == OFFICE_SERVER_RACK) info.detail = office_jobs_output();
     if (props.kind == OFFICE_PRINTER) {
         info.detail = office_files_text();
+        info.scroll = office_files_scroll();
         info.image_width = office_files_image_width();
     }
     return info;

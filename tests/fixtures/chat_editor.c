@@ -384,7 +384,7 @@ static void test_transcript_scroll(void) {
     Rectangle track = {214, 20, 4, 100};
     follow_transcript();
     update_transcript_scroll(area, gutter, track, 500, true);
-    Rectangle thumb = scroll_thumb(track, 500, transcript_scroll.offset, 400);
+    Rectangle thumb = chat_thumb(track, 500, transcript_scroll.offset, 400);
     assert(thumb.height == TRANSCRIPT_THUMB_MIN && thumb.y + thumb.height == 120);
 
     mouse = (Vector2){100, 50};
@@ -395,21 +395,21 @@ static void test_transcript_scroll(void) {
     update_transcript_scroll(area, gutter, track, 700, true);
     assert(transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
 
-    thumb = scroll_thumb(track, 700, transcript_scroll.offset, 600);
+    thumb = chat_thumb(track, 700, transcript_scroll.offset, 600);
     mouse = (Vector2){215, thumb.y + 4};
     mouse_pressed = mouse_down = true;
     assert(update_transcript_scroll(area, gutter, track, 700, true));
-    assert(transcript_scroll.dragging && transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
+    assert(transcript_scroll.drag.active && transcript_scroll.offset == 400 - TRANSCRIPT_SCROLL_STEP);
     mouse_pressed = false;
     mouse = (Vector2){100, 0}; // Keep dragging outside the gutter.
     update_transcript_scroll(area, gutter, track, 700, true);
-    assert(transcript_scroll.offset == 0 && scroll_thumb(track, 700, transcript_scroll.offset, 600).y == track.y);
+    assert(transcript_scroll.offset == 0 && chat_thumb(track, 700, transcript_scroll.offset, 600).y == track.y);
     mouse.y = 140;
     update_transcript_scroll(area, gutter, track, 700, true);
     assert(transcript_scroll.offset == 600 && !transcript_scroll.detached);
     mouse_down = false;
     update_transcript_scroll(area, gutter, track, 800, true);
-    assert(!transcript_scroll.dragging && transcript_scroll.offset == 700);
+    assert(!transcript_scroll.drag.active && transcript_scroll.offset == 700);
 
     mouse = (Vector2){215, 20};
     mouse_pressed = mouse_down = true;
@@ -1264,6 +1264,61 @@ static void test_fixed_editor_layout(void) {
     editor_free_layout(&field);
 }
 
+/* The scrollbar of a text view, for example a file preview in the Office. */
+static void test_editor_scrollbar(void) {
+    char lines[200 * 4 + 1] = "";
+    for (int i = 0; i < 200; ++i) strcat(lines, "row\n");
+    Text_Buffer field = {.read_only = lines};
+    Text_Layout view = {.rect.x = 10, .fixed_multiline_height = 200};
+    Editor edit = {0};
+#define VIEW_FRAME() editor_update(&editing, &edit, field, &view, 220, 150, true, true, NULL)
+    mouse = (Vector2){0};
+    VIEW_FRAME();
+    int last = view.count - view.visible;
+    float bar = view.rect.x + view.rect.width - 2;
+    // A press on the thumb does not move it. The drag follows the pointer, also outside the view.
+    Rectangle thumb = editor_thumb(&editing, &edit, &view);
+    mouse = (Vector2){bar, thumb.y + 3};
+    mouse_pressed = mouse_down = true;
+    VIEW_FRAME();
+    assert(edit.focused && edit.scroll.active && !edit.dragging && !edit.top);
+    mouse_pressed = false;
+    mouse.y += (editor_track(&view).height - thumb.height) / 2;
+    VIEW_FRAME();
+    assert(edit.top >= last / 2 - 1 && edit.top <= last / 2 + 1);
+    mouse = (Vector2){0, 1000};
+    VIEW_FRAME();
+    assert(edit.top == last);
+    mouse.y = -50;
+    VIEW_FRAME();
+    assert(!edit.top && !edit.caret && !edit.anchor);
+    mouse_down = false;
+    mouse.y = 1000;
+    VIEW_FRAME();
+    assert(!edit.scroll.active && !edit.top);
+    // A press on the track moves the thumb there.
+    mouse = (Vector2){bar, view.rect.y + view.rect.height - 3};
+    mouse_pressed = mouse_down = true;
+    VIEW_FRAME();
+    assert(edit.top == last);
+    // A press on the text still selects text.
+    mouse.x = view.rect.x + FIELD_PADDING;
+    VIEW_FRAME();
+    assert(edit.dragging && !edit.scroll.active && edit.top == last && edit.caret);
+    mouse_pressed = mouse_down = false;
+    // Text that fits has no scrollbar.
+    field.read_only = "short";
+    edit = (Editor){0};
+    mouse = (Vector2){bar, view.rect.y + 5};
+    mouse_pressed = mouse_down = true;
+    VIEW_FRAME();
+    assert(edit.dragging && !edit.scroll.active);
+#undef VIEW_FRAME
+    mouse_pressed = mouse_down = false;
+    mouse = (Vector2){0};
+    editor_free_layout(&view);
+}
+
 static void test_fitted_labels(void) {
     GlyphInfo glyphs[] = {{.value = 'a', .advanceX = 1}, {.value = 0xe9, .advanceX = 2},
                           {.value = 0x2026, .advanceX = 3}};
@@ -1449,6 +1504,7 @@ int main(int argc, char **argv) {
     test_message_selection();
     test_chat_cell_spacing();
     test_fixed_editor_layout();
+    test_editor_scrollbar();
     test_fitted_labels();
     test_peer_transcript();
     test_btw_transcript();

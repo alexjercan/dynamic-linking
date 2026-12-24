@@ -235,6 +235,24 @@ static void probe_composer(void) {
         probe_int(text_row, "y", (int)(box.y + box.height / 2));
     }
     json_object_object_add(result, "transcript_text", text_row);
+    // Text previews: the visible inline boxes, and the first visible row of each and of the enlarged file.
+    struct json_object *files = json_object_new_object(), *boxes = json_object_new_array(), *offsets = json_object_new_array();
+    for (size_t i = 0; i < file_scroll_areas.count; ++i) {
+        Rectangle box = ((const Rectangle *)file_scroll_areas.items)[i];
+        struct json_object *area = json_object_new_object();
+        probe_int(area, "bar_x", (int)(box.x + box.width) - ui(FILE_CHIP_PAD));
+        probe_int(area, "top", (int)box.y);
+        probe_int(area, "bottom", (int)(box.y + box.height));
+        json_object_array_add(boxes, area);
+    }
+    for (size_t i = 0; i < file_states.count; ++i)
+        json_object_array_add(offsets, json_object_new_int(((const File_Row_State *)file_states.items)[i].scroll.offset));
+    json_object_object_add(files, "boxes", boxes);
+    json_object_object_add(files, "offsets", offsets);
+    probe_int(files, "enlarged", enlarged_file[0] != 0);
+    probe_int(files, "enlarged_offset", enlarged_file_scroll.offset);
+    json_object_object_add(result, "files", files);
+    probe_int(result, "transcript_offset", transcript_scroll.offset);
     json_object_object_add(result, "draft", json_object_new_string(builder_text(&draft)));
     json_object_object_add(result, "status", json_object_new_string(status ? status : ""));
     if (json_object_to_file(COMPOSER_REPLY_TEMP, result) == 0) rename(COMPOSER_REPLY_TEMP, COMPOSER_REPLY);

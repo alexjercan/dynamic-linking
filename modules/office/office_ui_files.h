@@ -13,6 +13,8 @@ void office_files_unload(void);
 void office_files_update(const Office_Window *window, Rectangle header, Rectangle body);
 /* The visible preview, for tests. */
 const char *office_files_text(void);
+/* The first visible row of the text. */
+int office_files_scroll(void);
 int office_files_image_width(void);
 
 #endif

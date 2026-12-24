@@ -16,7 +16,7 @@ from test_mcp import (
 )
 from test_office_sim import MODULE, hire, office_window
 from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at, colors, open_clock, settings
-from test_office_ui import POINTS, move, open_bubble, tap, tooltip, windows
+from test_office_ui import HEIGHT, POINTS, WHEEL_UP, move, open_bubble, tap, tooltip, windows
 from test_reload import publish, wait_for
 from test_workspace import CONFIGS
 
@@ -195,6 +195,32 @@ def png(path, width, height):
                      chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def drag_preview(office):
+    """The scrollbar of the preview follows the pointer, also outside the window."""
+    view = controls(props(office), "Preview")[0]
+    bar = view["left"] + view["width"] - 5
+    top, bottom = view["y"] - view["height"] // 2, view["y"] + view["height"] // 2
+    move(office, (bar, top + 6))
+    office.xdo("mousedown", "1", "sleep", "0.1")
+    assert props(office)["scroll"] == 0
+    move(office, (bar, view["y"]))
+    half = shown(office, "half of the text", lambda state: state["scroll"] > 50)["scroll"]
+    office.screenshot("props-printer-drag.png")
+    move(office, (5, HEIGHT - 5))
+    last = shown(office, "end of the text", lambda state: state["scroll"] > 1.8 * half)["scroll"]
+    move(office, (5, 5))
+    shown(office, "start of the text", lambda state: state["scroll"] == 0)
+    office.xdo("mouseup", "1", "sleep", "0.1")
+    move(office, (bar, view["y"]))
+    office.xdo("sleep", "0.1")
+    state = props(office)
+    assert state["scroll"] == 0 and state["open"] == "Printer", state
+    click_at(office, (bar, bottom - 4))  # A click on the track jumps there.
+    shown(office, "jump to the end", lambda state: state["scroll"] == last)
+    office.xdo("click", WHEEL_UP)
+    shown(office, "wheel", lambda state: 0 < state["scroll"] < last)
+
+
 def test_printer(office, clients, folder):
     ada, bob = clients
     tooltip(office, PRINTER, "Printer", "files of all agents")
@@ -211,6 +237,7 @@ def test_printer(office, clients, folder):
     assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png", "picture.png"]
     shown(office, "text", lambda state: state["detail"].startswith("# Report"))
     office.screenshot("props-printer-text.png")
+    drag_preview(office)
     press(office, "File", "picture.png")
     shown(office, "image", lambda state: state["image"] == 120)
     office.screenshot("props-printer-image.png")

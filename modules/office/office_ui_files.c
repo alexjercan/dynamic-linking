@@ -47,6 +47,10 @@ const char *office_files_text(void) {
     return printer.shown != NULL ? printer.shown->text : NULL;
 }
 
+int office_files_scroll(void) {
+    return printer.viewer.top;
+}
+
 int office_files_image_width(void) {
     return printer.shown != NULL && printer.shown->texture.id ? printer.shown->width : 0;
 }

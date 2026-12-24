@@ -171,6 +171,7 @@ static void write_props(FILE *output) {
     json_object_object_add(json, "open", json_object_new_string(office_props_is_open() ? office_prop_name(props.kind) : ""));
     json_object_object_add(json, "notice", json_object_new_string(office_window_notice()));
     json_object_object_add(json, "detail", json_object_new_string(props.detail ? props.detail : ""));
+    json_object_object_add(json, "scroll", json_object_new_int(props.scroll));
     json_object_object_add(json, "image", json_object_new_int(props.image_width));
     unsigned char *pixels = NULL;
     if (window->control_count > 0) {
@@ -184,6 +185,8 @@ static void write_props(FILE *output) {
         json_object_object_add(control, "item", json_object_new_string(window->controls[i].item));
         json_object_object_add(control, "fill", json_object_new_string(fill_color(pixels, area)));
         json_object_object_add(control, "left", json_object_new_int((int)area.x));
+        json_object_object_add(control, "width", json_object_new_int((int)area.width));
+        json_object_object_add(control, "height", json_object_new_int((int)area.height));
         json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
         json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
         json_object_array_add(controls, control);

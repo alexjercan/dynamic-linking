@@ -20,6 +20,7 @@ void office_props_update(Office_UI *ui, Agent_Namespaces *spaces, const Office_S
 typedef struct {
     Office_Prop_Kind kind;  // Valid while a window is open.
     const char *detail;     // The output of the selected job, or the text of the selected file. Can be NULL.
+    int scroll;             // The first visible row of the text of the file.
     int image_width;        // Of the visible image, or zero.
 } Office_Props_Info;
 Office_Props_Info office_props_info(void);
