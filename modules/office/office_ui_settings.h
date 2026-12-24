@@ -26,7 +26,7 @@ typedef struct {
     struct {
         const char *status;
         const ConnectionAccount *account;
-        Rectangle badge, quotas[CONNECTION_QUOTA_CAP];
+        Rectangle badge, quotas[CONNECTION_QUOTA_CAP], marks[CONNECTION_QUOTA_CAP];
     } providers[MODEL_HARNESS_COUNT];
 } Office_Settings_Info;
 

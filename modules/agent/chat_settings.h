@@ -36,6 +36,8 @@ typedef struct {
 void chat_settings_check_harnesses(const char *resources, const char *issues[MODEL_HARNESS_COUNT]);
 void chat_settings_quota_period(char *out, size_t cap, int64_t seconds);
 bool chat_settings_quota_reset(char *out, size_t cap, int64_t reset_unix, time_t now);
+/* Get the elapsed part of the usage window, from 0 to 1. Returns false if the window or the time is not known. */
+bool chat_settings_quota_elapsed(const ConnectionQuota *quota, time_t now, double *elapsed);
 void chat_settings_load(Chat_Settings *settings);
 void chat_settings_refresh(Chat_Settings *settings, bool pi_available);
 void chat_settings_refresh_accounts(Chat_Settings *settings, bool pi_available);

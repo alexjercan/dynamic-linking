@@ -101,7 +101,9 @@ The office saves the theme ID in the file `theme` of its state folder, and `on` 
 `sounds` file opens the settings with a message, and the sounds are on.
 
 - **Accounts** shows each provider's sign-in state. The usage windows show the
-  percent used and the reset time when the CLI reports them. The checks start
+  percent used and the reset time when the CLI reports them. The vertical mark
+  on a usage bar shows how much of the window is over. If the bar goes past the
+  mark, the use is faster than an even pace. The checks start
   on the first visit to this tab each time you open the Clock. Click **Refresh**
   to check again.
 - **Dictation** checks the recorder and microphone on the first visit to this

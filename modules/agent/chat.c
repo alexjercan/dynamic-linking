@@ -3586,9 +3586,8 @@ static void leave_settings_page(void) {
 
 static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, time_t now) {
     double percent = quota->percent_used;
-    int64_t period = quota->period_seconds, reset = quota->reset_unix;
     char period_label[48], reset_label[96], used[24];
-    if (!quota->label) chat_settings_quota_period(period_label, sizeof period_label, period);
+    if (!quota->label) chat_settings_quota_period(period_label, sizeof period_label, quota->period_seconds);
     snprintf(used, sizeof used, "%.0f%% used", percent);
     int left_width = width * 46 / 100;
     int used_width = text_width("100% used", SMALL_TEXT_SIZE);
@@ -3596,7 +3595,7 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     int track_width = width - left_width - used_width - 2 * SETTINGS_GAP;
     int cy = y + SMALL_TEXT_SIZE / 2;
     fitted_label(quota->label ? quota->label : period_label, x, cy, left_width, SMALL_TEXT_SIZE, clanker_gruber.text);
-    if (chat_settings_quota_reset(reset_label, sizeof reset_label, reset, now)) {
+    if (chat_settings_quota_reset(reset_label, sizeof reset_label, quota->reset_unix, now)) {
         fitted_label(reset_label, x, cy + SMALL_TEXT_SIZE + 4, left_width,
                      SMALL_TEXT_SIZE, clanker_gruber.muted);
     }
@@ -3604,13 +3603,9 @@ static void draw_quota(int x, int y, int width, const ConnectionQuota *quota, ti
     if (track_width <= 0) return;
     DrawRectangle(track_x, cy - 3, track_width, 6, clanker_gruber.panel);
     DrawRectangle(track_x, cy - 3, (int)(track_width * percent / 100 + 0.5), 6, clanker_gruber.accent);
-    if (period > 0 && reset > 0 && now != (time_t)-1) {
-        // The deadline is the end of the reported window, not the probe time.
-        double elapsed = 1.0 - ((double)reset - (double)now) / (double)period;
-        int offset = elapsed <= 0 ? 0 : elapsed >= 1 ? track_width - 1 :
-                     (int)(elapsed * (track_width - 1) + 0.5);
-        DrawRectangle(track_x + offset, cy - 7, 2, 14, WHITE);
-    }
+    double elapsed;
+    if (chat_settings_quota_elapsed(quota, now, &elapsed))
+        DrawRectangle(track_x + (int)(elapsed * (track_width - 1) + 0.5), cy - 7, 2, 14, WHITE);
 }
 
 static int dialog_paragraph(const char *text, int x, int y, int width, bool draw, Color ink);

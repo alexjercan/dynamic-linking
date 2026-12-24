@@ -568,6 +568,17 @@ static void test_settings_health(void) {
     char reset[96];
     assert(chat_settings_quota_reset(reset, sizeof reset, account.quotas[0].reset_unix, (time_t)account.quotas[0].reset_unix));
     assert(!strncmp(reset, "Resets at ", sizeof "Resets at " - 1));
+    ConnectionQuota window = {.period_seconds = 1000, .reset_unix = 5000};
+    double elapsed = -1;
+    assert(chat_settings_quota_elapsed(&window, 3999, &elapsed) && elapsed == 0);
+    assert(chat_settings_quota_elapsed(&window, 4250, &elapsed) && elapsed == 0.25);
+    assert(chat_settings_quota_elapsed(&window, 5000, &elapsed) && elapsed == 1);
+    assert(chat_settings_quota_elapsed(&window, 9000, &elapsed) && elapsed == 1);
+    assert(!chat_settings_quota_elapsed(&window, (time_t)-1, &elapsed));
+    window.reset_unix = 0;
+    assert(!chat_settings_quota_elapsed(&window, 4250, &elapsed));
+    window = (ConnectionQuota){.reset_unix = 5000};
+    assert(!chat_settings_quota_elapsed(&window, 4250, &elapsed));
     account.quota_count = 0;
     assert(with_quota - layout_health_card("Codex", health, &account, box, 0, box, false, false, false, NULL)
            == SETTINGS_GAP + SETTINGS_QUOTA_HEIGHT);

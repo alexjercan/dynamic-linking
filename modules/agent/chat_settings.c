@@ -222,3 +222,11 @@ bool chat_settings_quota_reset(char *out, size_t cap, int64_t reset_unix, time_t
     }
     return strftime(out, cap, format, &reset) != 0;
 }
+
+bool chat_settings_quota_elapsed(const ConnectionQuota *quota, time_t now, double *elapsed) {
+    if (quota->period_seconds <= 0 || quota->reset_unix <= 0 || now == (time_t)-1) return false;
+    // The deadline is the end of the reported window, not the probe time.
+    double part = 1.0 - ((double)quota->reset_unix - (double)now) / (double)quota->period_seconds;
+    *elapsed = part < 0 ? 0 : part > 1 ? 1 : part;
+    return true;
+}

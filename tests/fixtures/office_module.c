@@ -161,6 +161,7 @@ static void write_settings_page(json_object *json, const Office_Clock_Info *cloc
             json_object_object_add(window, "period", json_object_new_int64(quota->period_seconds));
             json_object_object_add(window, "reset", json_object_new_int64(quota->reset_unix));
             json_object_object_add(window, "area", json_area(settings->providers[i].quotas[q]));
+            json_object_object_add(window, "mark", json_area(settings->providers[i].marks[q]));
             json_object_array_add(quotas, window);
         }
         json_object_object_add(entry, "quotas", quotas);

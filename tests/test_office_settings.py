@@ -17,6 +17,7 @@ from test_voice import PCM_PATH, fake_recorder
 
 CLOCK_TOP = (432, 5)  # The part of the clock above an open computer at 1x.
 PROVIDERS = {"codex": [25, 52.5], "claude": [23, 62.5], "agy": [25, 87.5], "pi": [], "copilot": [27.5]}
+CODEX_RESET = '"resetsAt": 1730947200'  # Half of the 5-hour window is over instead.
 MODEL = {"id": "test-office-model", "label": "Office Test"}
 CLANKER_MODELS = {"codex": [{"id": "test-clanker-model"}]}
 CLANKER_VOICE = {"url": "", "model": "clanker", "keyEnv": "CLANKER_KEY"}
@@ -40,6 +41,8 @@ def setup(work, env):
         command = bin_dir / name
         command.rename(command.with_suffix(".agent"))
         script = FAKE.replace('os.environ[name.upper() + "_MODE"]', 'Path(name + ".mode").read_text()')
+        assert script.count(CODEX_RESET) == 1
+        script = script.replace(CODEX_RESET, '"resetsAt": int(__import__("time").time()) + 9000')
         command.write_text(f"#!{sys.executable}\n{script}")
         command.chmod(0o700)
         mode(work, name, "yes")
@@ -83,6 +86,20 @@ def accounts(office, check):
     return until(lambda: (result if check(result := windows(office)["settings"]["accounts"]) else None), "account results")
 
 
+def check_marks(accounts):
+    """The mark goes from the start to the end of the meter with the time. These three meters have the same width."""
+    half, start = (quota["mark"] for quota in accounts["codex"]["quotas"])  # The weekly reset is far in the future.
+    end = accounts["claude"]["quotas"][0]["mark"]  # Reset in the past.
+    assert start[2] == half[2] == end[2] == 2 and start[0] < half[0] < end[0]
+    assert abs(half[0] - (start[0] + end[0]) / 2) <= 2, (start, half, end)
+    for account in accounts.values():
+        for quota in account["quotas"]:
+            x, y, width, height = quota["area"]
+            mark = quota["mark"]
+            assert (mark[2] > 0) == (quota["period"] > 0 and quota["reset"] > 0), quota
+            assert not mark[2] or (x < mark[0] and mark[0] + mark[2] < x + width and y <= mark[1] and mark[1] + mark[3] <= y + height)
+
+
 def normal_accounts(office):
     def reported(result):
         return all(result.get(name, {}).get("status") == ("Ready" if name == "pi" else "Signed in") and
@@ -96,6 +113,7 @@ def normal_accounts(office):
         x, y, width, _ = short["area"]
         assert badge_x + badge_width == x + width and badge_y + badge_height == y
         assert weekly["reset"] > 0
+    check_marks(result)
     return result
 
 

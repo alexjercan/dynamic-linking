@@ -23,6 +23,8 @@
 #define SIGNED_IN "Signed in"
 #define ACCOUNT_STATUS_MARK 5
 #define METER_HEIGHT 6
+#define METER_MARK_WIDTH 2
+#define METER_MARK_HEIGHT 14
 #define CONTROL_PAD 6
 
 static const Model_Harness provider_order[] = {
@@ -177,7 +179,9 @@ static const char *account_status(Model_Harness h, const ConnectionAccount *acco
     return "Account check failed.";
 }
 
-static void quota_row(Page *p, const ConnectionQuota *quota, int x, int width, time_t now) {
+/* Returns the mark of the elapsed time on the meter, or an empty area. */
+static Rectangle quota_row(Page *p, const ConnectionQuota *quota, int x, int width, time_t now) {
+    Rectangle mark = {0};
     const Office_Theme *theme = office_theme();
     char period[48], reset[96], used[24];
     chat_settings_quota_period(period, sizeof period, quota->period_seconds);
@@ -192,10 +196,17 @@ static void quota_row(Page *p, const ConnectionQuota *quota, int x, int width, t
         DrawRectangleRec((Rectangle){x + left + GAP, y, track, METER_HEIGHT}, theme->input);
         float fill = (float)(quota->percent_used > 100 ? 100 : quota->percent_used) / 100;
         DrawRectangleRec((Rectangle){x + left + GAP, y, track * fill, METER_HEIGHT}, theme->accent_border);
+        double elapsed;
+        if (track > METER_MARK_WIDTH && chat_settings_quota_elapsed(quota, now, &elapsed)) {
+            int offset = (int)(elapsed * (track - METER_MARK_WIDTH) + 0.5);
+            mark = (Rectangle){x + left + GAP + offset, p->y + (p->line - METER_MARK_HEIGHT) / 2, METER_MARK_WIDTH, METER_MARK_HEIGHT};
+            DrawRectangleRec(mark, theme->text);
+        }
     }
     if (chat_settings_quota_reset(reset, sizeof reset, quota->reset_unix, now))
         text(p, reset, x, p->y + p->line, width, theme->muted);
     p->y += 2 * p->line + GAP / 2;
+    return mark;
 }
 
 static void accounts(Page *p) {
@@ -257,7 +268,8 @@ static void accounts(Page *p) {
                 if (q > 0) DrawLine(x, p->y - GAP / 4, x + width, p->y - GAP / 4, theme->border);
                 p->info->providers[h].quotas[q] = (Rectangle){x, p->y, width, 2 * p->line};
             }
-            quota_row(p, &account->quotas[q], x, width, now);
+            Rectangle mark = quota_row(p, &account->quotas[q], x, width, now);
+            if (p->info) p->info->providers[h].marks[q] = mark;
         }
         p->y = (int)(card.y + card.height) + GAP / 2;
     }
