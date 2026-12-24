@@ -13,6 +13,11 @@
 #define ERRAND_SECONDS 2.5f
 /* An errand ends after this time if its zone stays full or the other agent keeps walking. */
 #define ERRAND_TIMEOUT 30.0f
+/* An agent that waits for a job looks at the server rack again and again. Each desk has its own
+ * pause, so that the employees do not walk together. */
+#define CHECK_PAUSE_SECONDS 15.0f
+#define CHECK_PAUSE_STEP 0.7f
+#define CHECK_SECONDS 4.5f
 /* At the coffee table. In a meeting, the time starts after the turn of the agent. */
 #define BREAK_SECONDS 30.0f
 #define MEETING_SECONDS 10.0f
@@ -75,6 +80,10 @@ const Office_Worker *office_sim_worker(const Office_Sim *sim, uint32_t agent) {
 /* Has a turn that does not need the desk yet. An errand can still interrupt it. */
 static bool only_thinks(const Office_Worker *worker) {
     return worker->info.busy && !worker->info.waiting && worker->desk_left <= 0;
+}
+
+bool office_worker_waits_for_job(const Office_Worker *worker) {
+    return worker->info.background_active && !worker->info.busy && !worker->info.waiting && !worker->info.failed;
 }
 
 /* Quick replies need no desk. Work, long turns, and questions do. */
@@ -172,6 +181,7 @@ static void set_place(Office_Worker *worker, Office_Place place) {
 static bool errand_over(const Office_Sim *sim, const Office_Worker *worker, const Office_Errand *errand) {
     bool table = errand->place == OFFICE_AT_COFFEE_TABLE;
     if (errand->left <= 0 || errand->age >= (table ? GATHER_TIMEOUT : ERRAND_TIMEOUT)) return true;
+    if (errand->check) return !office_worker_waits_for_job(worker);
     if (table) return !errand->meeting && (worker->info.busy || worker->info.waiting);
     return errand->place == OFFICE_AT_AGENT && !find_worker((Office_Sim *)sim, errand->target);
 }
@@ -188,11 +198,26 @@ static void choose_place(Office_Sim *sim, Office_Worker *worker, float seconds) 
             return;
         }
         // From an errand, a worker with a turn goes to its desk, and an idle one goes to the lounge.
-        if (worker->place == errand->place) worker->desk_left = worker->info.busy ? DESK_IDLE_SECONDS : 0;
+        // A look at a job does not count, so that a quick reply needs no desk.
+        if (worker->place == errand->place && !errand->check) worker->desk_left = worker->info.busy ? DESK_IDLE_SECONDS : 0;
         end_errand(worker);
         seconds = 0;
     }
     set_place(worker, worker->desk_left > 0 ? OFFICE_AT_DESK : OFFICE_AT_LOUNGE);
+}
+
+/* Go to the server rack from time to time while a job runs. */
+static void plan_check(Office_Worker *worker, float seconds) {
+    if (!office_worker_waits_for_job(worker)) {
+        worker->check_pause = CHECK_PAUSE_SECONDS + (worker->info.desk - 1) * CHECK_PAUSE_STEP;
+        return;
+    }
+    if (worker->errand_count || worker->place != OFFICE_AT_LOUNGE || !worker->arrived) return;
+    worker->check_pause -= seconds;
+    if (worker->check_pause > 0) return;
+    worker->check_pause = CHECK_PAUSE_SECONDS + (worker->info.desk - 1) * CHECK_PAUSE_STEP;
+    worker->errands[worker->errand_count++] =
+        (Office_Errand){.place = OFFICE_AT_SERVER_RACK, .spot = -1, .left = CHECK_SECONDS, .check = true};
 }
 
 /* The worker that talks to this one now, or NULL. */
@@ -337,6 +362,7 @@ void office_sim_update(Office_Sim *sim, float seconds) {
             if (worker->unpack_left > 0) continue;
             worker->carrying_box = false;
         }
+        plan_check(worker, seconds);
         choose_place(sim, worker, seconds);
         for (float distance = WALK_SPEED * seconds; distance > 0;) {
             if (worker->offset <= 0) decide(sim, worker);
@@ -389,6 +415,7 @@ void office_sim_gather(Office_Sim *sim, bool meeting) {
         Office_Worker *worker = &sim->workers[i];
         if (!worker->info.id || (!meeting && (worker->info.busy || worker->info.waiting))) continue;
         Office_Errand *first = &worker->errands[0];
+        if (worker->errand_count && first->check) end_errand(worker);
         int spot = -1;
         if (worker->errand_count && first->place == OFFICE_AT_COFFEE_TABLE) {
             spot = first->spot;  // Stay there for the next meeting.
@@ -450,7 +477,7 @@ void office_sim_event(Office_Sim *sim, const Agent_Event *event) {
         return;  // The summary shows how long the question is open.
     }
     Office_Errand *last = worker->errand_count ? &worker->errands[worker->errand_count - 1] : NULL;
-    if (last && last->place == errand.place && last->target == errand.target) {
+    if (last && !last->check && last->place == errand.place && last->target == errand.target) {
         last->left = ERRAND_SECONDS;  // Many calls in a row make one visit.
         return;
     }

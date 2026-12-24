@@ -52,7 +52,17 @@ def write(office, name, text):
                "type", "--delay", "15", text)
 
 
+def uncovered(office, point):
+    """No employee and no popup is in front of the point. Both open the chat bubble."""
+    def covers(area):
+        x, y, width, height = area
+        return x <= point[0] < x + width and y <= point[1] < y + height
+    return not any(covers((worker["x"], worker["y"], 32, 32)) or covers(worker["toast_area"])
+                   for worker in office.workers().values())
+
+
 def open_prop(office, point, name):
+    until(lambda: uncovered(office, point), f"free way to {name}")
     click_at(office, point)
     return shown(office, f"open {name}", lambda state: state["open"] == name and state["controls"])
 
@@ -267,11 +277,18 @@ def test_printer(office, clients, folder):
     close(office)
 
 
-def test_danger(office, clients):
+def test_danger(office, ids, clients):
     """In each theme, the buttons that remove something are red. A click next to a button does nothing."""
     ada, bob = clients
     running = ada.tool(BACKGROUND_START, {"argv": ["sleep", "300"]})["job_id"]
     finished = bob.tool(BACKGROUND_START, {"argv": ["true"]})["job_id"]
+
+    def answered():
+        """The end of the job starts a turn, and its reply makes a popup that can cover a prop."""
+        reply = request(office.build, GET, ids[1])
+        return f"Clanker background job #{finished} ".encode() in reply.transcript and not reply.agent(ids[1]).busy
+    until(answered, "reply to the end of the job")
+    office.xdo("sleep", "0.3")  # Let the popup come up. open_prop waits for its end.
     for theme in (GREEN, RETRO, DEFAULT):
         click_at(office, center(open_clock(office)["themes"][theme]))
         settings(office, theme, theme=theme)
@@ -373,7 +390,7 @@ def main():
                 test_whiteboard(office, ids[0], clients[0])
                 test_rack(office, clients)
                 test_printer(office, clients, folder)
-                test_danger(office, clients)
+                test_danger(office, ids, clients)
                 test_windows(office, ids[0])
             with open_office() as office:
                 test_restart(office, ids[0], folder / "picture.png")

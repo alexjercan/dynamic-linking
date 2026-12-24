@@ -269,6 +269,61 @@ int main(void) {
     expect(11, OFFICE_AT_LOUNGE, 15);
     agents[0].background_active = 0;
 
+    // An idle worker with a running job looks at the server rack again and again.
+    agents[0].background_active = 1;
+    for (int round = 0; round < 3; ++round) {
+        run(SECONDS(14));
+        CHECK(at(11, OFFICE_AT_LOUNGE) && office_worker_waits_for_job(worker(11)));
+        expect(11, OFFICE_AT_SERVER_RACK, 10);
+        CHECK(worker(11)->facing == OFFICE_UP);
+        run(SECONDS(4));
+        CHECK(at(11, OFFICE_AT_SERVER_RACK));
+        expect(11, OFFICE_AT_LOUNGE, 10);
+    }
+    // The end of the job ends the walk at once.
+    for (int i = 0; i < SECONDS(20) && !worker(11)->errand_count; ++i) frame();
+    CHECK(worker(11)->errand_count == 1);
+    agents[0].background_active = 0;
+    frame();
+    CHECK(!worker(11)->errand_count && worker(11)->place == OFFICE_AT_LOUNGE);
+    run(SECONDS(40));
+    CHECK(at(11, OFFICE_AT_LOUNGE) && !worker(11)->errand_count);
+    // A prompt at the rack ends the look. A quick reply needs no desk, and the looks continue after it.
+    agents[0].background_active = 1;
+    expect(11, OFFICE_AT_SERVER_RACK, 25);
+    agents[0].busy = 1;
+    run(SECONDS(1));
+    CHECK(office_worker_thinking(worker(11)) && !worker(11)->errand_count && !office_worker_waits_for_job(worker(11)));
+    agents[0].busy = 0;
+    expect(11, OFFICE_AT_LOUNGE, 10);
+    expect(11, OFFICE_AT_SERVER_RACK, 25);
+    // The agent uses a job tool at the rack: this is a new visit, and then it works at its desk.
+    agents[0].busy = 1;
+    event(AGENT_EVENT_BACKGROUND, 11, 0);
+    run(SECONDS(1));
+    CHECK(at(11, OFFICE_AT_SERVER_RACK) && worker(11)->errand_count == 1 && !worker(11)->errands[0].check);
+    expect(11, OFFICE_AT_DESK, 15);
+    // An idle worker stays at its desk for the rest of the minute, and then looks again. A question keeps it at the desk.
+    agents[0].busy = 0;
+    run(SECONDS(50));
+    CHECK(at(11, OFFICE_AT_DESK) && office_worker_waits_for_job(worker(11)));
+    expect(11, OFFICE_AT_SERVER_RACK, 50);
+    agents[0].waiting = 1;
+    expect(11, OFFICE_AT_DESK, 15);
+    run(SECONDS(40));
+    CHECK(at(11, OFFICE_AT_DESK));
+    agents[0].waiting = 0;
+    // A meeting and a break end the look, and it does not continue after them.
+    for (int meeting = 0; meeting < 2; ++meeting) {
+        expect(11, OFFICE_AT_SERVER_RACK, 100);
+        office_sim_gather(&sim, meeting);
+        CHECK(worker(11)->errand_count == 1 && worker(11)->errands[0].place == OFFICE_AT_COFFEE_TABLE);
+        expect(11, OFFICE_AT_COFFEE_TABLE, 15);
+        expect(11, OFFICE_AT_LOUNGE, 45);
+    }
+    agents[0].background_active = 0;
+    frame();
+
     // Talk to someone who sits, and to someone who stands. The listener faces the speaker.
     hire(12, 8);
     agents[1].busy = 1;
@@ -348,6 +403,26 @@ int main(void) {
         for (size_t j = 0; j < i; ++j) CHECK(!(worker(agents[i].id)->tile.x == worker(agents[j].id)->tile.x &&
                                                worker(agents[i].id)->tile.y == worker(agents[j].id)->tile.y));
     }
+
+    // Everybody waits for a job. All of them look at the rack, but never all at the same time.
+    size_t looks[OFFICE_DESK_COUNT] = {0}, most = 0;
+    for (size_t i = 0; i < agent_count; ++i) agents[i].background_active = 1;
+    for (int i = 0; i < SECONDS(120); ++i) {
+        size_t before[OFFICE_DESK_COUNT], out = 0;
+        for (size_t j = 0; j < agent_count; ++j) before[j] = worker(agents[j].id)->errand_count;
+        frame();
+        for (size_t j = 0; j < agent_count; ++j) {
+            looks[j] += !before[j] && worker(agents[j].id)->errand_count;
+            out += worker(agents[j].id)->place == OFFICE_AT_SERVER_RACK;
+        }
+        most = out > most ? out : most;
+    }
+    for (size_t i = 0; i < agent_count; ++i) {
+        CHECK(looks[i] >= 3);
+        agents[i].background_active = 0;
+    }
+    CHECK(most <= 2);
+    run(SECONDS(15));
 
     // Everybody talks to the same worker, more than there are tiles beside it at a time.
     for (size_t i = 1; i < agent_count; ++i) event(AGENT_EVENT_PEER_MSG, agents[i].id, agents[0].id);

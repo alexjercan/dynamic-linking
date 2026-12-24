@@ -13,7 +13,7 @@ import tempfile
 from test_chat import (
     ANSWER, CANCEL, CREATE, DELETE, EDIT, GET, LIST, PROMPT, QuestionAnswer, chat_window, request, until,
 )
-from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_START, SEND, TODO_CREATE, Mcp
+from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, BACKGROUND_STOP, SEND, TODO_CREATE, Mcp
 from test_reload import FIXTURES, ROOT, publish, send, wait_for
 from test_workspace import CONFIGS
 
@@ -176,11 +176,25 @@ def test_question(office, clients, boss):
     office.at(boss, "lounge", waiting=0)
 
     # The job runs, but the agent is free. It goes from the server rack to the lounge.
-    clients[boss].tool(BACKGROUND_START, {"argv": ["sleep", "60"]})
+    clients[boss].tool(BACKGROUND_START, {"argv": ["sleep", "600"]})
     office.at(boss, "server")
-    assert office.at(boss, "lounge")["desk_left"] == 0
+    until(lambda: not office.workers()[boss]["toast"], "end of the popup")
+    assert office.at(boss, "lounge", badge="hourglass")["desk_left"] == 0
     assert request(build, LIST).agent(boss).background_active, "the job still runs"
     office.screenshot("5-job.png")
+    # It looks at the server rack from time to time.
+    office.at(boss, "server", badge="hourglass")
+    office.screenshot("5-check.png")
+    office.at(boss, "lounge", badge="hourglass")
+    # A prompt hides the hourglass until the end of the turn.
+    assert request(build, PROMPT, boss, prompt=HOLD).ok
+    office.at(boss, "desk", badge="")
+    assert request(build, CANCEL, boss).ok
+    office.at(boss, "desk", badge="hourglass")
+    office.at(boss, "lounge", badge="hourglass")
+    office.at(boss, "server", badge="hourglass")
+    jobs = clients[boss].tool(BACKGROUND_LIST, {})["jobs"]
+    clients[boss].tool(BACKGROUND_STOP, {"job_id": jobs[-1]["job_id"]})
 
 
 def test_reload(office, boss, team):

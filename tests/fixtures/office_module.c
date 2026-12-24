@@ -242,6 +242,11 @@ static void write_sim(void) {
                 worker->info.waiting, worker->info.failed, worker->info.running,
                 worker->errand_count ? worker->errands[0].target : 0,
                 worker->carrying_box ? "true" : "false", worker->unpack_left > 0 ? "true" : "false");
+        static const char *const badges[BADGE_COUNT + 1] = {
+            [BADGE_QUESTION] = "question", [BADGE_ERROR] = "error", [BADGE_SPEECH] = "speech",
+            [BADGE_HOURGLASS] = "hourglass", [BADGE_NONE] = "",
+        };
+        fprintf(output, "\"badge\":\"%s\",", badges[state_badge(worker)]);
         struct json_object *toast = json_object_new_string(worker->toast.left > 0 ? worker->toast.text : "");
         write_area(output, "toast_area", office_toast_area(i));
         fprintf(output, "\"toast_left\":%.2f,\"toast\":%s}", worker->toast.left, json_object_to_json_string(toast));

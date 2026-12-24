@@ -27,7 +27,7 @@
 /* The folder where the agents of this office work. */
 #define OFFICE_FOLDER_VARIABLE "CLANKER_OFFICE_FOLDER"
 /* Bump when Office_State or Office_Sim changes. The state also holds the agent manager. */
-#define OFFICE_LAYOUT_VERSION 8u
+#define OFFICE_LAYOUT_VERSION 9u
 #define OFFICE_LAYOUT_LIMIT 1000u
 #define OFFICE_STATE_VERSION (AGENT_MANAGER_STATE_VERSION * OFFICE_LAYOUT_LIMIT + OFFICE_LAYOUT_VERSION)
 #define EVENT_BATCH 16
@@ -41,6 +41,7 @@
 #define IDLE_FRAME_RATE 2
 #define TALK_FRAME_RATE 5
 #define SPEECH_FRAME_RATE 3
+#define HOURGLASS_FRAME_RATE 2
 /* The chair back covers the legs of a seated employee. */
 #define CHAIR_RISE 2
 /* The plate with the name of the agent, on top of its monitor. */
@@ -97,7 +98,10 @@ typedef enum {
     BADGE_CROWN,
     BADGE_SPEECH,
     BADGE_SPEECH_COUNT = 3,
-    BADGE_COUNT = BADGE_SPEECH + BADGE_SPEECH_COUNT,
+    BADGE_HOURGLASS = BADGE_SPEECH + BADGE_SPEECH_COUNT,
+    BADGE_HOURGLASS_COUNT = 4,
+    BADGE_COUNT = BADGE_HOURGLASS + BADGE_HOURGLASS_COUNT,
+    BADGE_NONE = BADGE_COUNT,
 } Badge;
 
 /* Rows of an employee sheet. A directional pose has one row per Office_Direction. */
@@ -435,6 +439,16 @@ static void draw_badge(Office_View view, const Office_Worker *worker, int frame,
     draw_frame(view, TEXTURE_BADGES, frame, area.x, area.y - rise);
 }
 
+/* The first frame of the badge that shows the state of an agent. */
+static Badge state_badge(const Office_Worker *worker) {
+    if (worker->info.waiting) return BADGE_QUESTION;
+    if (worker->info.failed) return BADGE_ERROR;
+    if (worker->toast.left > 0) return BADGE_NONE;  // The popup shows what it says.
+    if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT) || speaks_at_table(worker))
+        return BADGE_SPEECH;
+    return office_worker_waits_for_job(worker) ? BADGE_HOURGLASS : BADGE_NONE;
+}
+
 static void draw_badges(Office_View view) {
     for (size_t i = 0; i < OFFICE_DESK_COUNT; ++i) {
         const Office_Worker *worker = &state->sim.workers[i];
@@ -442,15 +456,13 @@ static void draw_badges(Office_View view) {
         bool boss = worker->info.parent_id == 0;
         if (boss) draw_badge(view, worker, BADGE_CROWN, CROWN_RISE);
         int rise = boss ? BADGE_CROWN_RISE : BADGE_RISE;
-        if (worker->info.waiting || worker->info.failed) {
-            rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
-            draw_badge(view, worker, worker->info.waiting ? BADGE_QUESTION : BADGE_ERROR, rise);
-        } else if (worker->toast.left > 0) {
-            continue;  // The popup shows what it says.
-        } else if (office_worker_thinking(worker) || (worker->arrived && worker->place == OFFICE_AT_AGENT) ||
-                   speaks_at_table(worker)) {
-            draw_badge(view, worker, BADGE_SPEECH + animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT), rise);
-        }
+        Badge badge = state_badge(worker);
+        if (badge == BADGE_NONE) continue;
+        int frame = 0;
+        if (badge == BADGE_SPEECH) frame = animation_frame(SPEECH_FRAME_RATE, 0, BADGE_SPEECH_COUNT);
+        else if (badge == BADGE_HOURGLASS) frame = animation_frame(HOURGLASS_FRAME_RATE, 0, BADGE_HOURGLASS_COUNT);
+        else rise += (int)lround(BADGE_PULSE * sin(state->elapsed * BADGE_PULSE_RATE));
+        draw_badge(view, worker, (int)badge + frame, rise);
     }
 }
 

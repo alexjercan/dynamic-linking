@@ -132,8 +132,12 @@ the same kind in a row are one errand. An employee keeps the current errand and
 the three newest ones. If all spots of a place are taken, it waits at its desk or
 in the lounge.
 
-The lights of the server rack blink while a background job runs. The employee
-does not wait for the job at its desk. `DESK_THINK_SECONDS` and
+The lights of the server rack blink while a background job runs. An idle agent
+that waits for its job shows an hourglass. Its employee does not wait at the
+desk: from the lounge, it goes to the server rack every 15 to 20 seconds, looks at
+the lights, and returns. The agent is not blocked. You can send it a prompt, and
+the hourglass comes back after the turn if the job still runs. Work, a question,
+the end of the job, and a call to the coffee table end the walk at once. `DESK_THINK_SECONDS` and
 `DESK_IDLE_SECONDS` in `office_sim.c` set the two times.
 
 The CLIs of all agents start when the Office opens, so each agent can take

@@ -763,6 +763,40 @@ def speech(dots):
     return c
 
 
+HOURGLASS_INSETS = (0, 0, 1, 2, 3, 3, 2, 1, 0, 0)
+SAND = (236, 170, 60)
+GLASS = (206, 226, 238)
+
+
+def hourglass(sand, turned=False):
+    """A job runs. sand has the rows of the glass with sand. A turned glass lies on its side."""
+    c = Canvas(TILE, TILE)
+    c.rounded(6, 4, 20, 18, WHITE)
+    c.rect(13, 22, 6, 2, WHITE)
+    c.rect(15, 24, 2, 2, WHITE)
+
+    def rect(x, y, width, height, color):
+        # The glass is 12 pixels wide and 14 pixels high.
+        if turned:
+            c.rect(9 + y, 7 + x, height, width, color)
+        else:
+            c.rect(10 + x, 6 + y, width, height, color)
+
+    for y in (0, 12):
+        rect(0, y, 12, 2, WOOD_DARK)
+    for row, inset in enumerate(HOURGLASS_INSETS):
+        rect(1 + inset, 2 + row, 10 - 2 * inset, 1, DARK)
+        rect(2 + inset, 2 + row, 8 - 2 * inset, 1, GLASS)
+        if turned:
+            # The sand lies on the lower side of the glass.
+            depth = min(3, 8 - 2 * inset)
+            rect(10 - inset - depth, 2 + row, depth, 1, SAND)
+        elif row in sand:
+            rect(2 + inset, 2 + row, 8 - 2 * inset, 1, SAND)
+    c.outline()
+    return c
+
+
 def tool_icons():
     """The icons of the tool calls, in the order of Office_Icon in office_tool.h."""
     size = 16
@@ -865,7 +899,8 @@ def assets():
         "coffee_table.png": coffee_table(),
         "box.png": box(),
         "tool_icons.png": tool_icons(),
-        "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3))]),
+        "badges.png": sheet([badge("?"), badge("!"), crown(), *(speech(dots) for dots in (1, 2, 3)),
+                             hourglass((1, 2, 3, 4)), hourglass((2, 3, 4, 5, 8, 9)), hourglass((4, 7, 8, 9)), hourglass((), turned=True)]),
     }
     for index, employee in enumerate(EMPLOYEES, 1):
         result[f"employee_{index}.png"] = employee_sheet(employee)

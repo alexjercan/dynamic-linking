@@ -26,6 +26,7 @@ typedef struct {
     uint32_t target;  // Agent ID for OFFICE_AT_AGENT.
     int spot;         // Claimed spot of the zone, or -1.
     float left;       // Seconds to stay after the arrival.
+    bool check;       // At the server rack: look at a running job. Ends when the agent no longer waits for it.
     bool meeting;     // At the coffee table: also stay while the agent has a turn.
     float age;        // Seconds since this errand became the current one.
 } Office_Errand;
@@ -48,6 +49,7 @@ typedef struct {
     float desk_left;     // Seconds to stay at the desk when idle. Zero means that the worker does not belong there.
     Office_Errand errands[OFFICE_ERRAND_LIMIT];
     size_t errand_count;
+    float check_pause;   // Seconds in the lounge until the next look at a running job.
     bool carrying_box;   // A new employee brings its things. It does nothing else until they are on the desk.
     float unpack_left;   // Seconds to unpack. Not zero only while the box stands on the desk.
     Office_Toast toast;
@@ -100,6 +102,8 @@ bool office_worker_thinking(const Office_Worker *worker);
 bool office_worker_typing(const Office_Worker *worker);
 /* From 0 to 1 on the way in through the door. */
 float office_worker_alpha(const Office_Worker *worker);
+/* Idle while its background job runs. */
+bool office_worker_waits_for_job(const Office_Worker *worker);
 /* Zero without a popup. Goes from 1 to 0 in its last moment. */
 float office_worker_toast_alpha(const Office_Worker *worker);
 /* From 1 to 0 on the way out through the door. */
