@@ -73,7 +73,7 @@ OFFICE_MODULE = modules/office/office.c
 OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip tool ui_bubble ui_chat ui_monitor ui_folder recent theme ui_clock ui_voice ui_paper ui_toast ui_window ui_props ui_todos ui_files ui_jobs ui_coffee)
 OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript file) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
-OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/themes/*.json))
+OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/sfx/*.wav assets/office/themes/*.json))
 OFFICE_CONTENT = $(wildcard assets/office/skills/*/SKILL.md assets/office/prompts/*.md)
 OFFICE_WATCH = $(OFFICE_SRC) modules/office/office.h $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) modules/agent/voice_recorder.h $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
 OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(FILE_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
@@ -100,6 +100,7 @@ office-register:
 
 office-assets:
 	python3 modules/office/gen_assets.py
+	python3 modules/office/gen_sfx.py
 
 test-linux: test-chat-editor
 	@set -e; for test in $(LINUX_TESTS); do python3 tests/$$test.py; done

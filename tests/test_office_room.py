@@ -21,10 +21,11 @@ CLICKS = (((8, 0), "Whiteboard 0"), ((2, 4), "Desk 1"), ((17, 10), "Desk 8"),
 SCREENSHOT_ENV = "OFFICE_SCREENSHOT_DIR"
 
 
-def test_assets(work):
-    generator = work / "modules/office/gen_assets.py"
+def test_generator(work, name):
+    """The files are up to date, and two runs write the same files."""
+    generator = work / "modules/office" / name
     subprocess.run([sys.executable, generator, "--check"], check=True)
-    first, second = work / "first", work / "second"
+    first, second = work / f"first-{name}", work / f"second-{name}"
     for directory in (first, second):
         subprocess.run([sys.executable, generator, directory], check=True)
     names = sorted(path.name for path in first.iterdir())
@@ -127,7 +128,8 @@ def main():
         copy_loader(work)
         for folder in ("modules/agent", "modules/office", "assets/office", "assets/skills", "assets/prompts"):
             shutil.copytree(ROOT / folder, work / folder)
-        test_assets(work)
+        for generator in ("gen_assets.py", "gen_sfx.py"):
+            test_generator(work, generator)
         test_map(work)
         subprocess.run(["make", "build/linker"], cwd=work, check=True)
         with subprocess.Popen(

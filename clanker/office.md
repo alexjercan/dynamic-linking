@@ -419,7 +419,7 @@ the files each time it opens, and `list_skills` each time it runs.
 
 ## Art
 
-`modules/office/gen_assets.py` draws all files in `assets/office/`. It needs
+`modules/office/gen_assets.py` draws the PNG files in `assets/office/`. It needs
 only the Python standard library. Edit the script, not the PNG files.
 
 ```fish
@@ -434,6 +434,22 @@ sheet table in `office.c`. A missing image or a wrong size is an error.
 
 Each employee sheet has four frames per row. The rows are walk, idle, and talk
 (down, left, right, up for each), then type.
+
+## Sounds
+
+`modules/office/gen_sfx.py` writes the sounds in `assets/office/sfx/`. The file
+name is the cue, for example `ui_click.wav`. All files are mono, 16-bit, and
+44100 Hz. The script needs only the Python standard library. Edit the script, not
+the WAV files.
+
+```fish
+make office-assets
+python3 modules/office/gen_sfx.py --check
+```
+
+To listen to five proposals for each cue, open `clanker/office-sfx-audition.html`
+in a browser. The page and the script have the same synth. The page plays at 70%
+volume by default, which is about half of the level in the files.
 
 ## Agents
 
