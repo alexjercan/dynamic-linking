@@ -6,8 +6,11 @@
 #include <inttypes.h>
 #include <string.h>
 
-#define LIST_PERCENT 44
-#define OWNER_COLUMNS 12
+#define LIST_PERCENT 52
+#define OWNER_COLUMNS 10
+#define DETACH "Detach"
+#define DETACH_COLUMNS 7
+#define DETACHED "Detached. The file is still on the disk."
 #define REFRESH_SECONDS 0.5
 #define OPEN_ERROR "Could not open the file in its default application."
 #define ALLOCATION_ERROR "Could not allocate the file list."
@@ -167,15 +170,25 @@ void office_files_update(const Office_Window *window, Rectangle header, Rectangl
         office_window_text(window, "No agent has presented a file.", row, office_theme()->muted);
         return;
     }
+    int detach = -1;
     for (int i = list.first; i < list.end; ++i) {
         Rectangle row = office_window_row(window, &list, i);
         office_window_draw_row(window, row, i == selected);
         const char *name = chat_file_name(rows[i].path);
-        Rectangle owner = {row.x + row.width - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
+        Rectangle button = {row.x + row.width - DETACH_COLUMNS * cell, row.y, DETACH_COLUMNS * cell, row.height};
+        Rectangle owner = {button.x - (OWNER_COLUMNS + 1) * cell, row.y, OWNER_COLUMNS * cell, row.height};
         Color color = i == selected ? office_theme()->accent_text : office_theme()->text;
         office_window_text(window, name, (Rectangle){row.x + cell, row.y, owner.x - row.x - 2 * cell, row.height}, color);
         office_window_text(window, owner_name(window, rows[i].agent), owner, i == selected ? color : office_theme()->muted);
-        if (office_window_clicked(window, "File", name, row)) selected = i;
+        office_window_text(window, DETACH, button, office_window_hover(window, button) ? office_theme()->heading : color);
+        if (office_window_clicked(window, DETACH, name, button)) detach = i;
+        if (office_window_clicked(window, "File", name, (Rectangle){row.x, row.y, button.x - row.x - 1, row.height})) selected = i;
+    }
+    if (detach >= 0) {
+        const char *problem = agent_namespaces_detach_file(window->spaces, window->folder, rows[detach].agent, rows[detach].path);
+        office_window_say(problem != NULL ? problem : DETACHED);
+        printer.refreshed = -REFRESH_SECONDS;  // The next frame has the new list.
+        if (detach == selected && count > 1) selected += selected + 1 < count ? 1 : -1;
     }
     if (selected != before) {
         printer.agent = rows[selected].agent;

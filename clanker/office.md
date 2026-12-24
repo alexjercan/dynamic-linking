@@ -257,10 +257,13 @@ tools at once.
 | `[-]` | Cancelled |
 
 **Printer.** The files that the agents presented with `attach_files` or
-`preview_file`, by desk and newest first. The list comes from the
-conversations, so `/new`, `/clear`, and firing an agent remove its files from
-the list. The files stay on the disk. The window shows images and the first
-64 KB of text. **Open** uses the default application, also for videos.
+`preview_file`, by desk and newest first. The list comes from the conversations,
+so `/new`, `/clear`, and firing an agent remove its files from the list. The
+files stay on the disk. The window shows images and the first 64 KB of text.
+**Open** uses the default application, also for videos. **Detach** removes a
+file from the list of its agent, also after a restart. It does not delete the
+file or change the chat. If the agent presents the file again, it is back in the
+list.
 
 **Server rack.** The background jobs of all agents, active ones first, with
 their live output. **Stop** ends a job. **Delete** removes a finished job from

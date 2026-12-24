@@ -181,6 +181,7 @@ typedef struct {
 #define STATE_PROMPT_APPLIED "appliedRevision"
 #define STATE_PROMPT_PRESETS "promptPresets"
 #define STATE_SKILLS "skills"
+#define STATE_DETACHED "detachedFiles" // Office only.
 /* Per-agent files in the workspace state folder. The draft is composer text. The
  * unsent file holds a first prompt queued while the CLI starts, until the CLI
  * accepts it or the chat takes it back. Neither file is sent automatically. */
@@ -250,6 +251,8 @@ typedef struct {
     char session_id[AGENT_SESSION_CAP];
     char initial_prompt[AGENT_INITIAL_PROMPT_CAP];
     Agent_Skill_Set skills;
+    // Path to a number of presented files. The user removed the path from the first files of this number. Can be NULL.
+    Json *detached;
     uint64_t prompt_revision, applied_revision, steering_revision, turn_revision;
     char *opening_prompt;
     char *unsent_prompt; // User prompt that startup could not submit; returned to the composer.
@@ -1130,6 +1133,7 @@ static void free_agent(Agent *a) {
     aids_string_builder_free(&a->line);
     aids_string_builder_free(&a->pending);
     aids_string_builder_free(&a->transcript);
+    json_object_put(a->detached);
     aids_array_free(&a->live);
     steer_removed(a, 0);
     aids_array_free(&a->steering);
@@ -1629,6 +1633,8 @@ static const char *reset_conversation(Agent *a) {
     a->resume = false;
     a->session_id[0] = '\0';
     aids_string_builder_clear(&a->transcript);
+    json_object_put(a->detached);
+    a->detached = NULL;
     a->history_failed = false;
     a->history_patch_at = 0;
     ++a->history_revision;
@@ -2300,6 +2306,64 @@ static bool load_skills(Agent *a, Json *entry) {
     return true;
 }
 
+typedef bool (*Add_File)(void *context, const char *path);
+
+static bool add_files(const char *body, size_t size, Add_File add, void *context) {
+    struct json_tokener *tokener = size < INT_MAX ? json_tokener_new() : NULL;
+    Json *files = tokener ? json_tokener_parse_ex(tokener, body, (int)size) : NULL;
+    bool ok = json_object_is_type(files, json_type_array);
+    for (size_t i = 0; ok && i < json_object_array_length(files); ++i) {
+        const char *path;
+        size_t length;
+        ok = read_string(json_object_array_get_idx(files, i), &path, &length) && add(context, path);
+    }
+    json_object_put(files);
+    if (tokener) json_tokener_free(tokener);
+    return ok;
+}
+
+/* All files that the agent presented in its conversation, oldest first. */
+static bool presented_files(const Agent *a, Add_File add, void *context) {
+    static const History_Kind kinds[] = {ROW_ATTACH, ROW_PREVIEW};
+    size_t sizes[2];
+    char *next[2];
+    for (size_t i = 0; i < 2; ++i) next[i] = find_record(&a->transcript, 0, history_prefix[kinds[i]], &sizes[i]);
+    while (next[0] || next[1]) {
+        size_t i = !next[0] || (next[1] && next[1] < next[0]);
+        size_t prefix = strlen(history_prefix[kinds[i]]);
+        if (!add_files(next[i] + prefix, sizes[i] - prefix, add, context)) return false;
+        size_t end = (size_t)(next[i] - (char *)a->transcript.items.items) + sizes[i];
+        next[i] = find_record(&a->transcript, end, history_prefix[kinds[i]], &sizes[i]);
+    }
+    const History_Row *live = (const History_Row *)a->live.items;
+    for (size_t i = 0; i < a->live.count; ++i) {
+        if (live[i].kind != ROW_ATTACH && live[i].kind != ROW_PREVIEW) continue;
+        if (!add_files((const char *)live[i].text.items.items, live[i].text.items.count, add, context)) return false;
+    }
+    return true;
+}
+
+static bool count_file(void *context, const char *path) {
+    (void)path;
+    ++*(uint64_t *)context;
+    return true;
+}
+
+static bool load_detached(Agent *a, Json *entry) {
+    Json *detached;
+    if (!json_object_object_get_ex(entry, STATE_DETACHED, &detached)) return true;
+    uint64_t count = 0;
+    if (!json_object_is_type(detached, json_type_object) || !presented_files(a, count_file, &count)) return false;
+    json_object_object_foreach(detached, path, value) {
+        uint64_t before;
+        if (!read_uint(detached, path, INT64_MAX, &before)) return false;
+        // After a crash the transcript can be shorter. The mark must not hide files of later turns.
+        if (before > count && json_object_set_uint64(value, count) != 1) return false;
+    }
+    a->detached = json_object_get(detached);
+    return true;
+}
+
 static bool load_state(Agent_Manager *manager, Json *state) {
     if (!state) return true;
     uint64_t version, selected, last_id, last_message;
@@ -2339,7 +2403,7 @@ static bool load_state(Agent_Manager *manager, Json *state) {
         if (validate_create(manager, &r)) return false;
         Agent *a = create_agent(manager, &r, (uint32_t)id);
         if (!a || !load_initial_prompt(a, entry) || !load_skills(a, entry) || !append_slice(&a->transcript,
-                                aids_string_slice_from_parts((const unsigned char *)transcript, length))) return false;
+                                aids_string_slice_from_parts((const unsigned char *)transcript, length)) || !load_detached(a, entry)) return false;
         a->tool_serial = a->old_serial = serial;
         interrupt_btw(a);
         a->info.parent_id = (uint32_t)parent;
@@ -2442,6 +2506,7 @@ static bool save_agent(Json *agents, const Agent *a) {
         put(entry, STATE_TRANSCRIPT, json_object_new_string_len(transcript, (int)a->transcript.items.count)) &&
         save_initial_prompt(entry, a) &&
         save_skills(entry, &a->skills) &&
+        (!a->detached || put(entry, STATE_DETACHED, json_object_get(a->detached))) &&
         (a->resume ? put(entry, STATE_SESSION, json_object_new_string(a->session_id)) :
                      put(entry, STATE_SESSION, json_object_new_boolean(false))) &&
         json_object_array_add(agents, entry) == 0) return true;
@@ -2807,41 +2872,35 @@ const char *agent_namespaces_background_action(Agent_Namespaces *spaces, uint32_
     return stop ? background_stop(&a->background, job) : background_remove(&a->background, job);
 }
 
-static bool add_files(const char *body, size_t size, bool (*add)(void *context, const char *path), void *context) {
-    struct json_tokener *tokener = size < INT_MAX ? json_tokener_new() : NULL;
-    Json *files = tokener ? json_tokener_parse_ex(tokener, body, (int)size) : NULL;
-    bool ok = json_object_is_type(files, json_type_array);
-    for (size_t i = 0; ok && i < json_object_array_length(files); ++i) {
-        const char *path;
-        size_t length;
-        ok = read_string(json_object_array_get_idx(files, i), &path, &length) && add(context, path);
-    }
-    json_object_put(files);
-    if (tokener) json_tokener_free(tokener);
-    return ok;
+typedef struct {
+    const Agent *agent;
+    uint64_t index;
+    Add_File add;
+    void *context;
+} Attached_Files;
+
+static bool add_attached(void *context, const char *path) {
+    Attached_Files *files = context;
+    uint64_t index = files->index++, before;
+    // Presented again after the detach, the file is back.
+    if (files->agent->detached && read_uint(files->agent->detached, path, INT64_MAX, &before) && index < before) return true;
+    return files->add(files->context, path);
 }
 
 bool agent_namespaces_files(const Agent_Namespaces *spaces, uint32_t ns, uint32_t id,
                             bool (*add)(void *context, const char *path), void *context) {
-    static const History_Kind kinds[] = {ROW_ATTACH, ROW_PREVIEW};
     const Agent *a = namespace_agent(spaces, ns, id);
-    if (!a) return false;
-    size_t sizes[2];
-    char *next[2];
-    for (size_t i = 0; i < 2; ++i) next[i] = find_record(&a->transcript, 0, history_prefix[kinds[i]], &sizes[i]);
-    while (next[0] || next[1]) {
-        size_t i = !next[0] || (next[1] && next[1] < next[0]);
-        size_t prefix = strlen(history_prefix[kinds[i]]);
-        if (!add_files(next[i] + prefix, sizes[i] - prefix, add, context)) return false;
-        size_t end = (size_t)(next[i] - (char *)a->transcript.items.items) + sizes[i];
-        next[i] = find_record(&a->transcript, end, history_prefix[kinds[i]], &sizes[i]);
-    }
-    const History_Row *live = (const History_Row *)a->live.items;
-    for (size_t i = 0; i < a->live.count; ++i) {
-        if (live[i].kind != ROW_ATTACH && live[i].kind != ROW_PREVIEW) continue;
-        if (!add_files((const char *)live[i].text.items.items, live[i].text.items.count, add, context)) return false;
-    }
-    return true;
+    return a && presented_files(a, add_attached, &(Attached_Files){.agent = a, .add = add, .context = context});
+}
+
+const char *agent_namespaces_detach_file(Agent_Namespaces *spaces, uint32_t ns, uint32_t id, const char *path) {
+    Agent *a = namespace_agent(spaces, ns, id);
+    if (!a) return UNKNOWN_AGENT;
+    uint64_t count = 0;
+    if (!presented_files(a, count_file, &count)) return "Could not read the files of this agent.";
+    if (!a->detached) a->detached = json_object_new_object();
+    if (!a->detached || !put(a->detached, path, json_object_new_uint64(count))) return AGENT_ALLOCATION_FAILED;
+    return save_state(a->manager) ? NULL : "Could not save the change.";
 }
 
 static uint32_t namespace_find(const Agent_Namespaces *spaces, const char *path) {

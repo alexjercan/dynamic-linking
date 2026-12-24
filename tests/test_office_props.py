@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import zlib
 
-from test_chat import until
+from test_chat import PROMPT, RESET, request, until
 from test_mcp import (
-    ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, PREVIEW_FILE, TODO_CREATE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp,
+    ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, PREVIEW_FILE, TODO_CREATE, TODO_GET, TODO_LIST, TODO_UPDATE, Mcp, launches,
 )
 from test_office_sim import MODULE, hire, office_window
 from test_office_theme import click_at
@@ -196,6 +196,22 @@ def test_printer(office, clients, folder):
     press(office, "File", "picture.png")
     shown(office, "image", lambda state: state["image"] == 120)
     office.screenshot("props-printer-image.png")
+    # Detach removes one entry of one agent. The file stays on the disk.
+    press(office, "Detach", "report.md")
+    state = shown(office, "detached report", lambda state: not controls(state, "File", "report.md"))
+    assert len(controls(state, "File", "picture.png")) == 2 and "still on the disk" in state["notice"]
+    assert report.is_file()
+    press(office, "Detach", "picture.png")
+    shown(office, "one entry", lambda state: len(controls(state, "File")) == 1 and state["image"] == 120)
+    office.screenshot("props-printer-detach.png")
+    close(office)
+    open_prop(office, PRINTER, "Printer")
+    assert len(controls(props(office), "File")) == 1, "still detached"
+    # A file that the agent presents again is back, and its other files are not.
+    ada.tool(ATTACH_FILES, {"paths": [str(report)]})
+    shown(office, "attached again", lambda state: [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png"])
+    press(office, "File", "picture.png")
+    shown(office, "image of Bob", lambda state: state["image"] == 120)
     opened = folder / "opened"
     press(office, "Open")
     until(lambda: opened.exists() and opened.read_text() == str(picture), "opened in the default application")
@@ -226,6 +242,25 @@ def test_windows(office, ada):
     open_prop(office, WHITEBOARD, "Whiteboard")
     shown(office, "to-do after a reload", lambda state: controls(state, "To-do", "From an agent"))
     close(office)
+    open_prop(office, PRINTER, "Printer")
+    shown(office, "files after a reload", lambda state: len(controls(state, "File")) == 2)
+    close(office)
+
+
+def test_restart(office, ada, picture):
+    """Detached files stay away after a restart. A new conversation forgets them."""
+    until(lambda: office.workers(), "agents")
+    open_prop(office, PRINTER, "Printer")
+    state = shown(office, "files after a restart", lambda state: controls(state, "File"))
+    assert [control["item"] for control in controls(state, "File")] == ["report.md", "picture.png"]
+    assert request(office.build, RESET, ada).ok
+    shown(office, "new conversation", lambda state: [control["item"] for control in controls(state, "File")] == ["picture.png"])
+    # A stopped agent starts with the next prompt.
+    index = len(launches(office.build))
+    assert request(office.build, PROMPT, ada, prompt=b"Hello").ok
+    Mcp(office.build, index, "pi").tool(ATTACH_FILES, {"paths": [str(picture)]})
+    shown(office, "first file of the new conversation", lambda state: len(controls(state, "File", "picture.png")) == 2)
+    close(office)
 
 
 def desktop(folder):
@@ -244,15 +279,18 @@ def desktop(folder):
 def main():
     with TemporaryDirectory(prefix="office-props-") as temp:
         folder = Path(temp)
-        with patch.dict(os.environ, desktop(folder)), office_window() as open_office, open_office() as office:
-            ids = [hire(office.build, name, CONFIGS["pi"]) for name in (b"Ada", b"Bob")]
-            clients = [Mcp(office.build, index, "pi") for index in range(2)]
-            for id in ids:
-                office.settled(id)
-            test_whiteboard(office, ids[0], clients[0])
-            test_rack(office, clients)
-            test_printer(office, clients, folder)
-            test_windows(office, ids[0])
+        with patch.dict(os.environ, desktop(folder)), office_window() as open_office:
+            with open_office() as office:
+                ids = [hire(office.build, name, CONFIGS["pi"]) for name in (b"Ada", b"Bob")]
+                clients = [Mcp(office.build, index, "pi") for index in range(2)]
+                for id in ids:
+                    office.settled(id)
+                test_whiteboard(office, ids[0], clients[0])
+                test_rack(office, clients)
+                test_printer(office, clients, folder)
+                test_windows(office, ids[0])
+            with open_office() as office:
+                test_restart(office, ids[0], folder / "picture.png")
     print("PASS: Office whiteboard, server rack, and printer windows")
 
 
