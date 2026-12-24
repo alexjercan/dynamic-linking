@@ -6,13 +6,13 @@ import os
 import subprocess
 
 from test_chat import (
-    ADD_FOLDER, CANCEL, CREATE, GET, LIST, PROMPT, STOP_CLOSE_FOLDER, chat_window, completed, launches, prompt, request,
-    until,
+    ADD_FOLDER, CANCEL, CREATE, GET, LIST, PROMPT, STOP_CLOSE_FOLDER, chat_window, completed, launches, package_flags,
+    prompt, request, until,
 )
 from test_mcp import (
     CREATE_AGENT, LIST_AGENTS, Mcp, PI, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST, TODO_UPDATE,
 )
-from test_reload import wait_for
+from test_reload import FIXTURES, ROOT, wait_for
 from test_workspace import CONFIGS, start, state_file
 
 
@@ -26,6 +26,8 @@ def test_todos(work, display, state_home):
     other = work.parent / "other project"
     (other / "build").mkdir(parents=True)
     store = state_file(state_home, work)
+    description = "Line of project details.\n" * 400
+    updated_description = description + "Independent edit"
 
     def disk():
         return json.loads(store.read_bytes())["todos"]
@@ -141,6 +143,15 @@ def test_todos(work, display, state_home):
         assert changed["description"] == "First line\nSecond line"
         assert changed["status"] == "blocked" and changed["assigned_to"] == worker_id
 
+        root.tool(TODO_UPDATE, {"id": plan, "description": description})
+        click(929, 271)
+        click(240, 260)
+        key("ctrl+End")
+        xdo("type", "--delay", "45", "Sidebar edit")
+        click(681, 472)
+        changed = until(lambda: (t := todo(root, plan))["description"] == description + "Sidebar edit" and t,
+                        "append to the long description in the editor")
+
         click(929, 271)
         key("ctrl+a")
         xdo("type", "--delay", "45", "Discard this title")
@@ -159,7 +170,8 @@ def test_todos(work, display, state_home):
         click(681, 362)
         until(lambda: not listed(root), "confirmed subtree deletion through the sidebar")
 
-        parent = create(root, "Project plan", description="Private project state")
+        parent = create(root, "Project plan", description=description)
+        assert todo(root, parent)["description"] == description
         peer = create(worker, "Another root")
         chain = [parent]
         for depth in range(24):
@@ -168,11 +180,11 @@ def test_todos(work, display, state_home):
         deepest = chain[-1]
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(root.tool, TODO_UPDATE, {"id": deepest, "status": "blocked"})
-            b = pool.submit(worker.tool, TODO_UPDATE, {"id": deepest, "description": "Independent edit"})
+            b = pool.submit(worker.tool, TODO_UPDATE, {"id": deepest, "description": updated_description})
             a.result()
             b.result()
         deep = todo(root, deepest)
-        assert deep["status"] == "blocked" and deep["description"] == "Independent edit"
+        assert deep["status"] == "blocked" and deep["description"] == updated_description
         assert [p["id"] for p in deep["ancestors"]] == chain[-2::-1]
         assert [t["id"] for t in listed(root, root_id=parent)] == chain
         root.tool(TODO_UPDATE, {"id": deepest, "assigned_to": None})
@@ -234,7 +246,8 @@ def test_todos(work, display, state_home):
         assert request(build, GET, owner, namespace_id=1).ok
         resumed = Mcp(build, launch_index, "pi")
         assert [t["id"] for t in listed(resumed, root_id=parent)] == chain
-        assert todo(resumed, deepest)["description"] == "Independent edit"
+        assert todo(resumed, parent)["description"] == description
+        assert todo(resumed, deepest)["description"] == updated_description
         assert disk() == saved
         resumed.tool(TODO_DELETE, {"id": parent, "recursive": True})
         assert not any(t["id"] in chain for t in listed(resumed))
@@ -376,8 +389,19 @@ def test_todo_claim(work, display, state_home):
         assert task(new)["status"] == "completed"
 
 
+def test_todo_memory(work):
+    program = work / "build/test-todo-memory"
+    subprocess.run([
+        "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address",
+        FIXTURES / "todo_memory.c", ROOT / "modules/agent/agent_todo.c", "-o", program,
+        *package_flags(work, "json-c", "glib-2.0"),
+    ], check=True)
+    subprocess.run([program], env=os.environ | {"ASAN_OPTIONS": "detect_leaks=1"}, check=True)
+
+
 def main():
     with chat_window() as (work, display, state_home):
+        test_todo_memory(work)
         test_todos(work, display, state_home)
     with chat_window() as (work, display, state_home):
         test_todo_claim(work, display, state_home)

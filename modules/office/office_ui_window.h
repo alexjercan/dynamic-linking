@@ -87,6 +87,9 @@ void office_window_draw_row(const Office_Window *window, Rectangle row, bool sel
 /* One line, or several lines if multiline is true. */
 void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
                          Rectangle area, bool multiline, const char *placeholder);
+/* Several lines without a limit for the length. */
+void office_window_grow_field(const Office_Window *window, const char *name, Editor *editor, Aids_String_Builder *text,
+                              Rectangle area, const char *placeholder);
 /* A text field for a message. Shift+Enter starts a new line. Returns true for Enter. */
 bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
                             Rectangle area, const char *placeholder);

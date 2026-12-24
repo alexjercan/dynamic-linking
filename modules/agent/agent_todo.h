@@ -20,8 +20,7 @@
 #define TODO_STATUS "status"
 #define TODO_ROOT "root_id"
 #define TODO_RECURSIVE "recursive"
-#define TODO_TITLE_MAX 160
-#define TODO_DESCRIPTION_MAX 4096
+#define TODO_TITLE_MAX 256 // UTF-8 bytes.
 #define TODO_LIMIT 512
 
 typedef enum { TODO_PENDING, TODO_IN_PROGRESS, TODO_COMPLETED, TODO_BLOCKED, TODO_CANCELLED, TODO_STATUS_COUNT } Todo_Status;
@@ -31,7 +30,8 @@ typedef struct {
     uint32_t id, parent_id, assigned_to, created_by;
     Todo_Status status;
     bool collapsed;
-    char title[TODO_TITLE_MAX + 1], description[TODO_DESCRIPTION_MAX + 1];
+    char title[TODO_TITLE_MAX + 1];
+    Aids_String_Builder description; // Ends with NUL, or has no items if it is empty. Read it with todo_description.
     // Derived from creation order and parent IDs. Not serialized.
     uint32_t child, sibling, depth, root, completed, leaves;
 } Todo;
@@ -59,6 +59,9 @@ typedef struct {
 const char *todo_status_id(Todo_Status);
 const char *todo_status_label(Todo_Status);
 bool todo_parse_status(const char *, Todo_Status *);
+/* Replace the text and end it with NUL. On failure the old text stays. The builder can be zeroed. */
+bool todo_set_text(Aids_String_Builder *, const char *text);
+const char *todo_description(const Todo *);
 const Todo *todo_find(const Todo_Tree *, uint32_t id);
 const Todo *todo_next(const Todo_Tree *, const Todo *, bool skip_children);
 /* Choose the next task for an idle agent: its own pending work first, then unassigned work if allowed. */

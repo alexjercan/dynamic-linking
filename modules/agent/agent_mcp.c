@@ -180,7 +180,7 @@ static const char overseer_instructions[] =
 
 typedef enum {
     FIELD_ID, FIELD_NULLABLE_ID, FIELD_TEXT, FIELD_STRING, FIELD_BOOL, FIELD_HARNESS,
-    FIELD_TODO_STATUS, FIELD_PATHS, FIELD_ARGV, FIELD_ARGUMENT, FIELD_TIMEOUT,
+    FIELD_TODO_TITLE, FIELD_TODO_STATUS, FIELD_PATHS, FIELD_ARGV, FIELD_ARGUMENT, FIELD_TIMEOUT,
     FIELD_QUESTIONS, FIELD_QUESTION, FIELD_OPTIONS, FIELD_ANSWERS, FIELD_ANSWER,
 } Field_Type;
 
@@ -202,7 +202,10 @@ typedef struct {
 #define AGENT_FIELDS(field) field(MCP_NAME, FIELD_TEXT), field(ARG_HARNESS, FIELD_HARNESS), \
     OPTIONAL(ARG_PROVIDER, FIELD_TEXT), field(ARG_MODEL_ID, FIELD_TEXT), field(ARG_THINKING, FIELD_TEXT), \
     OPTIONAL(ARG_INITIAL_PROMPT, FIELD_STRING)
-#define TODO_FIELDS(title) title(TODO_TITLE, FIELD_TEXT), OPTIONAL(TODO_DESCRIPTION, FIELD_STRING), \
+#define STRING_VALUE(value) #value
+#define STRING(value) STRING_VALUE(value)
+#define TODO_TITLE_HINT "The title is one line of at most " STRING(TODO_TITLE_MAX) " UTF-8 bytes. Put details in the description. "
+#define TODO_FIELDS(title) title(TODO_TITLE, FIELD_TODO_TITLE), OPTIONAL(TODO_DESCRIPTION, FIELD_STRING), \
     OPTIONAL(TODO_ASSIGNED, FIELD_NULLABLE_ID), OPTIONAL(TODO_STATUS, FIELD_TODO_STATUS)
 
 static const Tool_Field question_fields[] = {
@@ -254,7 +257,7 @@ static const Tool_Spec tools[] = {
     { MCP_BG_DELETE, "Remove one of your finished background jobs from your job list after you read its output. "
       "A running job must be stopped and finished first.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },
-    { TODO_CREATE_TOOL, "Create a shared to-do for multi-step project work. "
+    { TODO_CREATE_TOOL, "Create a shared to-do for multi-step project work. " TODO_TITLE_HINT
       "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents. "
       "A subtask cannot go under a completed or cancelled to-do.",
       FIELDS(TODO_FIELDS(REQUIRED), OPTIONAL(TODO_PARENT, FIELD_ID)), NULL },
@@ -267,7 +270,7 @@ static const Tool_Spec tools[] = {
     { TODO_CLAIM_TOOL, "Atomically assign a pending leaf to-do to yourself and set it in progress. It must be unassigned or already assigned to you. "
       "Use this to pick up work. Proceed only if the claim succeeds.",
       FIELDS(REQUIRED(TODO_ID, FIELD_ID)), NULL },
-    { TODO_UPDATE_TOOL, "Update supplied fields on a shared project to-do. "
+    { TODO_UPDATE_TOOL, "Update supplied fields on a shared project to-do. " TODO_TITLE_HINT
       "Record blockers and mark work completed only after verification. Set assigned_to to null to unassign it.",
       FIELDS(REQUIRED(TODO_ID, FIELD_ID), TODO_FIELDS(OPTIONAL)), NULL },
     { TODO_DELETE_TOOL, "Delete a shared to-do. If it has subtasks, explicitly set recursive to true.",
@@ -429,6 +432,7 @@ static Json *field_schema(Field_Type type) {
         return schema_wrap_array(SCHEMA_ENUM, choices, true);
     }
     case FIELD_TEXT: return schema_number(schema_type(SCHEMA_STRING), SCHEMA_MIN_LENGTH, 1);
+    case FIELD_TODO_TITLE: return schema_number(field_schema(FIELD_TEXT), SCHEMA_MAX_LENGTH, TODO_TITLE_MAX);
     case FIELD_STRING: return schema_type(SCHEMA_STRING);
     case FIELD_BOOL: return schema_type(SCHEMA_BOOLEAN);
     case FIELD_PATHS: return array_schema(FIELD_TEXT, AGENT_ATTACHMENT_LIMIT);
@@ -818,31 +822,57 @@ static const char *list_projects(const Agent_Manager *overseer, Json *data) {
     return NULL;
 }
 
-static bool read_todo_fields(Json *args, Todo_Change *change, size_t *known) {
+/* A string of any length, or NULL. A NUL byte would cut the text. */
+static const char *whole_string(Json *value) {
+    if (!json_object_is_type(value, json_type_string)) return NULL;
+    const char *text = json_object_get_string(value);
+    return strlen(text) == (size_t)json_object_get_string_len(value) ? text : NULL;
+}
+
+/* Returns what is wrong with a field, or NULL. todo_apply checks the text of the title and the description. */
+static const char *read_todo_fields(Json *args, Todo_Change *change, size_t *known) {
     Json *value;
     if (json_object_object_get_ex(args, TODO_TITLE, &value)) {
-        if (!(change->title = string(value, TODO_TITLE_MAX))) return false;
+        if (!(change->title = whole_string(value))) return "Invalid " TODO_TITLE ": use a string without NUL characters.";
         ++*known;
     }
     if (json_object_object_get_ex(args, TODO_DESCRIPTION, &value)) {
-        if (!json_object_is_type(value, json_type_string)) return false;
-        change->description = json_object_get_string(value);
-        size_t bytes = (size_t)json_object_get_string_len(value);
-        if (bytes > TODO_DESCRIPTION_MAX || strlen(change->description) != bytes) return false;
+        if (!(change->description = whole_string(value)))
+            return "Invalid " TODO_DESCRIPTION ": use a string without NUL characters.";
         ++*known;
     }
     if (json_object_object_get_ex(args, TODO_STATUS, &value)) {
-        if (!todo_parse_status(string(value, 16), &change->status)) return false;
+        if (!todo_parse_status(whole_string(value), &change->status))
+            return "Invalid " TODO_STATUS ": use pending, in_progress, completed, blocked, or cancelled.";
         change->set_status = true;
         ++*known;
     }
     if (json_object_object_get_ex(args, TODO_ASSIGNED, &value)) {
         change->assigned_to = arg_id(args, TODO_ASSIGNED);
-        if (value && !change->assigned_to) return false;
+        if (value && !change->assigned_to) return "Invalid " TODO_ASSIGNED ": use the ID of an agent, or null.";
         change->set_assignment = true;
         ++*known;
     }
-    return true;
+    return NULL;
+}
+
+/* Read the arguments of todo_create or todo_update. Returns what is wrong, or NULL. */
+static const char *read_todo_change(Json *args, size_t count, Todo_Change *change) {
+    bool create = change->op == TODO_CREATE;
+    const char *key = create ? TODO_PARENT : TODO_ID;
+    uint32_t *id = create ? &change->parent_id : &change->id;
+    size_t known = 0;
+    if (json_object_object_get_ex(args, key, NULL)) {
+        if (!(*id = arg_id(args, key)))
+            return create ? "Invalid " TODO_PARENT ": use the ID of a to-do." : "Invalid " TODO_ID ": use the ID of a to-do.";
+        ++known;
+    } else if (!create) return "Missing " TODO_ID ".";
+    const char *error = read_todo_fields(args, change, &known);
+    if (error) return error;
+    if (count != known)
+        return create ? "Unknown argument. Use " TODO_TITLE ", " TODO_DESCRIPTION ", " TODO_PARENT ", " TODO_ASSIGNED ", and " TODO_STATUS "."
+                      : "Unknown argument. Use " TODO_ID ", " TODO_TITLE ", " TODO_DESCRIPTION ", " TODO_ASSIGNED ", and " TODO_STATUS ".";
+    return !create && count < 2 ? "Supply at least one field to update." : NULL;
 }
 
 static bool read_todo_filter(Json *args, size_t count, Todo_Filter *filter) {
@@ -1228,33 +1258,22 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         data = error ? NULL : todo_json(tree, todo_find(tree, task_id), true);
     } else if (!strcmp(name, TODO_CREATE_TOOL) || !strcmp(name, TODO_UPDATE_TOOL) || !strcmp(name, TODO_DELETE_TOOL)) {
         Todo_Change change = {.created_by = caller};
-        size_t known;
-        if (!strcmp(name, TODO_CREATE_TOOL)) {
-            change.op = TODO_CREATE;
-            known = 0;
-            if (json_object_object_get_ex(args, TODO_PARENT, &value)) {
-                if (!(change.parent_id = arg_id(args, TODO_PARENT))) goto invalid;
+        if (!strcmp(name, TODO_DELETE_TOOL)) {
+            change.op = TODO_DELETE;
+            if (!(change.id = arg_id(args, TODO_ID))) goto invalid;
+            size_t known = 1;
+            if (json_object_object_get_ex(args, TODO_RECURSIVE, &value)) {
+                if (!json_object_is_type(value, json_type_boolean)) goto invalid;
+                change.recursive = json_object_get_boolean(value);
                 ++known;
             }
-            if (!read_todo_fields(args, &change, &known) || !change.title || count != known) goto invalid;
+            if (count != known) goto invalid;
         } else {
-            if (!(change.id = arg_id(args, TODO_ID))) goto invalid;
-            known = 1;
-            if (!strcmp(name, TODO_UPDATE_TOOL)) {
-                change.op = TODO_UPDATE;
-                if (!read_todo_fields(args, &change, &known) || count != known || count < 2) goto invalid;
-            } else {
-                change.op = TODO_DELETE;
-                if (json_object_object_get_ex(args, TODO_RECURSIVE, &value)) {
-                    if (!json_object_is_type(value, json_type_boolean)) goto invalid;
-                    change.recursive = json_object_get_boolean(value);
-                    ++known;
-                }
-                if (count != known) goto invalid;
-            }
+            change.op = !strcmp(name, TODO_CREATE_TOOL) ? TODO_CREATE : TODO_UPDATE;
+            error = read_todo_change(args, count, &change);
         }
         uint32_t task_id;
-        error = agent_mcp_todo_change(manager, &change, &task_id);
+        if (!error) error = agent_mcp_todo_change(manager, &change, &task_id);
         if (error) data = NULL;
         else if (change.op == TODO_DELETE) {
             data = json_object_new_object();
@@ -1264,7 +1283,7 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
             const Todo_Tree *tree = agent_mcp_todos(manager);
             const Todo *task = todo_find(tree, task_id);
             data = todo_json(tree, task, false);
-            put_string(data, TODO_DESCRIPTION, task->description);
+            put_string(data, TODO_DESCRIPTION, todo_description(task));
         }
     } else if (strcmp(name, MCP_ASK) == 0) {
         Agent_Question question = {0};

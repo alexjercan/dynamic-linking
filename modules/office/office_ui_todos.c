@@ -11,10 +11,12 @@
 #define ASSIGNEE_COLUMNS 12
 #define ASSIGNEE_LIST_COLUMNS 3  // Of the choices in the form.
 #define NOBODY "Nobody"
+#define NO_MEMORY "Not enough memory for the description."
 #define UNSAVED "Save or discard your changes first."
 
 typedef struct {
-    char title[TODO_TITLE_MAX + 1], description[TODO_DESCRIPTION_MAX + 1];
+    char title[TODO_TITLE_MAX + 1];
+    Aids_String_Builder description;
     Todo_Status status;
     uint32_t assignee;
 } Fields;
@@ -30,6 +32,8 @@ static struct {
 } board;
 
 void office_todos_unload(void) {
+    aids_string_builder_free(&board.saved.description);
+    aids_string_builder_free(&board.form.description);
     memset(&board, 0, sizeof board);
 }
 
@@ -39,15 +43,19 @@ bool office_todos_escape(void) {
     return open;
 }
 
+static bool same_description(const Fields *a, const Fields *b) {
+    return strcmp(builder_text(&a->description), builder_text(&b->description)) == 0;
+}
+
 static bool changed(void) {
     const Fields *saved = &board.saved, *form = &board.form;
-    return strcmp(saved->title, form->title) != 0 || strcmp(saved->description, form->description) != 0 ||
+    return strcmp(saved->title, form->title) != 0 || !same_description(saved, form) ||
            saved->status != form->status || saved->assignee != form->assignee;
 }
 
 static void show(uint32_t id) {
     int scroll = board.scroll;
-    memset(&board, 0, sizeof board);
+    office_todos_unload();
     board.scroll = scroll;
     board.selected = id;
 }
@@ -63,11 +71,15 @@ static void start_new(uint32_t parent) {
 static void refresh(const Todo *todo) {
     Fields *saved = &board.saved, *form = &board.form;
     if (strcmp(saved->title, form->title) == 0) memcpy(form->title, todo->title, sizeof form->title);
-    if (strcmp(saved->description, form->description) == 0) memcpy(form->description, todo->description, sizeof form->description);
+    const char *description = todo_description(todo);
+    if (strcmp(builder_text(&saved->description), description) != 0) {
+        // The form is first. If only this copy fails, the next frame tries again.
+        bool copied = !same_description(saved, form) || todo_set_text(&form->description, description);
+        if (!copied || !todo_set_text(&saved->description, description)) office_window_say(NO_MEMORY);
+    }
     if (saved->status == form->status) form->status = todo->status;
     if (saved->assignee == form->assignee) form->assignee = todo->assigned_to;
     memcpy(saved->title, todo->title, sizeof saved->title);
-    memcpy(saved->description, todo->description, sizeof saved->description);
     saved->status = todo->status;
     saved->assignee = todo->assigned_to;
 }
@@ -84,7 +96,7 @@ static void save(const Office_Window *window) {
     Todo_Change change = {
         .op = board.creating ? TODO_CREATE : TODO_UPDATE, .id = board.selected, .parent_id = board.parent,
         .title = board.creating || strcmp(saved->title, form->title) != 0 ? form->title : NULL,
-        .description = strcmp(saved->description, form->description) != 0 ? form->description : NULL,
+        .description = same_description(saved, form) ? NULL : builder_text(&form->description),
         .status = form->status, .set_status = saved->status != form->status,
         .assigned_to = form->assignee, .set_assignment = saved->assignee != form->assignee,
     };
@@ -269,7 +281,7 @@ static void draw_form(const Office_Window *window, const Todo_Tree *tree, Rectan
     draw_label(window, "Assigned to", &space);
     draw_assignees(window, &space, button);
     draw_label(window, "Description", &space);
-    office_window_field(window, "Description", &board.description, board.form.description, sizeof board.form.description, space, true, "Details for the agent");
+    office_window_grow_field(window, "Description", &board.description, &board.form.description, space, "Details for the agent");
     if (board.focus_title) {
         board.focus_title = false;
         board.title = (Editor){.focused = true, .blink_start = GetTime()};

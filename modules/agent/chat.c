@@ -293,14 +293,25 @@ static struct {
     Todo_Dialog mode;
     uint32_t ns, id, parent, assigned;
     Todo_Status status;
-    Todo original;
     bool assign_open, status_open;
     int scroll;
     Editor title_edit, description_edit;
-    char title[TODO_TITLE_MAX + 1], description[TODO_DESCRIPTION_MAX + 1];
+    char title[TODO_TITLE_MAX + 1];
+    Aids_String_Builder description;
+    // What the form started from.
+    char original_title[TODO_TITLE_MAX + 1];
+    Aids_String_Builder original_description;
+    uint32_t original_assigned;
+    Todo_Status original_status;
     char error[AGENT_STATUS_CAP], delete_error[AGENT_STATUS_CAP];
 } todo_editor;
 static struct { uint32_t ns; Todo_Change change; bool from_dialog; } todo_action;
+
+static void close_todo_editor(void) {
+    aids_string_builder_free(&todo_editor.description);
+    aids_string_builder_free(&todo_editor.original_description);
+    memset(&todo_editor, 0, sizeof todo_editor);
+}
 
 static bool chat_modal_open(void) {
     return agent_editor.open || settings_view.open || folder_picker.path || enlarged_file[0] ||
@@ -458,6 +469,7 @@ void clanker_chat_shutdown(void) {
     aids_array_free(&file_scroll_areas);
     voice_cancel(&voice);
     close_folder_picker();
+    close_todo_editor();
     aids_array_free(&user_prompts);
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) agent_content_clear(&builtin_prompts[i]);
     agent_skills_clear(skill_catalog, &skill_catalog_count);
@@ -4438,17 +4450,22 @@ static void open_todo_editor(uint32_t ns, uint32_t id, uint32_t parent) {
     const Todo_Tree *tree = agent_namespaces_todos(manager, ns);
     const Todo *task = todo_find(tree, id);
     if ((id && !task) || (parent && !todo_find(tree, parent))) return;
-    memset(&todo_editor, 0, sizeof todo_editor);
+    close_todo_editor();
+    if (task && (!todo_set_text(&todo_editor.description, todo_description(task)) ||
+                 !todo_set_text(&todo_editor.original_description, todo_description(task)))) {
+        close_todo_editor();
+        notice = "Not enough memory to open the to-do.";
+        return;
+    }
     todo_editor.ns = ns;
     todo_editor.id = id;
     todo_editor.parent = parent;
     todo_editor.mode = TODO_DIALOG_FORM;
     if (task) {
-        todo_editor.original = *task;
         memcpy(todo_editor.title, task->title, sizeof todo_editor.title);
-        memcpy(todo_editor.description, task->description, sizeof todo_editor.description);
-        todo_editor.assigned = task->assigned_to;
-        todo_editor.status = task->status;
+        memcpy(todo_editor.original_title, task->title, sizeof todo_editor.original_title);
+        todo_editor.assigned = todo_editor.original_assigned = task->assigned_to;
+        todo_editor.status = todo_editor.original_status = task->status;
     }
     size_t end = strlen(todo_editor.title);
     todo_editor.title_edit = (Editor){.focused = true, .caret = end, .anchor = end, .blink_start = GetTime()};
@@ -5642,12 +5659,14 @@ static void submit_todo_editor(void) {
     Todo_Change change = {.id = todo_editor.id, .parent_id = todo_editor.parent,
         .op = create ? TODO_CREATE : TODO_UPDATE,
         .assigned_to = todo_editor.assigned, .status = todo_editor.status,
-        .set_assignment = create || todo_editor.assigned != todo_editor.original.assigned_to,
-        .set_status = create || todo_editor.status != todo_editor.original.status};
-    if (create || strcmp(todo_editor.title, todo_editor.original.title)) change.title = todo_editor.title;
-    if (create || strcmp(todo_editor.description, todo_editor.original.description)) change.description = todo_editor.description;
+        .set_assignment = create || todo_editor.assigned != todo_editor.original_assigned,
+        .set_status = create || todo_editor.status != todo_editor.original_status};
+    if (create || strcmp(todo_editor.title, todo_editor.original_title)) change.title = todo_editor.title;
+    const char *description = builder_text(&todo_editor.description);
+    // The change runs in this frame, before the text can move.
+    if (create || strcmp(description, builder_text(&todo_editor.original_description))) change.description = description;
     if (change.op == TODO_UPDATE && !change.title && !change.description && !change.set_assignment && !change.set_status)
-        todo_editor.mode = TODO_DIALOG_NONE;
+        close_todo_editor();
     else queue_todo(todo_editor.ns, change, true);
 }
 
@@ -5659,7 +5678,7 @@ static void draw_todo_delete(int bottom, bool accept, const Todo_Tree *tree, con
         descendants == 1 ? "" : "s") : "This action cannot be undone.";
     Editor_Actions buttons = draw_editor_confirmation(bottom, accept, (Editor_Confirmation){
         .id = todo_editor.id, .heading = descendants ? "Delete to-do and subtasks?" : "Delete to-do?",
-        .name = task ? task->title : todo_editor.original.title, .warning = warning,
+        .name = task ? task->title : todo_editor.original_title, .warning = warning,
         .error = todo_editor.delete_error, .button = "Delete to-do", .affects_subtree = descendants > 0, .ready = true});
     if (buttons.cancel) todo_editor.mode = TODO_DIALOG_FORM;
     else if (buttons.submit) queue_todo(todo_editor.ns, (Todo_Change){.op = TODO_DELETE, .id = todo_editor.id,
@@ -5668,8 +5687,7 @@ static void draw_todo_delete(int bottom, bool accept, const Todo_Tree *tree, con
 
 static void draw_todo_description(Rectangle area, bool controls) {
     multiline_editor_field(&todo_editor.description_edit,
-        (Text_Buffer){.fixed = todo_editor.description, .capacity = sizeof todo_editor.description},
-        "Task details", area, controls, true);
+        (Text_Buffer){.grow = &todo_editor.description}, "Task details", area, controls, true);
 }
 
 static void draw_todo_editor(int bottom, bool accept) {
@@ -5683,7 +5701,7 @@ static void draw_todo_editor(int bottom, bool accept) {
     const Todo *parent = todo_find(tree, todo_editor.parent);
     bool edit = todo_editor.id != 0, progress = task && task->child;
     bool open = todo_editor.assign_open || todo_editor.status_open, controls = accept && !open;
-    if (controls && ui_key_pressed(KEY_ESCAPE)) { todo_editor.mode = TODO_DIALOG_NONE; return; }
+    if (controls && ui_key_pressed(KEY_ESCAPE)) { close_todo_editor(); return; }
     int parent_space = todo_editor.parent ? 24 : 0;
     int width = clamp(ui(540), 1, GetScreenWidth() - 2 * chat_margin);
     int body = dialog_pixels(310 + parent_space + (progress ? 34 : 0), scale);
@@ -5736,7 +5754,7 @@ static void draw_todo_editor(int bottom, bool accept) {
     if (buttons.remove) {
         todo_editor.delete_error[0] = '\0';
         todo_editor.mode = TODO_DIALOG_DELETE;
-    } else if (buttons.cancel) todo_editor.mode = TODO_DIALOG_NONE;
+    } else if (buttons.cancel) close_todo_editor();
     else if (buttons.submit || (controls && todo_editor.title_edit.focused && ui_enter_pressed())) submit_todo_editor();
     if (todo_editor.assign_open) todo_dropdown(assignment, bottom, accept, true);
     if (todo_editor.status_open) todo_dropdown(state, bottom, accept, false);
@@ -5889,7 +5907,7 @@ static void run_actions(double now) {
             if (error && todo_action.change.op == TODO_DELETE)
                 snprintf(todo_editor.delete_error, sizeof todo_editor.delete_error, "%s", error);
             else if (error) snprintf(todo_editor.error, sizeof todo_editor.error, "%s", error);
-            else todo_editor.mode = TODO_DIALOG_NONE;
+            else close_todo_editor();
         } else if (error) {
             snprintf(action_status, sizeof action_status, "%s", error);
             notice = action_status;

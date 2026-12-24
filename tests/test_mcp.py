@@ -189,6 +189,10 @@ def check_schema(client, pi_id, target):
     tools = client.post("tools/list", {})["result"]["tools"]
     assert len(tools) == len(fields) and {tool["name"] for tool in tools} == fields.keys()
     by_name = {tool["name"]: tool for tool in tools}
+    for name in (TODO_CREATE, TODO_UPDATE):
+        title = by_name[name]["inputSchema"]["properties"]["title"]
+        assert title["minLength"] == 1 and title["maxLength"] == 256
+        assert "256 UTF-8 bytes" in by_name[name]["description"]
     readonly = {LIST_AGENTS, LIST_SKILLS, BACKGROUND_LIST, BACKGROUND_OUTPUT, TODO_LIST, TODO_GET}
     destructive = {DELETE_AGENT, BACKGROUND_STOP, BACKGROUND_DELETE, TODO_DELETE}
     for name in by_name:
@@ -271,11 +275,8 @@ def check_schema(client, pi_id, target):
         (BACKGROUND_START, {"argv": ["tool"], "agent_id": target}),
         (BACKGROUND_LIST, {"agent_id": target}),
         (BACKGROUND_OUTPUT, {"job_id": 0}),
-        (TODO_CREATE, {}), (TODO_CREATE, {"title": " "}), (TODO_CREATE, {"title": "wrong\nline"}),
-        (TODO_CREATE, {"title": "X", "status": "done"}), (TODO_CREATE, {"title": "X", "parent_id": 0}),
-        (TODO_CREATE, {"title": "X", "description": "a\0b"}),
         (TODO_LIST, {"namespace_id": 2}), (TODO_LIST, {"assigned_to": "1"}),
-        (TODO_GET, {"id": True}), (TODO_UPDATE, {"id": 1}),
+        (TODO_GET, {"id": True}),
         (TODO_CLAIM, {}), (TODO_CLAIM, {"id": 1, "assigned_to": 2}),
         (TODO_UPDATE, {"id": 1, "parent_id": 1}), (TODO_DELETE, {"id": 1, "recursive": 1}),
         (ASK_USER, {"questions": []}),
@@ -587,6 +588,7 @@ def test_mcp(work, display, state_home):
             agy.initialize()
             agy.post("notifications/roots/list_changed", {}, notification=True, status=202)
             check_schema(pi, pi_id, agy_id)
+            check_todo_validation(pi)
             assert pi.agents(pi_id).keys() == {pi_id, agy_id}
             assert request(path, GET, agy_id).transcript == b""
             assert agy.agents(agy_id)[agy_id] == {
@@ -698,6 +700,39 @@ def test_mcp(work, display, state_home):
             if app.poll() is None:
                 app.terminate()
             app.wait(timeout=5)
+
+
+def check_todo_validation(client):
+    title = "\u00e9" * 128
+    task = client.tool(TODO_CREATE, {"title": title})
+    assert task["title"] == title
+    original = client.tool(TODO_GET, {"id": task["id"]})
+    limit = "Invalid title: use at most 256 UTF-8 bytes."
+    invalid_fields = (
+        ({"title": "x" * 257}, limit),
+        ({"title": title + "\u00e9"}, limit),
+        ({"title": " "}, "Invalid title: the text is empty."),
+        ({"title": "Two\nlines"}, "Invalid title: use one line without control characters."),
+        ({"title": "Embedded\0NUL"}, "Invalid title: use a string without NUL characters."),
+        ({"description": "Embedded\0NUL"}, "Invalid description: use a string without NUL characters."),
+        ({"description": "Bad\x01control"},
+         "Invalid description: the only control characters allowed are newline, carriage return, and tab."),
+        ({"status": "done"}, "Invalid status: use pending, in_progress, completed, blocked, or cancelled."),
+        ({"assigned_to": "x"}, "Invalid assigned_to: use the ID of an agent, or null."),
+    )
+    for fields, message in invalid_fields:
+        assert client.tool(TODO_CREATE, {"title": "Rejected", **fields}, error=True) == message
+        assert client.tool(TODO_UPDATE, {"id": task["id"], **fields}, error=True) == message
+    assert client.tool(TODO_CREATE, {}, error=True) == "Missing title."
+    assert client.tool(TODO_CREATE, {"title": title, "parent_id": 0}, error=True) == (
+        "Invalid parent_id: use the ID of a to-do.")
+    assert client.tool(TODO_UPDATE, {"title": title}, error=True) == "Missing id."
+    assert client.tool(TODO_UPDATE, {"id": task["id"]}, error=True) == "Supply at least one field to update."
+    assert client.tool(TODO_GET, {"id": task["id"]}) == original
+    updated = client.tool(TODO_UPDATE, {"id": task["id"], "title": "x" * 256})
+    assert updated["title"] == "x" * 256
+    assert [entry["id"] for entry in client.tool(TODO_LIST, {})["tasks"]] == [task["id"]]
+    client.tool(TODO_DELETE, {"id": task["id"]})
 
 
 def main():

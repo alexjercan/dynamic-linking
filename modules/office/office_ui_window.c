@@ -156,33 +156,38 @@ static void keep_caret(Editor *editor, const char *text) {
     if (editor->caret > length || editor->anchor > length) editor->caret = editor->anchor = length;
 }
 
-static void draw_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
+static void draw_field(const Office_Window *window, const char *name, Editor *editor, Text_Buffer buffer,
                        Rectangle area, bool multiline, bool enter_inserts_newline, const char *placeholder) {
     Office_UI *ui = window->ui;
     int width = (int)area.width - 2 * ui->border, y = (int)(multiline ? area.y + area.height : area.y);
     Text_Layout layout = {.rect = {.x = area.x + ui->border, .height = area.height},
                           .fixed_multiline_height = multiline ? (int)area.height : 0};
-    keep_caret(editor, text);
+    keep_caret(editor, editor_buffer_text(buffer));
     office_window_clicked(window, name, NULL, area);
     if (window->accept) {
-        Text_Buffer buffer = {.fixed = text, .capacity = capacity, .enter_inserts_newline = enter_inserts_newline};
+        buffer.enter_inserts_newline = enter_inserts_newline;
         editor_update(&ui->editing, editor, buffer, &layout, y, width, true, multiline, NULL);
     } else {
-        editor_layout(&ui->editing, &layout, text, y, width, multiline, NULL);
+        editor_layout(&ui->editing, &layout, editor_buffer_text(buffer), y, width, multiline, NULL);
     }
     sunken_box(ui, area, editor->focused);
-    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, text, placeholder, true);
+    editor_draw(&ui->editing, ui->font, ui->scale, editor, &layout, editor_buffer_text(buffer), placeholder, true);
     editor_free_layout(&layout);
 }
 
 void office_window_field(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
                          Rectangle area, bool multiline, const char *placeholder) {
-    draw_field(window, name, editor, text, capacity, area, multiline, multiline, placeholder);
+    draw_field(window, name, editor, (Text_Buffer){.fixed = text, .capacity = capacity}, area, multiline, multiline, placeholder);
+}
+
+void office_window_grow_field(const Office_Window *window, const char *name, Editor *editor, Aids_String_Builder *text,
+                              Rectangle area, const char *placeholder) {
+    draw_field(window, name, editor, (Text_Buffer){.grow = text}, area, true, true, placeholder);
 }
 
 bool office_window_composer(const Office_Window *window, const char *name, Editor *editor, char *text, size_t capacity,
                             Rectangle area, const char *placeholder) {
-    draw_field(window, name, editor, text, capacity, area, true, false, placeholder);
+    draw_field(window, name, editor, (Text_Buffer){.fixed = text, .capacity = capacity}, area, true, false, placeholder);
     return window->accept && editor->focused && !editor_shift_down() && ui_enter_pressed();
 }
 
