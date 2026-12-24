@@ -876,14 +876,15 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
         const Office_Chat_Style style = chat_style();
         office_chat_begin(ui, spaces, &style);
     }
-    // Escape closes an open menu first.
-    bool closed = monitor.accept && monitor.form.menu == MENU_NONE && ui_key_pressed(KEY_ESCAPE);
 
     const char *label = TextFormat("CLANKER PC \u00b7 DESK %u", monitor.desk);
     if (agent) label = TextFormat("%s \u00b7 %s", label, TextToUpper(agent->name));
     Office_UI_Case box = office_ui_case(ui, label,
                                         SCREEN_COLUMNS * ui->editing.cell_width, SCREEN_ROWS * ui->editing.line_height);
     info.area = box.outer;
+    bool outside = ui_mouse_pressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(ui_mouse_position(), box.outer);
+    // Escape or a click outside closes an open menu first.
+    bool closed = monitor.accept && monitor.form.menu == MENU_NONE && (ui_key_pressed(KEY_ESCAPE) || outside);
     Rectangle screen = box.screen, content = {screen.x + GAP, screen.y + GAP, screen.width - 2 * GAP, screen.height - 2 * GAP};
     clip = screen;
     // A menu covers the other controls.

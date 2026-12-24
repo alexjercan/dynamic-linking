@@ -24,6 +24,7 @@ def desk_point(desk):
 
 
 DESK_1, DESK_2 = desk_point(1), desk_point(2)
+OUTSIDE = (40, 256)  # Left of the computer at 1x.
 LABELS = {"pi": "Pi", "claude": "Claude Code", "agy": "AGY", "codex": "Codex", "copilot": "GitHub Copilot"}
 
 
@@ -364,6 +365,56 @@ def test_activity(office, boss):
     close(office)
 
 
+def click_outside(office, point=OUTSIDE):
+    move(office, point)
+    office.xdo("sleep", "0.05")
+    click(office)
+
+
+def test_outside(office):
+    """A click outside closes each page, but first an open menu. The room does not get the click."""
+    def closed(label):
+        shown(office, label, lambda state: state["desk"] == 0)
+        office.xdo("sleep", "0.2")
+        assert monitor(office)["desk"] == 0, "the click also opened another computer"
+
+    open_desk(office, DESK_2, 2)
+    click_outside(office, DESK_1)
+    closed("closed hire form")
+
+    # A drag that starts in the window does not close it.
+    open_desk(office, DESK_2, 2)
+    write(office, "Name", "Selected")
+    name = control(office, "Name")
+    move(office, (name["x"], name["y"]))
+    office.xdo("mousedown", "1", "sleep", "0.1")
+    move(office, OUTSIDE)
+    office.xdo("sleep", "0.1", "mouseup", "1", "sleep", "0.2")
+    assert monitor(office)["desk"] == 2, "the end of a selection closed the computer"
+
+    press(office, "Reports to")
+    shown(office, "open menu", lambda state: "Choice" in names(state))
+    click_outside(office)
+    shown(office, "closed menu", lambda state: "Choice" not in names(state))
+    office.xdo("sleep", "0.2")
+    assert monitor(office)["desk"] == 2, "the click closed more than the menu"
+    click_outside(office)
+    closed("closed hire form after the menu")
+
+    open_desk(office, DESK_1, 1)
+    office.xdo("type", "--delay", "15", "Not sent")
+    chat(office, "typed text", lambda chat: chat["draft"] == "Not sent")
+    click_outside(office, desk_point(5))
+    closed("closed activity")
+    open_desk(office, DESK_1, 1)
+    chat(office, "saved text", lambda chat: chat["draft"] == "Not sent")
+    write_field(office, "")
+    press(office, "Settings")
+    shown(office, "settings", lambda state: "Save" in names(state))
+    click_outside(office)
+    closed("closed settings")
+
+
 def names(state):
     return [control["name"] for control in state["controls"]]
 
@@ -527,6 +578,7 @@ def test_talk():
         until(lambda: office.workers(), "agent")
         test_keys(office, boss)
         test_activity(office, boss)
+        test_outside(office)
 
 
 def test_speech():

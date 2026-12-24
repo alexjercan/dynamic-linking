@@ -8,13 +8,14 @@ import sys
 from test_chat import until
 from test_connections import FAKE, assert_stopped
 from test_office_monitor import close as close_desk
-from test_office_monitor import open_desk, press as press_desk, shown as desk_shown, speech
+from test_office_monitor import DESK_1, monitor, open_desk, press as press_desk, shown as desk_shown, speech
 from test_office_sim import HARNESSES, MODULE, hire, office_window
 from test_office_theme import DEFAULT, GREEN, RETRO, center, click_at, open_clock, settings
 from test_office_ui import tap, windows
 from test_reload import publish, wait_for
 from test_voice import PCM_PATH, fake_recorder
 
+CLOCK_TOP = (432, 5)  # The part of the clock above an open computer at 1x.
 PROVIDERS = {"codex": [25, 52.5], "claude": [23, 62.5], "agy": [25, 87.5], "pi": [], "copilot": [27.5]}
 MODEL = {"id": "test-office-model", "label": "Office Test"}
 CLANKER_MODELS = {"codex": [{"id": "test-clanker-model"}]}
@@ -222,6 +223,21 @@ def test_lifecycle_and_reload(office):
     return [int(pid) for pid in third.split()]
 
 
+def test_outside(office):
+    """A click outside the clock or a computer closes it, and does not open the other one behind the click."""
+    click_at(office, DESK_1)
+    settings(office, "clock closed by a click on a desk", open=False)
+    office.xdo("sleep", "0.2")
+    assert monitor(office)["desk"] == 0, "the click also opened the computer"
+    open_desk(office, DESK_1, 1)
+    click_at(office, CLOCK_TOP)
+    desk_shown(office, "computer closed by a click on the clock", lambda state: state["desk"] == 0)
+    office.xdo("sleep", "0.2")
+    assert not windows(office)["settings"]["open"], "the click also opened the clock"
+    click_at(office, CLOCK_TOP)
+    settings(office, "the same point opens the clock", open=True)
+
+
 def main():
     with office_window(setup=setup) as open_office, speech("validated") as service:
         with open_office() as office:
@@ -251,6 +267,7 @@ def main():
             settings(office, "remove saved model after restart", notice="Model removed.")
             catalog = Path(office.env["XDG_STATE_HOME"]) / "clanker-office/models.json"
             assert MODEL not in json.loads(catalog.read_text())["codex"]
+            test_outside(office)
     print("PASS: Office Clock tabs, fake providers, isolated settings, model consumers, and probe cleanup")
 
 

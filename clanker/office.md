@@ -294,8 +294,9 @@ settings at the start of each recording. All Office windows use
 
 Click a desk to open its computer, or press its number, `1` to `8`, also on the
 keypad. The number keys work only when no window or bubble is open, and not with
-Ctrl, Alt, or Super. Press Escape or **X** to close the computer. The computer
-and the chat bubble are never open at the same time.
+Ctrl, Alt, or Super. Escape, **X**, or a click outside closes the computer. If a
+menu is open, Escape or the click closes only the menu. The computer and the
+chat bubble are never open at the same time.
 
 **Hire.** A free desk opens the hire form. Set the name, who the agent reports to, its look, harness,
 model, thinking level, instructions, skills, the token count for auto-compact,
