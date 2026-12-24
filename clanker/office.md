@@ -138,6 +138,7 @@ the first free desk. Set the name, who the agent reports to, its look, harness,
 model, thinking level, instructions, skills, the token count for auto-compact,
 and auto-claim of to-dos. The models are those of Clanker, from
 `$XDG_STATE_HOME/clanker/models.json`. A preset replaces the instructions.
+See [Skills and prompts](#skills-and-prompts).
 
 **Activity.** The desk of an agent opens this page. It shows the tool calls, the
 background jobs, and the context use. Click a tool call or a job to read its
@@ -154,6 +155,20 @@ A module reload closes the computer. Changes that you did not save are lost.
 
 `office_ui_monitor.c` is the computer. `modules/agent/agent_options.c` has the
 harnesses and thinking levels, which the chat window also uses.
+
+## Skills and prompts
+
+The Office does not use the skills and prompts of Clanker. It has its own:
+
+- Skills in `assets/office/skills/<id>/SKILL.md`: `attachments` (printer),
+  `background-jobs` (server rack), `questions`, and `todos` (whiteboard).
+- Prompts in `assets/office/prompts/*.md`: Team Lead, Engineer, and Reviewer.
+
+To replace a file or add a skill for your user, use the same path below
+`$XDG_CONFIG_HOME/clanker-office` (normally `~/.config/clanker-office`), without
+the `assets/office/` prefix. Your own prompts are in `prompts/custom/*.md` there.
+The rules for the files are the same as in [Clanker](chat.md). The computer reads
+the files each time it opens, and `list_skills` each time it runs.
 
 ## Art
 
@@ -207,6 +222,13 @@ To change who an agent reports to, set `set_parent` and `parent_id` in an
 boss. This does not restart the CLI, and it also works during a turn. The
 manager rejects an unknown parent and a change that makes a cycle. Clanker
 rejects `set_parent`.
+
+### No subagents
+
+Only the user hires and fires, so all agents are in the room. An Office does not
+have the `create_agent` and `delete_agent` MCP tools. The MCP instructions tell
+the agents not to start subagents of their own harness. Claude Code and AGY also
+block them. Codex and Copilot do not, so for them it is only an instruction.
 
 ### Activity events
 

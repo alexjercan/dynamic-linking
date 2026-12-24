@@ -13,7 +13,7 @@ import tempfile
 from test_chat import (
     ANSWER, CANCEL, CREATE, DELETE, EDIT, GET, LIST, PROMPT, QuestionAnswer, chat_window, request, until,
 )
-from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_START, CREATE_AGENT, PI, SEND, TODO_CREATE, Mcp
+from test_mcp import ASK_USER, ATTACH_FILES, BACKGROUND_START, SEND, TODO_CREATE, Mcp
 from test_reload import FIXTURES, ROOT, publish, send, wait_for
 from test_workspace import CONFIGS
 
@@ -179,7 +179,7 @@ def test_reload(office, boss, team):
     assert request(office.build, LIST).agent(boss).busy
 
 
-def test_desks(office, clients, boss, team):
+def test_desks(office, boss, team):
     """Eight desks, one agent each. A desk belongs to its agent until the agent is fired."""
     build, pi = office.build, CONFIGS["pi"]
     assert request(build, CANCEL, boss).ok
@@ -198,13 +198,11 @@ def test_desks(office, clients, boss, team):
     assert request(build, EDIT, chosen, name=b"Chosen", **pi).ok
     assert request(build, LIST).agent(chosen).avatar == 5, "an edit without an avatar keeps the look"
     first = hire(build, b"First free", pi, boss)
-    created = clients[boss].tool(CREATE_AGENT, PI | {"name": "Child"})
-    child = created["agent_id"]
+    child = hire(build, b"Child", pi, boss)
     until(lambda: child in office.workers(), "child in the room")
     assert [office.workers()[id]["desk"] for id in (chosen, first, child)] == [8, 6, 7]
     refused = request(build, CREATE, name=b"Ninth", **pi)
     assert not refused.ok and refused.status == b"All desks of the office are taken."
-    assert "All desks" in clients[boss].tool(CREATE_AGENT, PI | {"name": "Ninth"}, error=True)
     office.at(child, "lounge")
     office.hover(office.at(boss, "lounge"))
     office.screenshot("6-hierarchy.png")
@@ -278,7 +276,7 @@ def test_lifetime():
             boss = hire(office.build, b"Boss", CONFIGS["pi"])
             team = [hire(office.build, name, CONFIGS["pi"], boss) for name in (b"One", b"Two", b"Three", b"Four")]
             test_reload(office, boss, team)
-            desks = test_desks(office, {boss: Mcp(office.build, 0, "pi")}, boss, team)
+            desks = test_desks(office, boss, team)
         with open_office() as office:
             # After a restart, everybody has the same desk and rests until there is work.
             workers = office.workers()

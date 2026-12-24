@@ -14,14 +14,22 @@ from test_chat import (
     prompt, request, until,
 )
 from test_mcp import (
-    ASK_USER, ATTACH_FILES, BACKGROUND_LIST, BACKGROUND_START, CREATE_AGENT, LIST_AGENTS, PI, PREVIEW_FILE, SEND,
-    TODO_CREATE, TODO_LIST, VERSION, Mcp,
+    ASK_USER, ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_OUTPUT, BACKGROUND_START, BACKGROUND_STOP,
+    CREATE_AGENT, DELETE_AGENT, EDIT_AGENT, LIST_AGENTS, LIST_SKILLS, PI, PREVIEW_FILE, SEND, TODO_CLAIM, TODO_CREATE,
+    TODO_DELETE, TODO_GET, TODO_UPDATE, TODO_LIST, VERSION, Mcp,
 )
+from test_office_sim import HARNESSES
 from test_reload import FIXTURES, ROOT
 from test_workspace import CONFIGS
 
 HOST = ROOT / "build/test-office"
 EVENT_LIMIT = 256  # In agent_manager.c.
+OFFICE_SKILLS = ["attachments", "background-jobs", "questions", "todos"]
+OFFICE_TOOLS = {
+    ASK_USER, ATTACH_FILES, BACKGROUND_DELETE, BACKGROUND_LIST, BACKGROUND_OUTPUT, BACKGROUND_START, BACKGROUND_STOP,
+    EDIT_AGENT, LIST_AGENTS, LIST_SKILLS, PREVIEW_FILE, SEND, TODO_CLAIM, TODO_CREATE, TODO_DELETE, TODO_GET, TODO_LIST,
+    TODO_UPDATE,
+}
 NEIGHBORS_ONLY = "only your parent, your children, and agents with the same parent"
 
 
@@ -34,11 +42,11 @@ def prepare(folder):
     backend = fake_bin / "backend"
     shutil.copyfile(FIXTURES / "fake_chat_backend.py", backend)
     backend.chmod(0o755)
-    for name in CONFIGS:
+    for name in HARNESSES:
         (fake_bin / name).symlink_to(backend)
     # The fake CLIs find the MCP extension relative to themselves.
     shutil.copytree(ROOT / "modules/agent", folder / "modules/agent")
-    for assets in ("assets/skills", "assets/prompts"):
+    for assets in ("assets/skills", "assets/prompts", "assets/office/skills", "assets/office/prompts"):
         shutil.copytree(ROOT / assets, folder / assets)
 
 
@@ -47,6 +55,7 @@ def host(cwd, folder, temp, *, office=True):
     """Run the manager without a window. cwd holds the request mailbox."""
     (cwd / "build").mkdir(parents=True, exist_ok=True)
     env = os.environ | {"XDG_STATE_HOME": str(temp / "state"), "HOME": str(temp / "home"),
+                        "XDG_CONFIG_HOME": str(temp / "config"),
                         "PATH": f"{folder / 'fake-bin'}:{os.environ['PATH']}"}
     log = cwd / "host.log"
     command = [HOST, folder, *([folder] if office else [])]
@@ -204,11 +213,53 @@ def test_tree(folder, temp):
     assert damaged.returncode == 1 and b"Could not decode workspace state" in damaged.stdout + damaged.stderr
 
 
+def test_content(folder, temp):
+    """Agents of each harness get the Office skills, and cannot hire or fire."""
+    assert sorted(path.parent.name for path in (ROOT / "assets/office/skills").glob("*/SKILL.md")) == OFFICE_SKILLS
+    # Files of the Clanker user folder do not reach the Office. Those of the Office folder do.
+    for app in ("clanker", "clanker-office"):
+        skill = temp / "config" / app / "skills/todos/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: todos\ndescription: From {app}.\n---\n\nPlaybook of {app}.\n")
+    cwd, records = temp / "office", folder / "build"
+    with host(cwd, folder, temp) as build:
+        for name, config in HARNESSES.items():
+            assert request(build, CREATE, name=name.encode(), **config).ok
+    state_file, = (temp / "state/clanker-office").glob("*/agents.json")
+    state = json.loads(state_file.read_text())
+    for agent in state["agents"]:
+        agent["skills"] = OFFICE_SKILLS
+    state["agents"][0]["skills"] = ["subagents"]
+    state_file.write_text(json.dumps(state))
+
+    first = len((records / "chat-cli-launches").read_text().splitlines())
+    with host(cwd, folder, temp) as build:
+        for index, name in enumerate(HARNESSES):
+            assert request(build, GET, index + 1).ok
+            client = Mcp(records, first + index, name)
+            listed = client.post("tools/list", {})["result"]["tools"]
+            assert {tool["name"] for tool in listed} == OFFICE_TOOLS, name
+            hello = client.post("initialize", {"protocolVersion": VERSION, "capabilities": {},
+                                               "clientInfo": {"name": "test", "version": "1"}})
+            guide = hello["result"]["instructions"]
+            assert "Do not start subagents" in guide and CREATE_AGENT not in guide
+            for tool, args in ((CREATE_AGENT, PI | {"name": "Hidden"}), (DELETE_AGENT, {"agent_id": 1})):
+                assert client.tool(tool, args, error=True) == "Invalid tool name or arguments"
+            if index == 0:  # A skill of Clanker does not exist here.
+                assert "subagents is missing" in client.tool(LIST_SKILLS, {}, error=True)
+                continue
+            skills = client.tool(LIST_SKILLS, {})["skills"]
+            assert [skill["id"] for skill in skills] == OFFICE_SKILLS
+            assert "printer" in skills[0]["playbook"] and "server rack" in skills[1]["playbook"]
+            assert skills[3]["playbook"] == "Playbook of clanker-office."
+        assert request(build, LIST).count == len(HARNESSES)
+
+
 def test_events(folder, temp):
     with host(temp / "office", folder, temp) as build:
         boss = hire(build, b"Boss")
         client = Mcp(folder / "build", 0, "pi")
-        child = client.tool(CREATE_AGENT, PI | {"name": "Child"})["agent_id"]
+        child = hire(build, b"Child", boss)
         until(lambda: request(build, GET, child).status == b"Ready", "child ready")
         seen = len(events(build))
 
@@ -263,13 +314,13 @@ def test_events(folder, temp):
 
 def main():
     subprocess.run(["make", str(HOST.relative_to(ROOT))], cwd=ROOT, check=True)
-    for test in (test_isolation, test_tree, test_events):
+    for test in (test_isolation, test_tree, test_content, test_events):
         with tempfile.TemporaryDirectory(prefix="clanker-office-") as temp:
             temp = Path(temp).resolve()
             folder = temp / "project"
             prepare(folder)
             test(folder, temp)
-    print("PASS: office state isolation, messages along the tree, parent changes, and activity events")
+    print("PASS: office state isolation, messages along the tree, parent changes, and activity events, skills, and tools")
 
 
 if __name__ == "__main__":

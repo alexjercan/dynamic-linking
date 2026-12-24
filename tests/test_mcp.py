@@ -120,7 +120,7 @@ class Mcp:
         instructions = response["result"]["instructions"]
         for tool in (TODO_LIST, LIST_AGENTS, CREATE_AGENT, SEND, BACKGROUND_START, BACKGROUND_OUTPUT):
             assert tool in instructions
-        for guidance in ("independent work", "Avoid overlapping edits", "without polling", "Only user-created agents"):
+        for guidance in ("independent work", "Avoid overlapping edits", "without polling", "Only agents without a parent_id"):
             assert guidance in instructions
         self.post("notifications/initialized", {}, notification=True, status=202)
 

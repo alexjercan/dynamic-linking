@@ -2719,11 +2719,11 @@ static const char *folder_name(const char *path) {
 }
 
 static void load_prompt_templates(void) {
-    user_prompts_error = agent_user_prompts_load(&user_prompts);
+    user_prompts_error = agent_user_prompts_load(&agent_content_clanker, &user_prompts);
     builtin_prompt_error[0] = '\0';
     for (size_t i = 0; i < COUNT_OF(builtin_prompts); ++i) {
         agent_content_clear(&builtin_prompts[i]);
-        if (!agent_content_read(chat_resources, agent_prompt_templates[i].id, false, &builtin_prompts[i]) &&
+        if (!agent_content_read(&agent_content_clanker, chat_resources, agent_prompt_templates[i].id, false, &builtin_prompts[i]) &&
             !builtin_prompt_error[0])
             snprintf(builtin_prompt_error, sizeof builtin_prompt_error, "Could not load prompt %s.md.",
                      agent_prompt_templates[i].id);
@@ -2731,7 +2731,7 @@ static void load_prompt_templates(void) {
 }
 
 static void load_skill_content(void) {
-    const char *problem = agent_skills_load(chat_resources, skill_catalog, &skill_catalog_count);
+    const char *problem = agent_skills_load(&agent_content_clanker, chat_resources, skill_catalog, &skill_catalog_count);
     snprintf(editor_content_error, sizeof editor_content_error, "%s", problem ? problem : "");
 }
 
@@ -3071,7 +3071,7 @@ static void multiline_editor_field(Editor *editor, Text_Buffer field, const char
 static void save_prompt_template(void) {
     notice = agent_user_prompt_save(agent_editor.preset_name, agent_editor.initial_prompt, agent_editor.preset_name);
     if (notice) return;
-    user_prompts_error = agent_user_prompts_load(&user_prompts);
+    user_prompts_error = agent_user_prompts_load(&agent_content_clanker, &user_prompts);
     const Agent_Prompt_Preset *prompts = (const Agent_Prompt_Preset *)user_prompts.items;
     for (size_t i = 0; i < user_prompts.count; ++i) {
         if (strcmp(prompts[i].name, agent_editor.preset_name)) continue;

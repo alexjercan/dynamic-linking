@@ -5,8 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CONFIG_APPLICATION "clanker"
-#define ASSETS_DIRECTORY "assets" // Shipped files only. User copies have no assets/ prefix.
 #define SKILLS_DIRECTORY "skills"
 #define PROMPTS_DIRECTORY "prompts"
 #define CUSTOM_PROMPTS_DIRECTORY "custom"
@@ -17,8 +15,14 @@
 #define FRONTMATTER_DESCRIPTION "description:"
 #define SKILL_MAX_BYTES (32u * 1024u)
 
+const Agent_Content_Source agent_content_clanker = {"assets", "clanker"};
+const Agent_Content_Source agent_content_office = {"assets/office", "clanker-office"};
+
 const Agent_Content_Entry agent_prompt_templates[] = {
     {"planner", "Planner"}, {"worker", "Worker"}, {"reviewer", "Reviewer"}, {"clanker", "Orchestrator"},
+};
+const Agent_Content_Entry agent_office_templates[] = {
+    {"team-lead", "Team Lead"}, {"engineer", "Engineer"}, {"reviewer", "Reviewer"},
 };
 
 static GFileInputStream *open_content(const char *path, GError **error) {
@@ -70,14 +74,15 @@ static char *read_markdown(GFileInputStream *stream, size_t max) {
     return g_steal_pointer(&buffer);
 }
 
-bool agent_content_read(const char *resources, const char *id, bool skill, Agent_Content *content) {
+bool agent_content_read(const Agent_Content_Source *source, const char *resources, const char *id, bool skill,
+                        Agent_Content *content) {
     g_autofree char *relative = skill ? g_build_filename(SKILLS_DIRECTORY, id, SKILL_FILENAME, NULL) :
                                       g_strconcat(PROMPTS_DIRECTORY, G_DIR_SEPARATOR_S, id, PROMPT_EXTENSION, NULL);
-    g_autofree char *override = g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, relative, NULL);
+    g_autofree char *override = g_build_filename(g_get_user_config_dir(), source->user, relative, NULL);
     g_autoptr(GError) error = NULL;
     g_autoptr(GFileInputStream) stream = open_content(override, &error);
     if (!stream && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
-        g_autofree char *packaged = g_build_filename(resources, ASSETS_DIRECTORY, relative, NULL);
+        g_autofree char *packaged = g_build_filename(resources, source->packaged, relative, NULL);
         stream = open_content(packaged, NULL);
     }
     if (!stream) return false;
@@ -160,10 +165,11 @@ static const char *find_skills(const char *root, Agent_Skill *skills, size_t *co
     return problem;
 }
 
-const char *agent_skills_load(const char *resources, Agent_Skill *skills, size_t *count) {
+const char *agent_skills_load(const Agent_Content_Source *source, const char *resources, Agent_Skill *skills,
+                              size_t *count) {
     agent_skills_clear(skills, count);
-    g_autofree char *user = g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, SKILLS_DIRECTORY, NULL);
-    g_autofree char *packaged = g_build_filename(resources, ASSETS_DIRECTORY, SKILLS_DIRECTORY, NULL);
+    g_autofree char *user = g_build_filename(g_get_user_config_dir(), source->user, SKILLS_DIRECTORY, NULL);
+    g_autofree char *packaged = g_build_filename(resources, source->packaged, SKILLS_DIRECTORY, NULL);
     const char *problem = find_skills(user, skills, count);
     const char *packaged_problem = find_skills(packaged, skills, count);
     if (!problem) problem = packaged_problem;
@@ -173,7 +179,7 @@ const char *agent_skills_load(const char *resources, Agent_Skill *skills, size_t
     for (size_t i = 0; i < *count; ++i) {
         Agent_Skill skill = skills[i];
         skill.content = (Agent_Content){0};
-        if (!agent_content_read(resources, skill.id, true, &skill.content)) {
+        if (!agent_content_read(source, resources, skill.id, true, &skill.content)) {
             if (!problem) {
                 snprintf(unreadable, sizeof unreadable, "Could not load %s/" SKILL_FILENAME ".", skill.id);
                 problem = unreadable;
@@ -195,8 +201,8 @@ void agent_skills_clear(Agent_Skill *skills, size_t *count) {
     *count = 0;
 }
 
-static char *user_prompts_directory(void) {
-    return g_build_filename(g_get_user_config_dir(), CONFIG_APPLICATION, PROMPTS_DIRECTORY, CUSTOM_PROMPTS_DIRECTORY, NULL);
+static char *user_prompts_directory(const Agent_Content_Source *source) {
+    return g_build_filename(g_get_user_config_dir(), source->user, PROMPTS_DIRECTORY, CUSTOM_PROMPTS_DIRECTORY, NULL);
 }
 
 static bool portable_prompt_name(const char *name) {
@@ -221,9 +227,9 @@ static int compare_prompt_names(const void *a, const void *b) {
     return strcmp(((const Agent_Prompt_Preset *)a)->name, ((const Agent_Prompt_Preset *)b)->name);
 }
 
-const char *agent_user_prompts_load(Aids_Array *prompts) {
+const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Array *prompts) {
     prompts->count = 0;
-    g_autofree char *path = user_prompts_directory();
+    g_autofree char *path = user_prompts_directory(source);
     g_autoptr(GError) error = NULL;
     GDir *dir = g_dir_open(path, 0, &error);
     if (!dir) return g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT) ?
@@ -270,7 +276,7 @@ const char *agent_user_prompt_save(const char *name, const char *text, char *sav
     for (const unsigned char *c = (const unsigned char *)text; *c; ++c)
         if ((*c < ' ' && *c != '\t' && *c != '\n') || *c == 127)
             return "The instructions must be valid Markdown text.";
-    g_autofree char *folder = user_prompts_directory();
+    g_autofree char *folder = user_prompts_directory(&agent_content_clanker); // Only the chat window saves templates.
     if (g_mkdir_with_parents(folder, 0700) != 0) return "Could not create the custom prompts folder.";
     g_autofree char *file = g_strconcat(trimmed, PROMPT_EXTENSION, NULL);
     g_autofree char *path = g_build_filename(folder, file, NULL);

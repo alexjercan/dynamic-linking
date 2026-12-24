@@ -103,7 +103,7 @@
 #define OUT_WAITING "waiting_for_user"
 #define OUT_INSTRUCTIONS "instructions"
 #define MCP_QUESTION_GUIDANCE "If list_agents shows a parent_id for your agent, send questions to that parent " \
-    "with send_message, then end the turn. Only user-created agents can use ask_user."
+    "with send_message, then end the turn. Only agents without a parent_id can use ask_user."
 #define OUT_STATE "state"
 #define OUT_MESSAGE_ID "message_id"
 #define OUT_IDLE "idle"
@@ -142,20 +142,24 @@
 
 typedef struct json_object Json;
 
-#define SERVER_INSTRUCTIONS \
+#define SERVER_INSTRUCTIONS(find_agents) \
     "Clanker provides shared project to-dos, parallel delegation, and per-agent background jobs.\n\n" \
     "Call " AGENT_MCP_LIST_SKILLS_TOOL " to read playbooks attached to your agent.\n\n" \
     "For multi-step work, call " TODO_LIST_TOOL " first and reuse a matching task or create one. " \
     "Record blockers and mark work completed only after verification. Skip the tree for trivial requests.\n\n" \
-    "Parallelize independent work when it will save time. Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed. " \
+    "Parallelize independent work when it will save time. " find_agents " " \
     "Give each agent a separate subtask with a clear scope and send its to-do ID with " MCP_SEND ". Avoid overlapping edits. " \
     "Keep working or end the turn without polling for replies; integrate and verify the results when they arrive.\n\n" \
     "Use " MCP_BG_START " for long builds, test suites, and CI watches when you can continue working or end the turn. " \
     "Clanker wakes the owning agent when the job finishes. Use " BACKGROUND_OUTPUT_TOOL " to check its outcome before reporting success.\n\n" \
     MCP_QUESTION_GUIDANCE
 
-static const char server_instructions[] = SERVER_INSTRUCTIONS;
-static const char office_instructions[] = SERVER_INSTRUCTIONS "\n\n"
+static const char server_instructions[] = SERVER_INSTRUCTIONS(
+    "Use " MCP_LIST " to find available agents and " MCP_CREATE " if needed.");
+static const char office_instructions[] = SERVER_INSTRUCTIONS(
+    "Use " MCP_LIST " to find available agents.") "\n\n"
+    "You work in an office. The user sees each agent as an employee in one room, and only the user hires and fires. "
+    "Do not start subagents, also not with the tools of your own harness. Give work to the employees that exist.\n\n"
     "You can use " MCP_SEND " only with your parent, your children, and agents that have the same parent_id as you. "
     "Pass other requests through your parent.";
 
@@ -464,10 +468,16 @@ static const Tool_Spec *tool_specs(const Agent_Manager *manager, size_t *count) 
     return overseer ? overseer_tools : tools;
 }
 
+/* In an office, only the user hires and fires. */
+static bool tool_available(const Agent_Manager *manager, const Tool_Spec *tool) {
+    return !agent_mcp_is_office(manager) || (strcmp(tool->name, MCP_CREATE) && strcmp(tool->name, MCP_DELETE));
+}
+
 static const Tool_Spec *find_tool(const Agent_Manager *manager, const char *name) {
     size_t count;
     const Tool_Spec *specs = tool_specs(manager, &count);
-    for (size_t i = 0; i < count; ++i) if (!strcmp(specs[i].name, name)) return &specs[i];
+    for (size_t i = 0; i < count; ++i)
+        if (!strcmp(specs[i].name, name)) return tool_available(manager, &specs[i]) ? &specs[i] : NULL;
     return NULL;
 }
 
@@ -476,6 +486,7 @@ static Json *build_tool_list(const Agent_Manager *manager) {
     const Tool_Spec *specs = tool_specs(manager, &count);
     Json *list = json_object_new_array();
     for (size_t i = 0; i < count; ++i) {
+        if (!tool_available(manager, &specs[i])) continue;
         if (!schema_append(list, tool_schema(&specs[i]))) {
             json_object_put(list);
             return NULL;
@@ -860,7 +871,8 @@ static bool read_todo_filter(Json *args, size_t count, Todo_Filter *filter) {
     return known == count;
 }
 
-static const char *list_skills(Json *result, const Agent_Skill_Set *attached, const char *resources) {
+static const char *list_skills(Json *result, const Agent_Skill_Set *attached, const Agent_Content_Source *source,
+                               const char *resources) {
     static char missing[AGENT_SKILL_ID_CAP * 2 + 64];
     Json *skills = json_object_new_array();
     if (!skills) return "Could not allocate the attached skill list.";
@@ -871,7 +883,7 @@ static const char *list_skills(Json *result, const Agent_Skill_Set *attached, co
     for (uint32_t i = 0; attached && i < attached->count; ++i) {
         const char *skill = attached->ids[i];
         Agent_Content content = {0};
-        if (!agent_content_read(resources, skill, true, &content)) {
+        if (!agent_content_read(source, resources, skill, true, &content)) {
             snprintf(missing, sizeof missing, "Attached skill %s is missing or invalid: skills/%s/SKILL.md.", skill, skill);
             return missing;
         }
@@ -1104,8 +1116,9 @@ static Json *call_tool(Agent_Manager *manager, uint32_t caller, uint64_t ticket,
         if (count) goto invalid;
         const char *resources;
         const Agent_Skill_Set *attached = agent_mcp_skills(manager, caller, &resources);
+        const Agent_Content_Source *source = agent_mcp_is_office(manager) ? &agent_content_office : &agent_content_clanker;
         data = json_object_new_object();
-        error = data ? list_skills(data, attached, resources) : "Could not allocate the attached skill list.";
+        error = data ? list_skills(data, attached, source, resources) : "Could not allocate the attached skill list.";
     } else if (strcmp(name, MCP_SEND) == 0) {
         const char *message = string(get(args, RPC_MESSAGE), AGENT_MESSAGE_CAP - 1);
         uint32_t target = arg_id(args, ARG_AGENT_ID), reply = arg_id(args, ARG_REPLY_TO), serial = 0;

@@ -102,7 +102,15 @@ def test_hire(office):
     choose(office, "Harness", "Pi")
     press(office, "Avatar", "6")
     press(office, "Thinking", "Minimal")
-    choose(office, "Preset", "Worker")
+    # The Office has its own prompts and skills.
+    press(office, "Preset")
+    state = shown(office, "presets", lambda state: any(control["name"] == "Choice" for control in state["controls"]))
+    assert [control["item"] for control in state["controls"] if control["name"] == "Choice"] == [
+        "Team Lead", "Engineer", "Reviewer"]
+    press(office, "Choice", "Engineer")
+    state = shown(office, "skills", lambda state: any(control["name"] == "Skill" for control in state["controls"]))
+    assert {control["item"] for control in state["controls"] if control["name"] == "Skill"} == {
+        "attachments", "background-jobs", "questions", "todos"}
     write(office, "Auto-compact at", "many")
     press(office, "Hire")
     shown(office, "wrong limit", lambda state: "token count" in state["notice"])

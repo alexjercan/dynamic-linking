@@ -200,7 +200,7 @@ typedef struct {
     char text[AGENT_INITIAL_PROMPT_CAP];
 } Agent_Prompt_Preset;
 
-const char *agent_user_prompts_load(Aids_Array *prompts);
+const char *agent_user_prompts_load(const Agent_Content_Source *source, Aids_Array *prompts);
 const char *agent_user_prompt_save(const char *name, const char *text, char *saved_name);
 
 typedef struct {

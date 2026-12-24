@@ -82,7 +82,7 @@ static struct {
 /* Choices of the form. Loaded when a computer opens. */
 static Model_Catalog catalog;
 static const char *unavailable[MODEL_HARNESS_COUNT];
-static Agent_Content prompts[AGENT_PROMPT_TEMPLATE_COUNT];
+static Agent_Content prompts[AGENT_OFFICE_TEMPLATE_COUNT];
 static Aids_Array user_prompts = {.item_size = sizeof(Agent_Prompt_Preset)};
 static Agent_Skill skills[AGENT_SKILL_LIMIT];
 static size_t skill_count;
@@ -111,7 +111,7 @@ static void clear_activity(void) {
 }
 
 static void clear_choices(void) {
-    for (size_t i = 0; i < AGENT_PROMPT_TEMPLATE_COUNT; ++i) agent_content_clear(&prompts[i]);
+    for (size_t i = 0; i < AGENT_OFFICE_TEMPLATE_COUNT; ++i) agent_content_clear(&prompts[i]);
     aids_array_free(&user_prompts);
     agent_skills_clear(skills, &skill_count);
 }
@@ -141,12 +141,12 @@ static void load_choices(const char *resources) {
     report_first(problem);
     for (size_t i = 0; i < MODEL_HARNESS_COUNT; ++i)
         unavailable[i] = agent_protocol_unavailable(agent_harnesses[i].id, resources);
-    problem = agent_user_prompts_load(&user_prompts);
+    problem = agent_user_prompts_load(&agent_content_office, &user_prompts);
     report_first(problem);
-    for (size_t i = 0; i < AGENT_PROMPT_TEMPLATE_COUNT; ++i)
-        if (!agent_content_read(resources, agent_prompt_templates[i].id, false, &prompts[i]))
-            report_first(TextFormat("Could not load prompt %s.md.", agent_prompt_templates[i].id));
-    problem = agent_skills_load(resources, skills, &skill_count);
+    for (size_t i = 0; i < AGENT_OFFICE_TEMPLATE_COUNT; ++i)
+        if (!agent_content_read(&agent_content_office, resources, agent_office_templates[i].id, false, &prompts[i]))
+            report_first(TextFormat("Could not load prompt %s.md.", agent_office_templates[i].id));
+    problem = agent_skills_load(&agent_content_office, resources, skills, &skill_count);
     report_first(problem);
 }
 
@@ -560,21 +560,19 @@ static const char *parent_label(const Office_Sim *sim, uint32_t id) {
     return worker ? worker->info.name : "Someone who left. Select again.";
 }
 
-#define BUILT_IN_PROMPTS (AGENT_PROMPT_TEMPLATE_COUNT - 1) // The last one is for the Clanker overseer.
-
 static size_t prompt_choices(const Agent_Namespaces *spaces, const Agent_Prompt_Preset **project) {
     size_t count;
     *project = agent_namespaces_presets(spaces, monitor.folder, &count);
-    return BUILT_IN_PROMPTS + user_prompts.count + count;
+    return AGENT_OFFICE_TEMPLATE_COUNT + user_prompts.count + count;
 }
 
 static void prompt_choice(const Agent_Prompt_Preset *project, size_t index, const char **name, const char **value) {
-    if (index < BUILT_IN_PROMPTS) {
-        *name = agent_prompt_templates[index].name;
+    if (index < AGENT_OFFICE_TEMPLATE_COUNT) {
+        *name = agent_office_templates[index].name;
         *value = prompts[index].text;
         return;
     }
-    index -= BUILT_IN_PROMPTS;
+    index -= AGENT_OFFICE_TEMPLATE_COUNT;
     const Agent_Prompt_Preset *preset = index < user_prompts.count ? (const Agent_Prompt_Preset *)user_prompts.items + index
                                                                    : project + (index - user_prompts.count);
     *name = preset->name;
