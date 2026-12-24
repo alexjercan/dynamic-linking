@@ -148,6 +148,8 @@ static void write_settings(FILE *output) {
             screen_color((int)(clock->area.x + clock->area.width / 2), (int)clock->area.y + OFFICE_UI_BORDER)));
     json_object_object_add(json, "close", json_area(clock->close));
     json_object_object_add(json, "themes", themes);
+    json_object_object_add(json, "sounds", json_object_new_boolean(office_sfx_enabled()));
+    json_object_object_add(json, "sounds_row", json_area(clock->sounds));
     json_object_object_add(json, "nameplates", plates);
     fprintf(output, "\"settings\":%s,", json_object_to_json_string(json));
     json_object_put(json);

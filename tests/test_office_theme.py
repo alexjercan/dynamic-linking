@@ -1,4 +1,4 @@
-"""The Office themes: the settings behind the clock, live colors, the saved choice, bad files, and desk names."""
+"""The Office settings behind the clock: themes with live colors, sounds, the saved choices, bad files, and desk names."""
 
 import json
 from pathlib import Path
@@ -107,6 +107,22 @@ def test_switch(office, agent):
     assert not windows(office)["monitor"]["desk"]
 
 
+def test_sounds(office):
+    """The switch is on at first. A click changes and saves it."""
+    state = open_clock(office)
+    assert state["sounds"], state
+    last = max(area[1] + area[3] for area in state["themes"].values())
+    assert last < state["sounds_row"][1] < state["area"][1] + state["area"][3], state
+    office.screenshot("sounds-on.png")
+    row = center(state["sounds_row"])
+    for on in (False, True, False):
+        click_at(office, row)
+        settings(office, f"sounds {on}", sounds=on, open=True)
+    office.screenshot("sounds-off.png")
+    office.xdo("key", "Escape")
+    settings(office, "closed settings", open=False)
+
+
 def test_reload(office):
     """A reload keeps the theme, and a changed file shows in the open window."""
     work = office.build.parent
@@ -116,7 +132,7 @@ def test_reload(office):
     publish(path, original.replace(colors(office, RETRO)["casing_light"], "#12ab34"))
     active = wait_for(office.app, office.log, f"{MODULE}: Activated generation", start)
     wait_for(office.app, office.log, "OFFICE: Loaded", active)
-    settings(office, "kept theme", theme=RETRO)
+    settings(office, "kept settings", theme=RETRO, sounds=False)
     open_clock(office)
     case_shows(office, RETRO)
     office.xdo("key", "Escape")
@@ -139,22 +155,32 @@ def test_life():
         with open_office() as office:
             agent = test_names(office)
             test_switch(office, agent)
+            test_sounds(office)
         with open_office() as office:
-            settings(office, "theme after a restart", theme=RETRO, open=False)
+            settings(office, "settings after a restart", theme=RETRO, sounds=False, open=False)
             test_reload(office)
         # A saved theme that is gone opens the settings with an error.
         saved, = Path(office.env["XDG_STATE_HOME"]).glob("clanker-office/*/theme")
         assert saved.read_text() == RETRO
         saved.write_text("gone")
         with open_office() as office:
-            assert "The theme gone does not exist" in office.log.read_text(errors="replace")
             settings(office, "settings with the error", theme=DEFAULT, open=True)
+            assert "The theme gone does not exist" in office.log.read_text(errors="replace")
             office.screenshot("theme-missing.png")
+        # So does a bad sound setting.
+        saved.write_text(GREEN)
+        sounds = saved.with_name("sounds")
+        assert sounds.read_text() == "off"
+        sounds.write_text("loud")
+        with open_office() as office:
+            settings(office, "settings with the sound error", theme=GREEN, sounds=True, open=True)
+            assert "The saved sound setting is not on or off" in office.log.read_text(errors="replace")
+            office.screenshot("sounds-error.png")
 
 
 def main():
     test_life()
-    print("PASS: Office themes, settings behind the clock, saved choice, bad files, and desk names")
+    print("PASS: Office themes, sounds, settings behind the clock, saved choices, bad files, and desk names")
 
 
 if __name__ == "__main__":

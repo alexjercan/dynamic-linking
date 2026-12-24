@@ -84,15 +84,20 @@ valid, the window shows an error and the Office does not change the file.
 `office_recent.c` reads and writes it, and `office_ui_folder.c` is the window. The
 folder list hides names that start with a dot.
 
-At the start of the program, the window has the theme of the last office.
+At the start of the program, the window has the theme and the sound setting of the
+last office.
 
 ## Settings and themes
 
 Click the clock on the wall to open the settings. Click a color theme, or use
 Up and Down. All windows and the desk plates change at once. The chat bubble
 always has the colors of paper. Escape, **X**, or a click outside closes the
-settings. The office saves the theme ID in the file `theme` of its state folder,
-so each folder can have its own theme.
+settings. Below **Audio Settings**, click **Sounds** to turn the
+[sounds](#sounds) on or off. They are on at first.
+
+The office saves the theme ID in the file `theme` of its state folder, and `on` or
+`off` in the file `sounds`, so each folder can have its own settings. A bad
+`sounds` file opens the settings with a message, and the sounds are on.
 
 Each file in `assets/office/themes/` is a theme. The file name without `.json` is
 its ID, and `name` is the text in the settings. `colors` needs all keys of
@@ -451,9 +456,20 @@ make office-assets
 python3 modules/office/gen_sfx.py --check
 ```
 
+`office_sfx.c` plays them. `office_sfx_play(OFFICE_SFX_ui_click)` starts one.
+`OFFICE_SFX_CUES` in `office_sfx.h` is the list of the cues, each with its cooldown
+of 80 to 150 ms. In that time the same sound does not start again. Each playback
+has a random pitch, up to 4% lower or higher. No window or employee calls
+`office_sfx_play` yet.
+
+If a file is missing or bad, or there is no audio device, the log has an error and
+the Office continues without that sound. If the sounds are off, the audio device is
+closed. The tests do not use the speakers.
+
 To listen to five proposals for each cue, open `clanker/office-sfx-audition.html`
 in a browser. The page and the script have the same synth. The page plays at 70%
-volume by default, which is about half of the level in the files.
+volume by default, which is about half of the level in the files. The Office has the
+same volume.
 
 ## Agents
 
@@ -527,6 +543,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_ui.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_toast.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_monitor.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_theme.py
+nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_sfx.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_tools.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_results.py
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_props.py
@@ -535,18 +552,25 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_directory.p
 nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 ```
 
-The first test checks the room. The second one checks the agent functions. The
-third one checks what the employees do, the fourth one checks the tooltips and
-the chat bubble with a fake recorder, the fifth one checks the popups, and the sixth one checks
-the computer. These four use fake CLIs of all five harnesses. The seventh one checks the themes, the settings, and the
-names on the desks. The eighth one checks the tool cards, the to-do tickets, and
-the memos in every theme. The ninth one checks the cards of agents, files, and
-jobs, the hidden calls, and **Copy** with all harnesses. The tenth one checks the
-whiteboard, the printer, and the server rack. The eleventh one checks
-the team, the retro, the all-hands, and the dictation at the coffee table with all
-harnesses. The twelfth one checks the building
-directory. The last one checks the installed
-standalone program, its start window, and the status bar of `make run-office`.
+| Test | Checks |
+| --- | --- |
+| `test_office_room` | The room |
+| `test_office` | The agent functions |
+| `test_office_sim` | What the employees do |
+| `test_office_ui` | The tooltips and the chat bubble, with a fake recorder |
+| `test_office_toast` | The popups |
+| `test_office_monitor` | The computer |
+| `test_office_theme` | The themes, the settings, and the names on the desks |
+| `test_office_sfx` | The sound player, without a window |
+| `test_office_tools` | The tool cards, the to-do tickets, and the memos in every theme |
+| `test_office_results` | The cards of agents, files, and jobs, the hidden calls, and **Copy** |
+| `test_office_props` | The whiteboard, the printer, and the server rack |
+| `test_office_coffee` | The team, the retro, the all-hands, and the dictation at the coffee table |
+| `test_office_directory` | The building directory |
+| `test_office_app` | The installed standalone program, its start window, and the status bar of `make run-office` |
+
+The tests of the employees, the bubble, the popups, the computer, the cards, and
+the coffee table use fake CLIs of all five harnesses.
 
 To save screenshots, set `OFFICE_SCREENSHOT_DIR` for the room test or
-`OFFICE_SIM_SCREENSHOT_DIR` for the last eleven tests. This needs ImageMagick.
+`OFFICE_SIM_SCREENSHOT_DIR` for the other window tests. This needs ImageMagick.

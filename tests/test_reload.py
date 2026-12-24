@@ -19,6 +19,8 @@ DATA_HOME = tempfile.TemporaryDirectory(prefix="clanker-data-")
 os.environ["XDG_DATA_HOME"] = DATA_HOME.name
 USER_HOME = tempfile.TemporaryDirectory(prefix="clanker-home-")
 os.environ["HOME"] = USER_HOME.name
+# Do not play the sounds of a test on the speakers.
+os.environ["PULSE_SERVER"] = f"unix:{USER_HOME.name}/no-pulse"
 
 
 def copy_loader(work):
@@ -78,7 +80,7 @@ def test_reload(work, display):
             assert "Registered" not in log.read_text()
             send(app, " \t src/module.h\r\n")
             active_at = wait_for(app, log, "module.c: Activated generation 1")
-            send(app, "status" + " " * 8192 + "\nstatus\n")
+            send(app, "status" + " " * 16384 + "\nstatus\n")
             dropped_at = wait_for(app, log, "Ignoring invalid or overlong command", start=active_at)
             wait_for(app, log, "module.c: active (module running)", start=dropped_at)
 

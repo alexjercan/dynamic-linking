@@ -5,6 +5,7 @@
 #include "../agent/state_writer.h"
 #include "office_map.h"
 #include "office_recent.h"
+#include "office_sfx.h"
 #include "office_sim.h"
 #include "office_theme.h"
 #include "office_tooltip.h"
@@ -167,7 +168,7 @@ static Office_Tooltip tooltip;  // Of this frame.
 static Texture2D textures[TEXTURE_COUNT];
 static bool tried_textures;
 static const char *failed_asset;
-static bool tried_themes, restored_theme, previewed_theme;
+static bool tried_themes, restored_settings, previewed_settings;
 static const char *theme_error;
 static Rectangle nameplates[OFFICE_DESK_COUNT];  // Of the last frame, for tests. Empty for a free desk.
 
@@ -200,6 +201,7 @@ static void close_office(void) {
 __attribute__((destructor)) void clanker_office_shutdown(void) {
     unload_textures();
     office_ui_unload();
+    office_sfx_unload();
     chat_input_release();
     bool open = state != NULL;
     close_office();
@@ -595,7 +597,7 @@ static const char *open_folder(const char *folder) {
     }
     close_office();
     state = next;
-    restored_theme = false;
+    restored_settings = false;
     TraceLog(LOG_INFO, "OFFICE: Opened %s", path);
     if (!office_recent_add(path)) TraceLog(LOG_ERROR, "OFFICE: Could not save the recent offices: %s", strerror(errno));
     if (standalone) SetWindowTitle(TextFormat("%s - Office", GetFileName(path)));
@@ -630,10 +632,10 @@ static void choose_folder(Office_UI *ui) {
     else office_folder_notice(error);
 }
 
-/* Without an open office, the directory has the theme of the last one. */
-static void preview_theme(void) {
-    previewed_theme = true;
-    const char *last = office_folder_last(), *problem = last != NULL ? office_clock_preview_theme(last) : NULL;
+/* Without an open office, the directory has the settings of the last one. */
+static void preview_settings(void) {
+    previewed_settings = true;
+    const char *last = office_folder_last(), *problem = last != NULL ? office_clock_preview(last) : NULL;
     if (problem != NULL) office_folder_notice(problem);
 }
 
@@ -681,7 +683,7 @@ static void update(float delta_seconds) {
         if (theme_error != NULL) draw_error(theme_error);
         else if (ui == NULL) draw_error(FONT_ERROR);
         else {
-            if (!previewed_theme) preview_theme();
+            if (!previewed_settings) preview_settings();
             choose_folder(ui);
         }
         return;
@@ -708,9 +710,9 @@ static void update(float delta_seconds) {
         draw_error(FONT_ERROR);
         return;
     }
-    if (!restored_theme) {
-        restored_theme = true;
-        const char *problem = office_clock_restore_theme(state->spaces);
+    if (!restored_settings) {
+        restored_settings = true;
+        const char *problem = office_clock_restore(state->spaces);
         if (problem != NULL) office_clock_open(problem);
     }
     draw_ground(view);

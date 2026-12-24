@@ -88,9 +88,7 @@
 #define OVERSEER_NOT_FOLDER "Clanker is not a folder."
 #define OVERSEER_NO_TODOS "Clanker has no to-dos."
 #define OVERSEER_UNAVAILABLE "Clanker is unavailable. Another instance may be using it. See the terminal."
-#define OFFICE_THEME_FILE "theme"
-#define OFFICE_THEME_TEMP "theme.tmp"
-#define OFFICE_THEME_FILE_LIMIT 4096
+#define OFFICE_SETTING_LIMIT 4096
 #define OFFICE_ONE_FOLDER "The office has one folder."
 #define OFFICE_ONLY_PARENT "Only an office can set who an agent reports to."
 #define OFFICE_TREE_MESSAGES "You can message only your parent, your children, and agents with the same parent. " \
@@ -2887,26 +2885,33 @@ static Platform_State *office_state(const Agent_Namespaces *spaces) {
     return folder && folder->manager ? folder->manager->workspace.state : NULL;
 }
 
-bool agent_office_theme_load(const Agent_Namespaces *spaces, char **text, size_t *size) {
+static const struct {
+    const char *file, *temp;
+} office_settings[AGENT_OFFICE_SETTING_COUNT] = {
+    [AGENT_OFFICE_THEME] = {"theme", "theme.tmp"},
+    [AGENT_OFFICE_SOUNDS] = {"sounds", "sounds.tmp"},
+};
+
+bool agent_office_setting_load(const Agent_Namespaces *spaces, Agent_Office_Setting setting, char **text, size_t *size) {
     *text = NULL;
     *size = 0;
     Platform_State *state = office_state(spaces);
-    return state && state_writer_read(state, OFFICE_THEME_FILE, text, size, OFFICE_THEME_FILE_LIMIT);
+    return state && state_writer_read(state, office_settings[setting].file, text, size, OFFICE_SETTING_LIMIT);
 }
 
-bool agent_office_theme_peek(const char *folder, char **text, size_t *size) {
+bool agent_office_setting_peek(const char *folder, Agent_Office_Setting setting, char **text, size_t *size) {
     *text = NULL;
     *size = 0;
     Agent_Workspace workspace;
     if (!agent_office_workspace_view(&workspace, folder)) return false;
-    bool ok = platform_state_read(workspace.state, OFFICE_THEME_FILE, text, size, OFFICE_THEME_FILE_LIMIT);
+    bool ok = platform_state_read(workspace.state, office_settings[setting].file, text, size, OFFICE_SETTING_LIMIT);
     platform_state_close(workspace.state);
     return ok;
 }
 
-bool agent_office_theme_save(const Agent_Namespaces *spaces, const char *text, size_t size) {
+bool agent_office_setting_save(const Agent_Namespaces *spaces, Agent_Office_Setting setting, const char *text, size_t size) {
     Platform_State *state = office_state(spaces);
-    return state && state_writer_replace(state, OFFICE_THEME_FILE, OFFICE_THEME_TEMP, text, size);
+    return state && state_writer_replace(state, office_settings[setting].file, office_settings[setting].temp, text, size);
 }
 
 bool agent_namespaces_capture(Agent_Namespaces *spaces, uint32_t ns, const char *name, const char *temp,

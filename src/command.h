@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#define CLANKER_COMMAND_MAX_LENGTH 8191u
+#define CLANKER_COMMAND_MAX_LENGTH 16383u
 
 enum ClankerCommandKind {
     CLANKER_REGISTER,
