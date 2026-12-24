@@ -78,6 +78,25 @@ def assert_reaped(pid):
     raise AssertionError(f"Recorder {pid} was not reaped by the module")
 
 
+def fake_recorder(folder):
+    """It plays one file and then waits. Its process ID is in a file next to it."""
+    recorder = folder / RECORDER
+    recorder.write_text(f'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import sys
+assert sys.argv[1:] == ["--raw", "--format", "s16", "--rate", "16000", "--channels", "1", "-"]
+if os.getenv({MIC_MISSING!r}):
+    sys.exit(1)
+Path(os.environ[{PCM_PATH!r}] + ".pid").write_text(str(os.getpid()))
+sys.stdout.buffer.write(Path(os.environ[{PCM_PATH!r}]).read_bytes())
+sys.stdout.buffer.flush()
+signal.pause()
+''')
+    recorder.chmod(0o755)
+
+
 def test_voice(work):
     requests = []
     validations = []
@@ -128,20 +147,7 @@ def test_voice(work):
     (work / fixture.parent).mkdir(parents=True)
     shutil.copyfile(ROOT / fixture, work / fixture)
     shutil.copyfile(ROOT / "Makefile", work / "Makefile")
-    recorder = work / RECORDER
-    recorder.write_text(f'''#!/usr/bin/env python3
-import os
-from pathlib import Path
-import signal
-import sys
-assert sys.argv[1:] == ["--raw", "--format", "s16", "--rate", "16000", "--channels", "1", "-"]
-if os.getenv({MIC_MISSING!r}):
-    sys.exit(1)
-sys.stdout.buffer.write(Path(os.environ[{PCM_PATH!r}]).read_bytes())
-sys.stdout.buffer.flush()
-signal.pause()
-''')
-    recorder.chmod(0o755)
+    fake_recorder(work)
     pcm_path = work / "dictation.pcm"
     pcm_path.write_bytes(PCM + TAIL)
     with HTTPServer(("127.0.0.1", 0), Whisper) as server:

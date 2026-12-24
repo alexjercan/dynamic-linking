@@ -1,13 +1,19 @@
 """The Office tooltips and the chat bubble, with fake CLIs of all five harnesses and real input."""
 
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
+from threading import Thread
 
 from test_chat import GET, PROMPT, request, until
 from test_mcp import ASK_USER, BACKGROUND_START, TODO_CREATE, TODO_UPDATE, Mcp
 from test_office_sim import HARNESSES, HOLD, MODULE, hire, office_window
 from test_reload import publish, wait_for
+from test_voice import PCM, PCM_PATH, TAIL, fake_recorder
 from test_workspace import CONFIGS
 
 WIDTH, HEIGHT = 960, 512
@@ -224,11 +230,106 @@ def test_windows():
         test_window(office, helper)
 
 
+def press(office, name):
+    """Click a button of the bubble."""
+    x, y, width, height = until(lambda: (area := windows(office)[name])[2] and area, f"{name} button")
+    move(office, (x + width // 2, y + height // 2))
+    office.xdo("sleep", "0.05")
+    click(office)
+
+
+def test_dictation(office, id, clip, replies):
+    """The microphone writes into the prompt or the answer, and never sends."""
+    build = office.build
+    open_bubble(office, id)
+    press(office, "microphone")
+    until(lambda: "Dictation in the Clanker settings" in (windows(office)["notice"] or ""), "missing speech-to-text service")
+    settings = Path(office.env["XDG_STATE_HOME"]) / "clanker/voice.json"
+    settings.parent.mkdir(mode=0o700, exist_ok=True)
+    settings.write_text(json.dumps({"url": replies.url, "model": "", "keyEnv": ""}))
+    settings.chmod(0o600)
+    write(office, "Typed")
+    press(office, "microphone")
+    shown(office, "first text", recording=True, draft="Typed hello world", notice=None)
+    office.screenshot("chat-recording.png")
+    office.xdo("key", "Return")
+    press(office, "send")
+    office.xdo("sleep", "0.2")
+    shown(office, "unsent prompt", draft="Typed hello world", messages=0)
+    press(office, "microphone")
+    shown(office, "last text", dictating=False, draft="Typed hello world again")
+    press(office, "send")
+    reply_to(office, id, b"Typed hello world again")
+    shown(office, "empty field", draft="")
+
+    # The text goes to the question where the recording started, also when another question is visible.
+    client = Mcp(build, 0, "pi")
+    assert request(build, PROMPT, id, prompt=HOLD).ok
+    client.tool(ASK_USER, {"questions": [{"question": "Which color?", "allowFreeform": True},
+                                         {"question": "Which wall?", "allowFreeform": True}]})
+    until(lambda: windows(office)["question"], "question")
+    until(lambda: not request(build, GET, id).agent(id).busy, "end of the turn")
+    office.at(id, "desk")  # The bubble moves with the employee, so wait before a click.
+    press(office, "microphone")
+    shown(office, "spoken answer", recording=True, answer="dark blue")
+    office.screenshot("question-recording.png")
+    office.xdo("key", "Return")
+    shown(office, "second question", recording=True, page=1, answer="")
+    office.xdo("keydown", "ctrl", "keydown", "r", "sleep", "0.1", "keyup", "r", "keyup", "ctrl")
+    shown(office, "finished dictation", dictating=False, answer="")
+    send(office, "North")
+    shown(office, "answered questions", question=0)
+    reply = until(lambda: b"North" in (r := request(build, GET, id)).transcript and not r.agent(id).busy and r, "answers")
+    assert b"Typed answer: dark blue sky" in reply.transcript, reply.transcript
+
+    # A failed service stops the recording. Closing the bubble does too.
+    office.settled(id)
+    press(office, "microphone")
+    until(lambda: "HTTP 503" in (windows(office)["notice"] or ""), "failed service")
+    shown(office, "stopped recording", dictating=False, draft="")
+    press(office, "microphone")
+    shown(office, "text before closing", recording=True, draft="lost")
+    recorder = int(Path(f"{clip}.pid").read_text())
+    office.xdo("key", "Escape")
+    shown(office, "closed bubble", bubble=0, dictating=False)
+    until(lambda: not Path(f"/proc/{recorder}").exists(), "stopped recorder")
+
+
+def test_microphone():
+    replies = iter(((200, "hello world"), (200, "again"), (200, "dark blue"), (200, "sky"), (503, ""), (200, "lost")))
+
+    class Speech(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            status, text = next(replies)
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps({"text": text}).encode())
+
+    with office_window() as open_office, HTTPServer(("127.0.0.1", 0), Speech) as server:
+        server.url = f"http://127.0.0.1:{server.server_port}/inference"
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            clip = Path(os.environ[PCM_PATH])
+            clip.write_bytes(PCM + TAIL)
+            with open_office() as office:
+                fake_recorder(Path(office.env["PATH"].split(os.pathsep)[0]))
+                test_dictation(office, hire(office.build, b"Ada", CONFIGS["pi"]), clip, server)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
-    with ThreadPoolExecutor() as pool:
-        for part in [pool.submit(test_harnesses), pool.submit(test_windows)]:
+    with TemporaryDirectory(prefix="clanker-speech-") as folder, ThreadPoolExecutor() as pool:
+        os.environ[PCM_PATH] = str(Path(folder) / "clip.pcm")
+        for part in [pool.submit(test_harnesses), pool.submit(test_windows), pool.submit(test_microphone)]:
             part.result()
-    print("PASS: Office tooltips, and chat bubble with prompts, questions, scrolling, and reload with all harnesses")
+    print("PASS: Office tooltips, and chat bubble with prompts, questions, dictation, scrolling, and reload with all harnesses")
 
 
 if __name__ == "__main__":

@@ -206,6 +206,32 @@ static bool reflow_field(Editor_Context *context, Text_Layout *l, const char *te
     return true;
 }
 
+bool editor_append_dictation(Editor_Context *context, Text_Buffer field, Editor *editor, const char *text) {
+    const char *end = text + strlen(text);
+    while (text < end && (*text == ' ' || *text == '\n' || *text == '\r' || *text == '\t')) ++text;
+    while (end > text && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\r' || end[-1] == '\t')) --end;
+    if (text == end) return true;
+    const char *before = editor_buffer_text(field);
+    size_t tail = strlen(before), len = (size_t)(end - text);
+    bool separator = tail && before[tail - 1] != ' ' && before[tail - 1] != '\n' && before[tail - 1] != '\t';
+    unsigned char *normalized = malloc(len + separator);
+    if (!normalized) return false;
+    if (separator) normalized[0] = ' ';
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        normalized[i + separator] = c < 32 || c == 127 ? ' ' : c;
+    }
+    Editor append = {.caret = tail, .anchor = tail};
+    bool inserted = editor_replace_selection(context, &append, field, (Aids_String_Slice){normalized, len + separator});
+    free(normalized);
+    if (inserted && editor && editor->caret == tail && editor->anchor == tail) {
+        editor->caret = editor->anchor = append.caret;
+        editor->row_end = false;
+        editor->columns = 0; // Reveal the new end on the next layout.
+    }
+    return inserted;
+}
+
 bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, int y, int width, bool multiline,
                    const Aids_String_Builder *source) {
     int columns = editor_clamp((width - 2 * FIELD_PADDING - 2) / context->cell_width, 1, INT_MAX);

@@ -49,11 +49,15 @@ Office_UI *office_ui_begin(Office_View view, int height, float delta_seconds) {
 }
 
 /* A box without its corner pixels, in the style of the room. */
-void office_ui_panel(const Office_UI *context, Rectangle area, Color border) {
+void office_ui_box(const Office_UI *context, Rectangle area, Color border, Color fill) {
     int b = context->border;
     DrawRectangleRec((Rectangle){area.x + b, area.y, area.width - 2 * b, area.height}, border);
     DrawRectangleRec((Rectangle){area.x, area.y + b, area.width, area.height - 2 * b}, border);
-    DrawRectangleRec((Rectangle){area.x + b, area.y + b, area.width - 2 * b, area.height - 2 * b}, office_theme()->screen);
+    DrawRectangleRec((Rectangle){area.x + b, area.y + b, area.width - 2 * b, area.height - 2 * b}, fill);
+}
+
+void office_ui_panel(const Office_UI *context, Rectangle area, Color border) {
+    office_ui_box(context, area, border, office_theme()->screen);
 }
 
 static Rectangle shrink(Rectangle area, float by) {

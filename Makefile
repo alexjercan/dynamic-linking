@@ -70,14 +70,14 @@ CHAT_REGISTER = register $(CHAT_MODULE) $(CHAT_WATCH) -- $(CC) $(CHAT_FLAGS) $(L
 
 OFFICE_MODULE = modules/office/office.c
 # The office runs the agent manager and the text parts of the chat window.
-OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_monitor ui_folder theme ui_clock)
-OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript) modules/agent/model_catalog modules/agent/agent_options
+OFFICE_UI = $(addprefix modules/office/office_,map sim ui tooltip ui_bubble ui_monitor ui_folder theme ui_clock ui_voice)
+OFFICE_CHAT = $(addprefix modules/agent/chat_,tool editor input markdown transcript) $(addprefix modules/agent/,model_catalog agent_options voice_capture voice_transcribe)
 OFFICE_SRC = $(addsuffix .c,$(OFFICE_UI)) $(AGENT_SRC) $(addsuffix .c,$(OFFICE_CHAT))
 OFFICE_ART = $(sort $(wildcard assets/office/*.png assets/office/themes/*.json))
-OFFICE_WATCH = $(OFFICE_SRC) modules/office/office.h $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
-OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(GIO_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
+OFFICE_WATCH = $(OFFICE_SRC) modules/office/office.h $(addsuffix .h,$(OFFICE_UI) $(OFFICE_CHAT)) modules/agent/voice_recorder.h $(AGENT_HDR) $(PI_EXTENSION) $(AGY_POLICY_LINUX) $(LOADER_HDR) vendor/aids.h $(OFFICE_ART)
+OFFICE_CFLAGS = $(CPPFLAGS) $(CFLAGS) $(RAYLIB_CFLAGS) $(GLFW_CFLAGS) $(MARKDOWN_CFLAGS) $(JSON_CFLAGS) $(CURL_CFLAGS) $(GIO_CFLAGS) $(CRYPTO_CFLAGS) $(HTTP_CFLAGS)
 OFFICE_FLAGS = $(OFFICE_CFLAGS) -fPIC -shared -Wl,-z,defs
-OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(GIO_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
+OFFICE_LIBS = $(RAYLIB_LIBS) $(GLFW_LIBS) $(MARKDOWN_LIBS) $(JSON_LIBS) $(CURL_LIBS) $(GIO_LIBS) $(CRYPTO_LIBS) $(HTTP_LIBS) -lm -pthread
 # The agents of the office work in this folder.
 OFFICE_FOLDER ?= $(CURDIR)
 OFFICE_REGISTER = register $(OFFICE_MODULE) $(OFFICE_WATCH) -- $(CC) $(OFFICE_FLAGS) $(LDFLAGS) {source} $(OFFICE_SRC) -o {output} $(OFFICE_LIBS)

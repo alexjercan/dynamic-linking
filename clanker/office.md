@@ -61,9 +61,10 @@ longer than 16 characters is cut.
 ## Settings and themes
 
 Click the clock on the wall to open the settings. Click a color theme, or use
-Up and Down. All windows and the desk plates change at once. Escape, **X**, or a
-click outside closes the settings. The office saves the theme ID in the file
-`theme` of its state folder, so each folder can have its own theme.
+Up and Down. All windows and the desk plates change at once. The chat bubble
+always has the colors of paper. Escape, **X**, or a click outside closes the
+settings. The office saves the theme ID in the file `theme` of its state folder,
+so each folder can have its own theme.
 
 Each file in `assets/office/themes/` is a theme. The file name without `.json` is
 its ID, and `name` is the text in the settings. `colors` needs all keys of
@@ -76,8 +77,8 @@ error in place of the room. If the saved theme does not exist, the settings open
 with a message and the default colors.
 
 `office_theme()` returns the selected colors. Use it for all windows of the
-Office. `office_ui_case` in `office_ui.c` draws the computer around a screen, and
-`office_ui_scanlines` draws the lines over it.
+Office except the chat bubble. `office_ui_case` in `office_ui.c` draws the
+computer around a screen, and `office_ui_scanlines` draws the lines over it.
 
 ## What the employees do
 
@@ -141,7 +142,10 @@ Click an employee to talk to its agent. The bubble opens above the employee, or
 below it if there is more space, and moves with it. It shows only what you and
 the agent said. It does not show tool calls, files, or messages between agents.
 
-- Press Enter to send and Shift+Enter for a new line. You can also send during a turn.
+- Press Enter or click **Send** to send. Shift+Enter starts a new line. You can
+  also send during a turn.
+- Click **Mic** or press Ctrl+R to dictate, and again to stop. See
+  [Dictation](#dictation).
 - `/new` and `/clear` start a new conversation. `/compact` compacts it. The
   bubble refuses `/btw`, because it cannot show the answer.
 - Use the mouse wheel, Page Up, or Page Down to scroll.
@@ -157,8 +161,22 @@ The bubble saves unsent text when it closes and before a reload. After a reload,
 the same bubble is open. Answers that you did not submit are lost.
 
 `office_ui_bubble.c` is the bubble. It uses the text field and the Markdown
-layout of the chat window. `office_ui.c` has the font, the panels, and the
-buttons for all windows of the Office.
+layout of the chat window. It draws the frame and the tail from square blocks,
+so they stay sharp at each scale. `office_ui.c` has the font, the panels, and
+the buttons for all windows of the Office.
+
+### Dictation
+
+The button shows `Rec` during a recording, and `...` while it waits for the last
+text. The text goes to the end of the prompt, or of the answer where the
+recording started. You cannot send before the last text is there, and dictation
+never sends. The recording stops without the last text when the bubble closes,
+at a reload, and when a question opens or ends.
+
+The Office uses the recorder and the speech-to-text service of Clanker. Set the
+service in the [Clanker settings](agent-settings.md#dictation). The Office reads
+the settings at the start of each recording. `office_ui_voice.c` is for all
+windows of the Office. There is one recording at a time.
 
 ## Computer
 
@@ -294,7 +312,7 @@ nix develop .#ci --command env TMPDIR=/tmp python3 tests/test_office_app.py
 
 The first test checks the room. The second one checks the agent functions. The
 third one checks what the employees do, the fourth one checks the tooltips and
-the chat bubble, and the fifth one checks the computer. These three use fake CLIs
+the chat bubble with a fake recorder, and the fifth one checks the computer. These three use fake CLIs
 of all five harnesses. The sixth one checks the themes, the settings, and the
 names on the desks. The last one checks the standalone program, its folder
 window, and the status bar of `make run-office`.

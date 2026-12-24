@@ -66,6 +66,9 @@ const char *editor_buffer_text(Text_Buffer field);
 void editor_clear_text(Editor_Context *context, Aids_String_Builder *text);
 size_t editor_next_char(const char *text, size_t pos);
 bool editor_replace_selection(Editor_Context *context, Editor *e, Text_Buffer field, Aids_String_Slice insert);
+/* Add spoken text at the end of a field, after a space. A caret at the end moves with it.
+ * editor is NULL if the field is not visible. */
+bool editor_append_dictation(Editor_Context *context, Text_Buffer field, Editor *editor, const char *text);
 bool editor_layout(Editor_Context *context, Text_Layout *l, const char *text, int y, int width, bool multiline,
                    const Aids_String_Builder *source);
 void editor_free_layout(Text_Layout *layout);

@@ -30,6 +30,15 @@ static void write_windows(FILE *output) {
     fprintf(output, "\"bubble\":%u,\"messages\":%zu,\"scroll\":%d,\"scroll_limit\":%d,\"question\":%u,\"notice\":%s%s%s,",
             office_bubble_agent(), bubble.messages, bubble.scroll, bubble.scroll_limit, bubble.question,
             bubble.notice ? "\"" : "", bubble.notice ? bubble.notice : "null", bubble.notice ? "\"" : "");
+    write_area(output, "microphone", bubble.microphone);
+    write_area(output, "send", bubble.send);
+    fprintf(output, "\"page\":%u,", bubble.page);
+    fprintf(output, "\"recording\":%s,\"dictating\":%s,", bubble.recording ? "true" : "false", bubble.dictating ? "true" : "false");
+    struct json_object *draft = json_object_new_string(bubble.draft), *answer = json_object_new_string(bubble.answer);
+    fprintf(output, "\"draft\":%s,", json_object_to_json_string(draft));
+    fprintf(output, "\"answer\":%s,", json_object_to_json_string(answer));
+    json_object_put(draft);
+    json_object_put(answer);
 }
 
 /* The computer, with the controls that a click can reach. */

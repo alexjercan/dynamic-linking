@@ -773,29 +773,7 @@ static bool append_dictation(const char *text) {
         field.grow = &question_answers[voice_question_page].text;
         editor = voice_question_page == question_page ? &question_edit : NULL;
     }
-    const char *end = text + strlen(text);
-    while (text < end && (*text == ' ' || *text == '\n' || *text == '\r' || *text == '\t')) ++text;
-    while (end > text && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\r' || end[-1] == '\t')) --end;
-    if (text == end) return true;
-    const char *before = editor_buffer_text(field);
-    size_t tail = strlen(before), len = (size_t)(end - text);
-    bool separator = tail && before[tail - 1] != ' ' && before[tail - 1] != '\n' && before[tail - 1] != '\t';
-    unsigned char *normalized = malloc(len + separator);
-    if (!normalized) return false;
-    if (separator) normalized[0] = ' ';
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)text[i];
-        normalized[i + separator] = c < 32 || c == 127 ? ' ' : c;
-    }
-    Editor append = {.caret = tail, .anchor = tail};
-    bool inserted = editor_replace_selection(&editing, &append, field, (Aids_String_Slice){normalized, len + separator});
-    free(normalized);
-    if (inserted && editor && editor->caret == tail && editor->anchor == tail) {
-        editor->caret = editor->anchor = append.caret;
-        editor->row_end = false;
-        editor->columns = 0; // Reveal the new end on the next layout.
-    }
-    return inserted;
+    return editor_append_dictation(&editing, field, editor, text);
 }
 
 static bool dictation_shortcut_pressed(void) {

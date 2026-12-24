@@ -27,6 +27,8 @@ typedef struct {
     Rectangle outer, screen;
 } Office_UI_Case;
 
+void office_ui_box(const Office_UI *ui, Rectangle area, Color border, Color fill);
+/* A box with the screen color of the theme. */
 void office_ui_panel(const Office_UI *ui, Rectangle area, Color border);
 /* Dim the room and draw a CRT computer in the center. The screen has the given size, or less in a
  * small window. label is on the case below the screen. */
