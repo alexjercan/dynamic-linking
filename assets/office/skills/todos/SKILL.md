@@ -13,7 +13,8 @@ the same list. Tasks have numeric IDs and can have subtasks.
 - `todo_list`: Lists tasks. Filter by status, assignee, parent, or root.
 - `todo_get`: Reads one task with its description, ancestors, and subtasks.
 - `todo_create`: Adds a task. Pass a `title`, and optionally `description`,
-  `parent_id`, `assigned_to`, and `status`.
+  `parent_id`, `assigned_to`, and `status`. Fails under a completed or
+  cancelled task.
 - `todo_claim`: Assigns a pending task to you and sets it to `in_progress`.
   Start the work only if the claim succeeds.
 - `todo_update`: Changes the title, description, status, or assignee. Null

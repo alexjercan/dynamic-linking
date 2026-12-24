@@ -70,6 +70,13 @@ uint32_t todo_claim_candidate(const Todo_Tree *tree, uint32_t agent, bool unassi
     return assigned ? assigned : open;
 }
 
+// Finished work takes no new subtasks: Clanker would never start them.
+static bool finished(const Todo_Tree *tree, const Todo *task) {
+    for (; task; task = todo_find(tree, task->parent_id))
+        if (task->status == TODO_COMPLETED || task->status == TODO_CANCELLED) return true;
+    return false;
+}
+
 static bool rebuild(Todo_Tree *tree) {
     Todo *items = (Todo *)tree->tasks.items;
     tree->completed = tree->leaves = tree->first = 0;
@@ -155,7 +162,9 @@ const char *todo_apply(Todo_Tree *tree, const Todo_Change *change, uint32_t *id)
         if (change->description && !valid_text(change->description, false)) return "Invalid to-do description.";
         if (change->set_status && (unsigned)change->status >= TODO_STATUS_COUNT) return "Invalid to-do status.";
         if (change->op == TODO_CREATE) {
-            if (change->parent_id && !todo_find(tree, change->parent_id)) return "Parent to-do not found in this project.";
+            const Todo *above = todo_find(tree, change->parent_id);
+            if (change->parent_id && !above) return "Parent to-do not found in this project.";
+            if (finished(tree, above)) return "Cannot add a subtask below a completed or cancelled to-do.";
             if (tree->tasks.count >= TODO_LIMIT || tree->last_id == UINT32_MAX) return "Project to-do limit reached.";
             Todo entry = {.id = tree->last_id + 1, .parent_id = change->parent_id, .created_by = change->created_by};
             if (aids_array_append(&tree->tasks, &entry) != AIDS_OK) return "Could not allocate a to-do.";

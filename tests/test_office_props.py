@@ -130,6 +130,22 @@ def test_whiteboard(office, ada, client):
     press(office, "Mark", "Buy blue paint")
     task(client, "open again", "Buy blue paint", status="pending")
 
+    # A finished to-do takes no new subtasks. The form keeps the text.
+    press(office, "To-do", "Paint the wall")
+    press(office, "Status", "Completed")
+    press(office, "Save")
+    task(client, "finished parent", "Paint the wall", status="completed")
+    press(office, "Add subtask")
+    shown(office, "subtask form", lambda state: controls(state, "Title"))
+    office.xdo("type", "--delay", "15", "Too late")
+    press(office, "Add")
+    shown(office, "refused subtask", lambda state: "completed or cancelled" in state["notice"])
+    office.screenshot("props-refused.png")
+    assert "Too late" not in tasks(client)
+    client.tool(TODO_UPDATE, {"id": wall, "status": "blocked"})
+    press(office, "Add")
+    task(client, "subtask after the parent is open", "Too late", parent_id=wall)
+
     # Deletion asks first. Escape is a No.
     press(office, "To-do", "Paint the wall")
     press(office, "Delete...")

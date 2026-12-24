@@ -249,6 +249,8 @@ tools at once.
 
 - **New to-do** and **Add subtask** open an empty form. Enter in the title, or
   **Add**, adds the to-do. A pending to-do of an idle agent starts at once.
+- A completed or cancelled to-do, and each to-do below it, takes no new
+  subtasks. The window shows the error and keeps your text.
 - Click a row to change its title, status, agent, or description. **Save** sends
   only the fields that you changed, so it keeps the changes of the agents.
 - Click the box of a row to complete the to-do, or to open it again.

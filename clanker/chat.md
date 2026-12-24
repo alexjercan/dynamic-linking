@@ -272,7 +272,8 @@ The **Projects** sidebar places a **To-dos** section below each project's
 agents. Use its **+** button to create a root to-do. A task's three-dot menu
 lets you add a subtask, edit the task, assign an agent in the same project,
 change its status, or delete it. Clanker asks for confirmation before deleting
-a task and all its descendants.
+a task and all its descendants. A completed or cancelled task, and each task
+below it, takes no new subtasks. The form shows the error and keeps your text.
 
 The counter and progress bar count leaf tasks only. A parent has its own
 status, even when every descendant is completed. Tasks, their order, and

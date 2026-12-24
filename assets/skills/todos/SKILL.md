@@ -16,7 +16,8 @@ nested into parent tasks and subtasks.
 - `todo_get`: Returns a task's full description, ancestor chain, and
   direct subtasks.
 - `todo_create`: Creates a task or subtask (`title`, optional
-  `description`, `parent_id`, `assigned_to`, `status`).
+  `description`, `parent_id`, `assigned_to`, `status`). Fails under a
+  completed or cancelled task.
 - `todo_claim`: Atomically assigns an eligible unassigned task to the
   calling agent and marks it `in_progress`.
 - `todo_update`: Updates any subset of `title`, `description`, `status`,

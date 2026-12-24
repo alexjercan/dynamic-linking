@@ -16,6 +16,10 @@ from test_reload import wait_for
 from test_workspace import CONFIGS, start, state_file
 
 
+SCREENSHOT_ENV = "CLANKER_TODO_SCREENSHOTS"
+REFUSED = "below a completed or cancelled to-do"
+
+
 def test_todos(work, display, state_home):
     build = work / "build"
     env = os.environ | {"DISPLAY": f":{display}"}
@@ -71,7 +75,15 @@ def test_todos(work, display, state_home):
         xdo("type", "--delay", "45", "Leaf")
         click(620, 399)  # Status field in Add sub-to-do.
         click(620, 484)  # Completed.
+        # The task was cancelled while the form was open. The form keeps the draft.
+        root.tool(TODO_UPDATE, {"id": branch, "status": "cancelled"})
         click(700, 467)  # Add.
+        frames(build)
+        assert not listed(root, parent_id=branch)
+        if folder := os.environ.get(SCREENSHOT_ENV):
+            subprocess.run(["import", "-window", window, os.path.join(folder, "todo-refused.png")], env=env, check=True, timeout=10)
+        root.tool(TODO_UPDATE, {"id": branch, "status": "in_progress"})
+        click(700, 467)
         leaf = until(lambda: listed(root, parent_id=branch), "add a sub-to-do from a nested row")[0]["id"]
         assert todo(root, leaf)["title"] == "Leaf" and todo(root, leaf)["status"] == "completed"
         assert [x["id"] for x in listed(worker)] == [plan, branch, leaf]
@@ -84,6 +96,18 @@ def test_todos(work, display, state_home):
         assert [p["id"] for p in listed(worker, parent_id=None)] == [plan]
         root.tool(TODO_CREATE, {"title": "No parent", "parent_id": 100000}, error=True)
         root.tool(TODO_UPDATE, {"id": plan, "parent_id": leaf}, error=True)
+        # No new subtasks below finished work, at any depth. Other states take them.
+        before = listed(root)
+        for status in ("completed", "cancelled"):
+            root.tool(TODO_UPDATE, {"id": plan, "status": status})
+            for parent in (plan, branch):
+                assert REFUSED in worker.tool(TODO_CREATE, {"title": "Late", "parent_id": parent}, error=True)
+        root.tool(TODO_UPDATE, {"id": plan, "status": "pending"})
+        assert listed(root) == before
+        for status in ("pending", "in_progress", "blocked"):
+            above = create(root, "Open work", status=status)
+            assert todo(root, create(root, "Subtask", parent_id=above, status="blocked"))["ancestors"][0]["id"] == above
+            root.tool(TODO_DELETE, {"id": above, "recursive": True})
         root.tool(TODO_DELETE, {"id": plan}, error=True)
 
         click(715, 232)

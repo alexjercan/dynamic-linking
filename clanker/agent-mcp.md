@@ -208,6 +208,9 @@ another agent the task ID (for example, `Implement task #12`) so it can call
 `todo_get` for the description, parent context, and subtasks.
 
 Create independent root tasks or set `parent_id` when creating a subtask.
+A subtask cannot go under a to-do that is completed or cancelled, or that has
+such an ancestor: `todo_create` returns an error. Set that to-do to another
+status first, or create a root task.
 Reparenting is not supported. Status can be `pending`, `in_progress`,
 `completed`, `blocked`, or `cancelled`; a new task defaults to `pending`.
 Leaf progress does not change a parent's explicit status. In `todo_list`,

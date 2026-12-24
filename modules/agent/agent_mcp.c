@@ -255,7 +255,8 @@ static const Tool_Spec tools[] = {
       "A running job must be stopped and finished first.",
       FIELDS(REQUIRED(BACKGROUND_ID_KEY, FIELD_ID)), SCHEMA_DESTRUCTIVE },
     { TODO_CREATE_TOOL, "Create a shared to-do for multi-step project work. "
-      "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents.",
+      "Use " TODO_LIST_TOOL " first to avoid duplicates. Create independent subtasks for parallel work and send their IDs to the assigned agents. "
+      "A subtask cannot go under a completed or cancelled to-do.",
       FIELDS(TODO_FIELDS(REQUIRED), OPTIONAL(TODO_PARENT, FIELD_ID)), NULL },
     { TODO_LIST_TOOL, "Before starting multi-step work, check the shared project tree for an existing task. "
       "Filter by agent, status, direct parent or root. Null means unassigned or no parent.",
