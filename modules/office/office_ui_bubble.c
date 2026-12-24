@@ -14,7 +14,6 @@
 #define HISTORY_ROWS_MIN 3
 
 #define CLOSE_LABEL "x"
-#define STOP_LABEL "Stop"
 
 /* Ink on paper. The bubble belongs to the room, so the themes of the computers do not change it. */
 static const Color paper = {0xff, 0xfd, 0xf7, 255}, paper_shade = {0xe7, 0xe0, 0xd0, 255}, fold = {0xc7, 0xbe, 0xae, 255};
@@ -83,7 +82,7 @@ static bool button(const Office_UI *ui, const char *label, Rectangle area, bool 
 static bool chat_button(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind) {
     switch (kind) {
     case OFFICE_CHAT_BUTTON_PRIMARY: return button(ui, label, area, enabled, gold, ink);
-    case OFFICE_CHAT_BUTTON_RECORDING: return button(ui, label, area, enabled, failure, paper);
+    case OFFICE_CHAT_BUTTON_DANGER: return button(ui, label, area, enabled, failure, paper);
     case OFFICE_CHAT_BUTTON: break;
     }
     return button(ui, label, area, enabled, control, ink);
@@ -192,12 +191,6 @@ static void update_bubble(Office_UI *ui, Office_View view, Agent_Namespaces *spa
     int close_width = office_ui_button_width(ui, CLOSE_LABEL), height = office_ui_button_height(ui);
     right -= close_width;
     bool close = button(ui, CLOSE_LABEL, (Rectangle){right, y, close_width, height}, !bubble.opening, control, ink);
-    bool stop = false;
-    if (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING) {
-        int stop_width = office_ui_button_width(ui, STOP_LABEL);
-        right -= stop_width + GAP;
-        stop = button(ui, STOP_LABEL, (Rectangle){right, y, stop_width, height}, !bubble.opening, control, failure);
-    }
     office_ui_text(ui, TextFormat("%s - %s", agent->name, office_agent_state(agent)), x, y + ui->border,
                    (right - GAP - x) / ui->editing.cell_width, soft_ink);
     for (int dash = x; dash < x + inner; dash += 2 * block(ui))
@@ -207,8 +200,6 @@ static void update_bubble(Office_UI *ui, Office_View view, Agent_Namespaces *spa
     office_chat_update(ui, spaces, agent, (Rectangle){x, y, inner, history},
                        (Rectangle){x, y + history + GAP + notice, inner, footer}, !bubble.opening);
     bubble.opening = false;
-    // This can change the question, so it runs after the drawing.
-    if (stop) office_chat_cancel_turn(ui, spaces);
     if (close) office_bubble_open(spaces, bubble.folder, 0);
 }
 

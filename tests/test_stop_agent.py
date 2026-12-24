@@ -1,4 +1,6 @@
-"""Stop and Stop All end the CLI processes. The next prompt or message resumes the same session."""
+"""Stop and Stop All end the CLI processes. The next prompt or message resumes the same session.
+
+Stop in the composer ends only the turn."""
 
 import json
 import os
@@ -165,11 +167,63 @@ def test_buttons(work, display, state_home):
     assert agents[first]["session"] and "Partial answer" in agents[first]["transcript"]
 
 
+def test_composer(work, display, state_home):
+    """The composer button is Stop during a turn without a draft, and Send in all other cases."""
+    build = work / "build"
+    with start(work, display, "stop-composer", state_home):
+        ui = Sidebar(build, display)
+        id = request(build, CREATE, name=b"First", **CONFIGS["pi"]).id
+        until(lambda: request(build, GET, id).status == b"Ready", "agent ready")
+        prompt(build, id, b"First prompt", b"pi turn 1")
+
+        def button(stops, draft, label):
+            return ui.wait(lambda c: c["stops"] == stops and c["draft"] == draft, label)
+
+        def press(state):
+            click(ui, state["send_x"], state["send_y"])
+
+        ui.wait(lambda c: c["agent"] == id and c["focused"], "composer focus")
+        button(0, "", "Send while idle")
+        ui.type_text(PI_HOLD)
+        state = button(0, PI_HOLD, "Send with a draft")
+        point = str(state["send_x"]), str(state["send_y"])
+        # The second click of a double click does not stop the new turn.
+        ui.xdo("mousemove", "--window", ui.window, *point, "mousedown", "1", "sleep", "0.05", "mouseup", "1",
+               "sleep", "0.1", "mousedown", "1", "sleep", "0.05", "mouseup", "1")
+        button(1, "", "Stop during the turn")
+        until(lambda: b"Partial answer" in request(build, GET, id).transcript, "turn")
+        assert request(build, GET, id).agent(id).busy
+        screenshot(ui, "7-composer-stop.png")
+        ui.type_text("Go left")
+        button(0, "Go left", "Send while typing")
+        screenshot(ui, "8-composer-send.png")
+        ui.xdo("keydown", "ctrl", "keydown", "a", "sleep", "0.1", "keyup", "a", "keyup", "ctrl", "sleep", "0.1")
+        ui.key("BackSpace")
+        state = button(1, "", "Stop with an empty draft")
+        ui.key("Return")  # Enter does not stop a turn.
+        ui.xdo("sleep", "0.2")
+        assert request(build, GET, id).agent(id).busy
+        press(state)
+        until(lambda: not request(build, GET, id).agent(id).busy, "Stop ends the turn")
+        reply = request(build, GET, id)
+        assert b"[Turn cancelled]" in reply.transcript and reply.agent(id).running
+        button(0, "", "Send after the turn")
+
+        # A prompt during the turn steers it.
+        assert request(build, PROMPT, id, prompt=PI_HOLD.encode()).ok
+        button(1, "", "Stop during the next turn")
+        ui.type_text("Go right")
+        press(button(0, "Go right", "Send to steer"))
+        until(lambda: b"Go right" in request(build, GET, id).transcript, "steering prompt")
+        assert request(build, GET, id).transcript.count(b"[Turn cancelled]") == 1
+
+
 def main():
-    for test in (test_harnesses, test_buttons):
+    for test in (test_harnesses, test_buttons, test_composer):
         with chat_window() as (work, display, state_home):
             test(work, display, state_home)
-    print("PASS: Stop and Stop All end the processes in all harnesses, keep chats and sessions, and prompts and messages resume")
+    print("PASS: Stop and Stop All end the processes in all harnesses, keep chats and sessions, and prompts and messages resume. "
+          "The composer button changes between Send and Stop")
 
 
 if __name__ == "__main__":

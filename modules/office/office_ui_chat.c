@@ -44,7 +44,9 @@
 #define BACK_LABEL "Back"
 #define NEXT_LABEL "Next"
 #define SUBMIT_LABEL "Submit"
+// Of the same length, so that the button does not move.
 #define SEND_LABEL "Send"
+#define STOP_LABEL "Stop"
 // Of the same length, so that the button does not move.
 #define MIC_LABEL "Mic"
 #define RECORDING_LABEL "Rec"
@@ -104,7 +106,7 @@ typedef struct {
 static struct {
     uint32_t agent, folder;
     Office_Chat_Style style;
-    double next_refresh;
+    double next_refresh, send_clicked_at;
 
     Aids_String_Builder transcript, delta;
     uint64_t history_end, history_revision;
@@ -524,7 +526,7 @@ static void draw_microphone(const Office_UI *ui, Rectangle area, bool enabled) {
     bool shortcut = enabled && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && ui_key_pressed(KEY_R);
     chat.info.microphone = area;
     if (chat.style.button(ui, recording ? RECORDING_LABEL : waiting ? FINISHING_LABEL : MIC_LABEL, area, enabled && !waiting,
-                          recording ? OFFICE_CHAT_BUTTON_RECORDING : OFFICE_CHAT_BUTTON) || shortcut) toggle_dictation();
+                          recording ? OFFICE_CHAT_BUTTON_DANGER : OFFICE_CHAT_BUTTON) || shortcut) toggle_dictation();
 }
 
 /* The height of a text field with one row. The buttons beside a field have this height. */
@@ -1330,6 +1332,10 @@ static void question_keys(const Agent_Question_Item *item) {
     if (!editor->focused && ui_key_pressed(KEY_SPACE)) toggle_choice(chat.cursor);
 }
 
+static bool turn_running(const Agent_Summary *agent) {
+    return agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING;
+}
+
 static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent, Rectangle area, bool enabled) {
     const Agent_Question_Item *item = &chat.question.items[chat.page];
     if (enabled) question_keys(item);
@@ -1379,12 +1385,19 @@ static void draw_question(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     int size = office_ui_button_width(ui, DISMISS_LABEL);
     x = (int)area.x;
     y = (int)(area.y + area.height) - button_height;
-    bool dismiss = chat.style.button(ui, DISMISS_LABEL, (Rectangle){x, y, size, button_height}, ready, OFFICE_CHAT_BUTTON);
+    Rectangle left = {x, y, size, button_height};
+    bool running = turn_running(agent);
+    bool stop = running && chat.style.button(ui, STOP_LABEL, left, enabled, OFFICE_CHAT_BUTTON_DANGER);
+    bool dismiss = !running && chat.style.button(ui, DISMISS_LABEL, left, ready, OFFICE_CHAT_BUTTON);
     bool back = chat.page > 0 &&
                 chat.style.button(ui, BACK_LABEL, (Rectangle){x + size + GAP, y, size, button_height}, enabled, OFFICE_CHAT_BUTTON);
     Rectangle right = {x + area.width - size, y, size, button_height};
     bool forward = chat.style.button(ui, last ? SUBMIT_LABEL : NEXT_LABEL, right, last ? ready && complete : enabled,
                                      OFFICE_CHAT_BUTTON_PRIMARY);
+    if (stop) {
+        send_request(ui, spaces, (Agent_Request){.command = AGENT_CANCEL});
+        return;
+    }
     if (dismiss) office_voice_cancel();
     if (dismiss || (last && ready && complete && (forward || enter))) {
         Agent_Request request = {.command = dismiss ? AGENT_DISMISS_QUESTION : AGENT_ANSWER, .question_id = chat.question.id};
@@ -1416,7 +1429,16 @@ static void draw_composer(Office_UI *ui, Agent_Namespaces *spaces, const Agent_S
     draw_microphone(ui, (Rectangle){right - send - GAP - microphone, bottom - row, microphone, row}, enabled);
     Aids_String_Slice prompt = builder_slice(&chat.draft);
     aids_string_slice_trim(&prompt);
+    // The button stops the turn until there is a prompt to send.
+    chat.info.stops = turn_running(agent) && !prompt.len;
+    if (chat.info.stops) {
+        if (chat.style.button(ui, STOP_LABEL, chat.info.send, enabled, OFFICE_CHAT_BUTTON_DANGER) &&
+            GetTime() - chat.send_clicked_at >= STOP_AFTER_SEND_SECONDS)
+            send_request(ui, spaces, (Agent_Request){.command = AGENT_CANCEL});
+        return;
+    }
     bool pressed = chat.style.button(ui, SEND_LABEL, chat.info.send, enabled && prompt.len && !office_voice_active(), OFFICE_CHAT_BUTTON_PRIMARY);
+    if (pressed) chat.send_clicked_at = GetTime();
     if (pressed || (enabled && !editor_shift_down() && ui_enter_pressed())) send_draft(ui, spaces);
 }
 
@@ -1441,8 +1463,4 @@ void office_chat_update(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Sum
     if (history.height > 0) draw_history(ui, history, enabled);
     if (chat.question.id != 0) draw_question(ui, spaces, agent, input, enabled);
     else draw_composer(ui, spaces, agent, input, enabled);
-}
-
-void office_chat_cancel_turn(Office_UI *ui, Agent_Namespaces *spaces) {
-    send_request(ui, spaces, (Agent_Request){.command = AGENT_CANCEL});
 }

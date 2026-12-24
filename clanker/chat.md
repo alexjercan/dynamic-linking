@@ -219,14 +219,16 @@ Copilot still applies its deny rules and managed policy.
 ## Talk to agents
 
 - Enter sends the prompt. Shift+Enter adds a line break.
-- While the selected agent works, press Esc or click the square stop button
-  next to the return arrow to stop the turn. The session, partial reply, and unsent draft
-  stay open. Cancel does not undo changes the agent already made.
-- To steer the agent, send another message while it works. Pi uses the message
+- While the selected agent works and the prompt is empty, the return arrow is a
+  red square. Click it to stop the turn. Esc stops the turn also when there is a
+  draft. The session, partial reply, and unsent draft stay open. A stop does not
+  undo changes the agent already made.
+- To steer the agent, send another message while it works. The return arrow comes
+  back when you type. Pi uses the message
   before its next model call. Codex, Claude Code, AGY, and Copilot stop the current
   turn, then use the new message in the same session. The new message is marked
-  **Queued** until it is delivered. Click the stop button or press Esc while
-  the harness stops the current turn to discard the queued message.
+  **Queued** until it is delivered. Click the red square or press Esc
+  while the harness stops the current turn to discard the queued message.
 - The prompt wraps and grows to five rows. Use the mouse wheel over the prompt
   to scroll longer drafts. Drop files onto the prompt to insert their paths at
   the caret. Multiple paths go on separate lines. Dropping files does not

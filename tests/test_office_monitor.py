@@ -326,9 +326,15 @@ def test_activity(office, boss):
     after = monitor(office)["chat"]
     assert (after["tools"], len(after["rows"])) == (before["tools"], len(before["rows"]))
 
-    # The turn has its own button, far from Send.
+    # Send is Stop during a turn, until there is text to send.
     say(office, HOLD.decode())
-    press(office, "Cancel turn")
+    shown(office, "Stop", lambda state: "Stop" in names(state) and "Send" not in names(state))
+    office.screenshot("4-activity-stop.png")
+    write_field(office, "Go left")
+    shown(office, "Send", lambda state: "Send" in names(state) and "Stop" not in names(state))
+    office.screenshot("4-activity-steer.png")
+    write_field(office, "")
+    press(office, "Stop")
     idle(office, boss)
 
     # A question takes the place of the text field.
@@ -355,6 +361,10 @@ def test_activity(office, boss):
     chat(office, "saved text", lambda chat: chat["draft"] == "Not sent")
     write_field(office, "")
     close(office)
+
+
+def names(state):
+    return [control["name"] for control in state["controls"]]
 
 
 def write_field(office, text):
@@ -417,7 +427,7 @@ def test_fire(office, boss, claude):
     press(office, "Yes, fire")
     shown(office, "refused", lambda state: "Wait for the agent to stop" in state["notice"])
     press(office, "Activity")
-    press(office, "Cancel turn")
+    press(office, "Stop")
     idle(office, boss)
     press(office, "Settings")
     press(office, "Fire...")

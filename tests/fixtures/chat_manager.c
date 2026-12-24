@@ -223,6 +223,9 @@ static void probe_composer(void) {
     probe_int(result, "send_x", chat_margin + chat_width - COMPOSER_ICON_WIDTH + COMPOSER_BUTTON_SIZE / 2);
     probe_int(result, "send_y", cy);
     probe_int(result, "field_x", chat_margin + chat_width / 2);
+    Aids_String_Slice prompt = builder_slice(&draft);
+    aids_string_slice_trim(&prompt);
+    probe_int(result, "stops", composer_stops(selected_agent(), prompt));
     // Center of the last visible transcript text row. Clicks there start a message selection.
     const Transcript_Row *rows = (const Transcript_Row *)transcript_rows.items;
     struct json_object *text_row = NULL;

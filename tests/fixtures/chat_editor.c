@@ -169,6 +169,15 @@ static void test_composer_actions(void) {
     Agent_Summary stopping = {.running = 1, .busy = AGENT_CANCELLING};
     assert(composer_can_send(&stopping, aids_string_slice_from_cstr("/btw Why?")));
     assert(!composer_can_send(&stopping, aids_string_slice_from_cstr("Why?")));
+    // The button stops only a running turn, and only without a prompt.
+    const Aids_String_Slice empty = {0}, text = aids_string_slice_from_cstr("Why?");
+    const struct { uint32_t running, busy; bool stops; } turns[] = {
+        {1, AGENT_IDLE, false}, {1, AGENT_ACTIVE, true}, {1, AGENT_REDIRECTING, true}, {1, AGENT_CANCELLING, false}, {0, AGENT_IDLE, false},
+    };
+    for (size_t i = 0; i < COUNT_OF(turns); ++i) {
+        Agent_Summary agent = {.running = turns[i].running, .busy = turns[i].busy};
+        assert(composer_stops(&agent, empty) == turns[i].stops && !composer_stops(&agent, text));
+    }
     queued.command = 0;
 }
 

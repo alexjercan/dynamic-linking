@@ -9,7 +9,7 @@
  * of the Office owns the frame around it and gives the colors of the messages. The tool calls and the
  * memos have the colors of the theme. Only one conversation is open at a time. */
 
-typedef enum { OFFICE_CHAT_BUTTON, OFFICE_CHAT_BUTTON_PRIMARY, OFFICE_CHAT_BUTTON_RECORDING } Office_Chat_Button;
+typedef enum { OFFICE_CHAT_BUTTON, OFFICE_CHAT_BUTTON_PRIMARY, OFFICE_CHAT_BUTTON_DANGER } Office_Chat_Button;
 
 typedef struct {
     Color text, muted, strong, link;
@@ -49,8 +49,6 @@ int office_chat_input_height(Office_UI *ui, int width);
 /* Handle the input and draw. input has the height from office_chat_input_height. */
 void office_chat_update(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent,
                         Rectangle history, Rectangle input, bool enabled);
-/* End the turn of the agent. */
-void office_chat_cancel_turn(Office_UI *ui, Agent_Namespaces *spaces);
 /* An error or a hint, or NULL. */
 const char *office_chat_notice(void);
 
@@ -68,6 +66,7 @@ typedef struct {
     const char *draft, *answer;
     bool recording, dictating;
     Rectangle microphone, send;
+    bool stops;                // send ends the turn.
     size_t row_count;
     struct {
         const char *title;     // The name of the tool.

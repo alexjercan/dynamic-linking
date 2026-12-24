@@ -196,6 +196,38 @@ def test_tooltips(office, boss, helper, client):
     assert request(build, GET, boss).ok
 
 
+def press(office, name):
+    """Click a button of the bubble."""
+    x, y, width, height = until(lambda: (area := windows(office)[name])[2] and area, f"{name} button")
+    move(office, (x + width // 2, y + height // 2))
+    office.xdo("sleep", "0.05")
+    click(office)
+
+
+def test_stop(office, id):
+    """The button is Stop during a turn, and Send as soon as there is text."""
+    build = office.build
+    open_bubble(office, id)
+    shown(office, "Send while idle", stops=False)
+    assert request(build, PROMPT, id, prompt=HOLD).ok
+    office.at(id, "desk")  # The bubble moves with the employee, so wait before a click.
+    shown(office, "Stop during the turn", stops=True)
+    office.screenshot("chat-stop.png")
+    write(office, "Go left")
+    shown(office, "Send while typing", stops=False, draft="Go left")
+    office.screenshot("chat-steer.png")
+    office.xdo("keydown", "ctrl", "keydown", "a", "sleep", "0.1", "keyup", "a", "keyup", "ctrl")
+    tap(office, "BackSpace")
+    shown(office, "Stop with an empty field", stops=True, draft="")
+    press(office, "send")
+    until(lambda: not request(build, GET, id).agent(id).busy, "stopped turn")
+    assert b"[Turn cancelled]" in request(build, GET, id).transcript
+    shown(office, "Send after the turn", stops=False)
+    office.settled(id)
+    tap(office, "Escape")
+    shown(office, "closed bubble", bubble=0)
+
+
 def test_window(office, helper):
     """Close and open the bubble, and keep the unsent text."""
     build = office.build
@@ -231,14 +263,7 @@ def test_windows():
         client = Mcp(office.build, 0, "pi")
         test_tooltips(office, boss, helper, client)
         test_window(office, helper)
-
-
-def press(office, name):
-    """Click a button of the bubble."""
-    x, y, width, height = until(lambda: (area := windows(office)[name])[2] and area, f"{name} button")
-    move(office, (x + width // 2, y + height // 2))
-    office.xdo("sleep", "0.05")
-    click(office)
+        test_stop(office, helper)
 
 
 def test_dictation(office, id, clip, replies):

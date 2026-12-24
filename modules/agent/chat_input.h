@@ -8,6 +8,10 @@
  * leaves IsKeyPressed and IsMouseButtonPressed false. These GLFW callbacks
  * queue each press so a later frame still sees it. */
 
+/* A click on Send turns the button into Stop. The second click of a double click must not stop
+ * the new turn, so Stop ignores clicks for this time after a click on Send. */
+#define STOP_AFTER_SEND_SECONDS 0.5
+
 /* Install the callbacks on the raylib window if needed, then deliver queued
  * presses to this frame: one per key and one mouse press. Call once at the
  * start of each frame. */

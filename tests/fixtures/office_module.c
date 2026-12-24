@@ -33,6 +33,7 @@ static void write_windows(FILE *output) {
             bubble.chat.notice ? "\"" : "", bubble.chat.notice ? bubble.chat.notice : "null", bubble.chat.notice ? "\"" : "");
     write_area(output, "microphone", bubble.chat.microphone);
     write_area(output, "send", bubble.chat.send);
+    fprintf(output, "\"stops\":%s,", bubble.chat.stops ? "true" : "false");
     fprintf(output, "\"page\":%u,", bubble.chat.page);
     fprintf(output, "\"recording\":%s,\"dictating\":%s,", bubble.chat.recording ? "true" : "false", bubble.chat.dictating ? "true" : "false");
     struct json_object *draft = json_object_new_string(bubble.chat.draft ? bubble.chat.draft : ""), *answer = json_object_new_string(bubble.chat.answer ? bubble.chat.answer : "");

@@ -2693,12 +2693,12 @@ static void draw_file_video(const char *path, Rectangle box, int top, int bottom
 
 static bool stop_button(Rectangle box, bool enabled) {
     bool hover = control_hover(box, enabled);
-    DrawRectangleRec(box, hover ? clanker_gruber.hover : clanker_gruber.surface);
-    DrawRectangleLinesEx(box, 1, hover ? error_color : clanker_gruber.border);
+    if (hover) DrawRectangleRec(box, clanker_gruber.hover);
+    DrawRectangleLinesEx(box, 1, error_color);
     Rectangle icon = {box.x + (box.width - COMPOSER_STOP_ICON_SIZE) / 2,
                       box.y + (box.height - COMPOSER_STOP_ICON_SIZE) / 2,
                       COMPOSER_STOP_ICON_SIZE, COMPOSER_STOP_ICON_SIZE};
-    DrawRectangleRec(icon, !enabled ? clanker_gruber.border : hover ? error_color : clanker_gruber.text);
+    DrawRectangleRec(icon, error_color);
     return click(hover);
 }
 
@@ -5140,6 +5140,15 @@ static bool composer_can_send(const Agent_Summary *agent, Aids_String_Slice prom
            (agent->busy == AGENT_IDLE || agent->busy == AGENT_ACTIVE) && prompt.len;
 }
 
+static bool turn_running(const Agent_Summary *agent) {
+    return agent->running && (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
+}
+
+/* The button at the end of the composer stops the turn until there is a prompt to send. */
+static bool composer_stops(const Agent_Summary *agent, Aids_String_Slice prompt) {
+    return turn_running(agent) && !prompt.len;
+}
+
 static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent_Summary *agent,
                           bool draft_enabled, bool modal, bool was_focused) {
     Rectangle box = {chat_margin, layout->rect.y, chat_width, layout->rect.height};
@@ -5157,24 +5166,25 @@ static void draw_composer(Editor *editor, const Text_Layout *layout, const Agent
     aids_string_slice_trim(&prompt);
     bool controls = !modal && manager && draft_enabled;
     bool can_send = controls && composer_can_send(agent, prompt);
-    bool can_cancel = controls && agent->running &&
-                      (agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING);
+    bool can_cancel = controls && turn_running(agent);
     Rectangle send = {box.x + box.width - COMPOSER_ICON_WIDTH, cy - COMPOSER_BUTTON_SIZE / 2,
                       COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
-    bool send_hover = control_hover(send, can_send);
-    if (send_hover) DrawRectangleRec(send, clanker_gruber.hover);
+    static double send_clicked_at = -STOP_AFTER_SEND_SECONDS;
+    bool send_clicked = false, stop_clicked = false;
+    if (composer_stops(agent, prompt)) {
+        stop_clicked = stop_button(send, can_cancel) && GetTime() - send_clicked_at >= STOP_AFTER_SEND_SECONDS;
+    } else if (view.id) {
+        bool hover = control_hover(send, can_send);
+        if (hover) DrawRectangleRec(send, clanker_gruber.hover);
+        label("\xe2\x86\xb5", (int)send.x + 7, cy, LABEL_SIZE, hover ? clanker_gruber.accent : clanker_gruber.muted);
+        send_clicked = click(hover);
+        if (send_clicked) send_clicked_at = GetTime();
+    }
     if (view.id) {
-        label("\xe2\x86\xb5", (int)send.x + 7, cy, LABEL_SIZE,
-              send_hover ? clanker_gruber.accent : clanker_gruber.muted);
         Rectangle microphone = {send.x - COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
         if (draw_dictation_button(microphone, controls || (!modal && voice.recording))) editor->focused |= was_focused;
     }
-    bool cancel_clicked = false;
-    if (agent->busy) {
-        Rectangle stop = {send.x - 2 * COMPOSER_ICON_WIDTH, send.y, COMPOSER_BUTTON_SIZE, COMPOSER_BUTTON_SIZE};
-        cancel_clicked = stop_button(stop, can_cancel);
-    }
-    composer_action(can_send, can_cancel, focused, click(send_hover), cancel_clicked);
+    composer_action(can_send, can_cancel, focused, send_clicked, stop_clicked);
 }
 
 #define JOB_PANEL_HEIGHT_PERCENT 42
@@ -5749,7 +5759,7 @@ static void draw_chat(int workspace_bottom, const FilePathList *dropped) {
     if (showing_question) {
         meta_bottom = draw_question(panel_bottom, !modal && !action_pending());
     } else {
-        int field_width = chat_width - (view.id ? 4 : 2) * COMPOSER_ICON_WIDTH;
+        int field_width = chat_width - (view.id ? 3 : 2) * COMPOSER_ICON_WIDTH;
         editor_update(&editing, editor, (Text_Buffer){.grow = &draft}, layout, panel_bottom, field_width,
                      draft_enabled && !modal, true, dropped);
         if (toggled) draft_edit.focused = draft_was_focused;

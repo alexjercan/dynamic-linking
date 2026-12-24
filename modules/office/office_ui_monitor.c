@@ -284,7 +284,7 @@ static bool button(const Office_UI *ui, const char *label, Rectangle area, bool 
 static bool chat_button(const Office_UI *ui, const char *label, Rectangle area, bool enabled, Office_Chat_Button kind) {
     static const Button_Kind kinds[] = {
         [OFFICE_CHAT_BUTTON] = BUTTON_PLAIN, [OFFICE_CHAT_BUTTON_PRIMARY] = BUTTON_PRIMARY,
-        [OFFICE_CHAT_BUTTON_RECORDING] = BUTTON_DANGER_SOLID,
+        [OFFICE_CHAT_BUTTON_DANGER] = BUTTON_DANGER_SOLID,
     };
     return button(ui, label, area, enabled, kinds[kind]);
 }
@@ -744,10 +744,8 @@ static Office_Chat_Style chat_style(void) {
 
 static void draw_activity(Office_UI *ui, Agent_Namespaces *spaces, const Agent_Summary *agent, Rectangle area) {
     int row = office_ui_button_height(ui), bottom = (int)(area.y + area.height);
-    bool enabled = monitor.accept, active = agent->busy == AGENT_ACTIVE || agent->busy == AGENT_REDIRECTING;
-    float right = area.x + area.width;
-    if (active && button(ui, "Cancel turn", from_right(ui, &right, area.y, "Cancel turn"), true, BUTTON_DANGER)) office_chat_cancel_turn(ui, spaces);
-    draw_context(ui, agent, (Rectangle){area.x, area.y, right - area.x, row});
+    bool enabled = monitor.accept;
+    draw_context(ui, agent, (Rectangle){area.x, area.y, area.width, row});
     area.y += row + GAP;
 
     int input = office_chat_input_height(ui, (int)area.width);

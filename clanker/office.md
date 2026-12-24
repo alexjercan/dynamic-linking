@@ -174,13 +174,15 @@ the agent said. It does not show tool calls, files, or messages between agents.
 - `/new` and `/clear` start a new conversation. `/compact` compacts it. The
   bubble refuses `/btw`, because it cannot show the answer.
 - Use the mouse wheel, Page Up, or Page Down to scroll.
-- **Stop** ends the turn.
+- During a turn, **Send** is a red **Stop** while the text field is empty. Click it
+  to end the turn. Type a prompt to get **Send** back, and to steer the turn.
 - Press Escape, click outside, or click the employee again to close the bubble.
 
 A question from the agent replaces the text field. Click the options, or use
 Up, Down, and Space. Enter goes to the next question and submits the last one.
 Tab and Shift+Tab change the question. You can submit when the turn has ended
 and all questions have an answer.
+While the turn still runs, **Dismiss** is **Stop**.
 
 The bubble saves unsent text when it closes and before a reload. After a reload,
 the same bubble is open. Answers that you did not submit are lost.
@@ -239,8 +241,7 @@ as in Clanker, with the context use above it.
   hidden. A failed read is visible.
 - `/btw` answers are cards too.
 - The text field, **Mic**, the commands, and questions work as in the
-  [chat bubble](#chat-bubble). `/btw` works only here.
-- **Cancel turn** is at the top while a turn is active, away from **Send**.
+  [chat bubble](#chat-bubble), also **Stop**. `/btw` works only here.
 - Background jobs are not here. They belong to the server rack.
 
 **Settings.** This page changes the agent and keeps its chat. The name, the
