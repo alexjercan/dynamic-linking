@@ -704,7 +704,9 @@ AIDSHDEF Aids_Result aids_array_append_many(Aids_Array *da, const void *items, u
         da->capacity = new_capacity;
     }
 
-    memcpy(da->items + da->count * da->item_size, items, count * da->item_size);
+    if (count > 0) {
+        memcpy(da->items + da->count * da->item_size, items, count * da->item_size);
+    }
     da->count += count;
 
 defer:
@@ -1130,7 +1132,9 @@ AIDSHDEF Aids_Result aids_string_slice_to_cstr(const Aids_String_Slice *ss, char
         return_defer(AIDS_ERR);
     }
 
-    memcpy(*cstr, ss->str, ss->len);
+    if (ss->len > 0) {
+        memcpy(*cstr, ss->str, ss->len);
+    }
     (*cstr)[ss->len] = '\0';
 
 defer:
@@ -1308,7 +1312,9 @@ AIDSHDEF Aids_Result aids_string_builder_to_cstr(const Aids_String_Builder *sb, 
         return_defer(AIDS_ERR);
     }
 
-    memcpy(*cstr, sb->items.items, sb->items.count);
+    if (sb->items.count > 0) {
+        memcpy(*cstr, sb->items.items, sb->items.count);
+    }
     (*cstr)[sb->items.count] = '\0';
 
 defer:

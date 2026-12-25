@@ -102,7 +102,7 @@ DEPFILES = $(sort $(patsubst %.o,%.d,$(CHAT_OBJ) $(OFFICE_OBJ) $(BROWSER_HOST_OB
     build/obj/src/main.o build/obj/projects/clanker/main.o build/obj/projects/office/main.o \
     $(WINDOWS_MAIN_OBJ) $(patsubst %.c,build/obj/%.o,$(RELOAD_SOURCE))))
 
-LINUX_TESTS = test_reload test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
+LINUX_TESTS = test_reload test_aids test_loader_ui test_office_room test_chat test_workspace test_overseer test_overseer_ui test_overseer_mcp test_overseer_status test_overseer_updates test_btw test_mcp test_peer_messages \
               test_connections test_voice test_agent_tree test_project_editor test_background_panel test_todos test_office test_office_sim test_office_ui test_office_toast test_office_monitor test_office_tools test_office_results test_office_theme test_office_light test_office_settings test_office_away test_office_sfx test_office_cues test_office_props test_office_coffee test_office_directory test_office_scroll test_office_browser test_office_app test_codex test_initial_prompts test_skills test_opening_prompt test_drafts test_unsent_steer test_input_latch test_ui_persist test_folder_close test_stop_agent test_voice_send test_file_preview test_composer_refocus test_keypad_enter test_job_panel_cache test_paint_latency test_ui_responsiveness test_sidebar_reorder
 
 .PHONY: all extensions extension-zips run chat-register office-register office-assets test-linux test-chat-editor
