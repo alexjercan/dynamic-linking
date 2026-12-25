@@ -107,7 +107,8 @@ def test_whiteboard(office, ada, client):
     wall = task(client, "added to-do", "Paint the wall", status="blocked", assigned_to=ada)["id"]
     assert client.tool(TODO_GET, {"id": wall})["description"] == "Use blue"
     press(office, "Add subtask")
-    shown(office, "subtask form", lambda state: controls(state, "Title"))
+    # The form of the parent has a title too. Only the new form can be discarded.
+    shown(office, "subtask form", lambda state: controls(state, "Discard"))
     office.xdo("type", "--delay", "15", "Buy paint")
     tap(office, "Return")
     paint = task(client, "subtask", "Buy paint", status="pending", parent_id=wall)
@@ -143,7 +144,7 @@ def test_whiteboard(office, ada, client):
     press(office, "Save")
     task(client, "finished parent", "Paint the wall", status="completed")
     press(office, "Add subtask")
-    shown(office, "subtask form", lambda state: controls(state, "Title"))
+    shown(office, "subtask form", lambda state: controls(state, "Discard"))
     office.xdo("type", "--delay", "15", "Too late")
     press(office, "Add")
     shown(office, "refused subtask", lambda state: "completed or cancelled" in state["notice"])
