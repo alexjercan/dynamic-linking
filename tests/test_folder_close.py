@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import tempfile
 
 from test_chat import CLI_LAUNCH_LOG, ADD_FOLDER, CREATE, GET, STOP_CLOSE_FOLDER, chat_window, launches, request, until
 from test_drafts import Ui
@@ -63,8 +64,9 @@ def test_folder_close(work, display, state_home):
 
 
 def main():
-    with chat_window() as (work, display, state_home):
-        close_us = test_folder_close(work, display, state_home)
+    # Closing saves the state on the frame. Keep it in memory, so a slow disk does not look like a wait for a provider.
+    with chat_window() as (work, display, _), tempfile.TemporaryDirectory(dir="/dev/shm") as state_home:
+        close_us = test_folder_close(work, display, Path(state_home))
     print(f"PASS: closing a folder with 2 running providers took at most {close_us / 1000:.2f} ms per frame; "
           "providers reaped, and an immediate reopen waits for them")
 
