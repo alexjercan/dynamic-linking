@@ -9,8 +9,10 @@
 #define GetMousePosition test_get_mouse
 #define IsMouseButtonDown test_mouse_down
 #define chat_input_mouse_latched test_mouse_pressed
+#define chat_input_left_presses test_left_presses
 #define GetMouseWheelMove test_get_wheel
 #define GetTime test_get_time
+#define DrawRectangleRec test_draw_rectangle  // There is no window.
 #include "../../modules/agent/chat.c"
 // Compile the editor here so it uses the same input and clock as the fixture.
 #include "../../modules/agent/chat_editor.c"
@@ -24,6 +26,7 @@ static bool ctrl, shift, mouse_down, mouse_pressed;
 static Vector2 mouse;
 static float wheel;
 static double clock_time;
+static unsigned left_presses;
 
 const char *test_get_clipboard(void) { return clipboard; }
 void test_set_clipboard(const char *text) { strcpy(clipboard, text); }
@@ -36,6 +39,8 @@ bool test_mods(int *mods) {
 bool test_key_pressed(int code) { return code == key; }
 bool test_key_repeat(int code) { (void)code; return false; }
 Vector2 test_get_mouse(void) { return mouse; }
+void test_draw_rectangle(Rectangle area, Color color) { (void)area; (void)color; }
+unsigned test_left_presses(void) { return left_presses; }
 bool test_mouse_down(int button) { return button == MOUSE_BUTTON_LEFT && mouse_down; }
 bool test_mouse_pressed(int button) { return button == MOUSE_BUTTON_LEFT && mouse_pressed; }
 float test_get_wheel(void) { return wheel; }
@@ -1393,6 +1398,63 @@ static void test_fixed_editor_layout(void) {
 }
 
 /* The scrollbar of a text view, for example a file preview in the Office. */
+static void test_shared_scroll_bar(void) {
+    // Two bars at the same place. Each has its own offset.
+    Rectangle track = {10, 100, 4, 200};
+    int offset = 0, other = 0;
+#define BAR_FRAME(hover) (scroll_bar(track, 50, 100, 10, hover, &offset, 50), scroll_bar(track, 50, 100, 10, false, &other, 50))
+    mouse = (Vector2){11, 110};
+    mouse_pressed = mouse_down = true;
+    BAR_FRAME(false);
+    mouse_pressed = false;
+    mouse.y = 160;
+    BAR_FRAME(true);
+    assert(!offset && !other);  // The press was not on a bar.
+    mouse.y = 110;
+    mouse_pressed = true;
+    BAR_FRAME(true);
+    assert(!offset);
+    mouse_pressed = false;
+    mouse = (Vector2){500, 160};
+    BAR_FRAME(false);
+    assert(offset == 25 && !other);
+    assert(scroll_bar(track, 50, 100, 10, false, &offset, 50).y == 150);
+    mouse.y = 1000;
+    BAR_FRAME(false);
+    assert(offset == 50 && !other);
+    mouse_down = false;
+    mouse.y = 100;
+    BAR_FRAME(false);
+    mouse_down = true;
+    BAR_FRAME(true);
+    assert(offset == 50 && !other);
+    mouse_down = false;
+    BAR_FRAME(false);
+
+    // The bar goes away during a drag. A later press at another place does not continue the drag.
+    offset = 0;
+    mouse.y = 110;
+    mouse_pressed = mouse_down = true;
+    ++left_presses;
+    BAR_FRAME(true);
+    mouse_pressed = false;
+    ++left_presses;
+    mouse.y = 250;
+    BAR_FRAME(false);
+    assert(!offset && !other);
+    mouse_down = false;
+#undef BAR_FRAME
+
+    // The bar that Clanker draws also takes a press beside it.
+    offset = 0;
+    mouse = (Vector2){track.x - 5, 299};
+    mouse_pressed = mouse_down = true;
+    assert(!draw_scroll_bar(track, 6, 400, false, &offset, WHITE) && !offset);
+    assert(draw_scroll_bar(track, 6, 400, true, &offset, WHITE) && offset == 200);
+    mouse_pressed = mouse_down = false;
+    draw_scroll_bar(track, 6, 400, true, &offset, WHITE);
+}
+
 static void test_editor_scrollbar(void) {
     char lines[200 * 4 + 1] = "";
     for (int i = 0; i < 200; ++i) strcat(lines, "row\n");
@@ -1647,6 +1709,7 @@ int main(int argc, char **argv) {
     test_chat_cell_spacing();
     test_fixed_editor_layout();
     test_editor_scrollbar();
+    test_shared_scroll_bar();
     test_fitted_labels();
     test_peer_transcript();
     test_btw_transcript();

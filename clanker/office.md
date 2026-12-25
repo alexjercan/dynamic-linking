@@ -269,7 +269,8 @@ this agent and `MEMO` is to it. It does not show tool calls or files.
   [Dictation](#dictation).
 - `/new` and `/clear` start a new conversation. `/compact` compacts it. The
   bubble refuses `/btw`, because it cannot show the answer.
-- Use the mouse wheel, Page Up, or Page Down to scroll.
+- Use the mouse wheel, Page Up, or Page Down to scroll, or drag the scrollbar.
+  You can drag each scrollbar of the Office, or click its track to jump there.
 - During a turn, **Send** is a red **Stop** while the text field is empty. Click it
   to end the turn. Type a prompt to get **Send** back, and to steer the turn. If you
   stop the turn before the agent takes a prompt, the prompt goes back to the text field.

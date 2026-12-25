@@ -68,11 +68,14 @@ typedef struct {
     size_t messages, tools;    // tools counts all calls, also those that a closed group hides.
     size_t memos;              // Messages between agents.
     int scroll, scroll_limit;  // Pixels above the newest message.
+    int question_scroll;       // Pixels.
+    int draft_row;             // The first visible row of the draft.
     uint32_t question, page;   // page is the visible item of the question.
     const char *notice;        // An error, or NULL.
     const char *draft, *answer;
     bool recording, dictating;
-    Rectangle microphone, send;
+    Rectangle microphone, send, field;
+    Rectangle bar, question_bar;  // Empty if the text fits.
     bool stops;                // send ends the turn.
     size_t row_count;
     struct {

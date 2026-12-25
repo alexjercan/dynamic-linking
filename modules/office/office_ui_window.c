@@ -137,6 +137,14 @@ bool office_window_choice(const Office_Window *window, const char *name, const c
     return office_window_clicked(window, name, label, area);
 }
 
+void office_window_bar(const Office_Window *window, Rectangle track, int visible, int count, int *scroll) {
+    Rectangle thumb = scroll_bar(track, visible, count, window->ui->editing.line_height, office_window_hover(window, track),
+                                 scroll, count - visible);
+    thumb.x += thumb.width - SCROLL_BAR_WIDTH;
+    thumb.width = SCROLL_BAR_WIDTH;
+    DrawRectangleRec(thumb, office_theme()->border_active);
+}
+
 Office_Window_List office_window_list(const Office_Window *window, Rectangle area, int count, bool buttons,
                                       int *scroll, int *selected, bool keys) {
     int b = window->ui->border;
@@ -154,11 +162,11 @@ Office_Window_List office_window_list(const Office_Window *window, Rectangle are
     list.first = *scroll;
     list.end = limit_int(*scroll + visible, 0, count);
     if (count > visible) {
-        float height = list.rows.height * visible / count;
-        list.rows.width -= 2 * SCROLL_BAR_WIDTH;
-        DrawRectangleRec((Rectangle){list.rows.x + list.rows.width + SCROLL_BAR_WIDTH,
-                                     list.rows.y + (list.rows.height - height) * *scroll / (count - visible), SCROLL_BAR_WIDTH, height},
-                         office_theme()->border_active);
+        list.rows.width -= OFFICE_WINDOW_BAR_SPACE;
+        Rectangle track = {list.rows.x + list.rows.width, list.rows.y, OFFICE_WINDOW_BAR_SPACE, list.rows.height};
+        office_window_bar(window, track, visible, count, scroll);
+        list.first = *scroll;
+        list.end = *scroll + visible;
     }
     return list;
 }

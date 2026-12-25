@@ -381,6 +381,22 @@ bool scroll_drag(Scroll_Drag *drag, Rectangle track, Rectangle thumb, bool hover
     return true;
 }
 
+Rectangle scroll_bar(Rectangle track, float visible, float content, float minimum, bool hover, int *offset, int max_offset) {
+    // There is one pointer, so one bar at a time has the drag.
+    static Scroll_Drag drag;
+    static const int *dragged;
+    static unsigned press;
+    if (hover && ui_mouse_pressed(MOUSE_BUTTON_LEFT)) {
+        dragged = offset;
+        press = chat_input_left_presses();
+    }
+    // The bar can be away when the button goes up. A later press must not continue the drag.
+    if (dragged == offset && (press != chat_input_left_presses() ||
+        !scroll_drag(&drag, track, scroll_thumb(track, visible, content, *offset, max_offset, minimum), hover, offset, max_offset)))
+        dragged = NULL;
+    return scroll_thumb(track, visible, content, *offset, max_offset, minimum);
+}
+
 static Rectangle editor_track(const Text_Layout *l) {
     return (Rectangle){l->rect.x, l->rect.y + 2, l->rect.width, l->rect.height - 4};
 }

@@ -33,6 +33,9 @@ typedef struct {
     Rectangle area;
     uint32_t agent;      // Zero while hiring.
     const char *notice;  // Empty without a message.
+    int prompt_row;      // The first visible row of the instructions.
+    Rectangle form;      // Empty without the form.
+    int form_scroll;     // Pixels.
     size_t control_count;
     struct {
         const char *name, *item;  // item selects one of several controls with this name. It can be NULL.

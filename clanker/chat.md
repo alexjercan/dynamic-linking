@@ -286,7 +286,7 @@ Copilot still applies its deny rules and managed policy.
 - MCP tools use a connector icon.
 - Use the three-line menu button to show or hide the Agents sidebar. Click a
   card to select it. Hover over the card for status and configuration details.
-  Use the wheel over the sidebar to scroll its list.
+  Use the wheel over the sidebar to scroll its list, or drag its scrollbar.
 - The line above the prompt shows the agent, status, model, thinking, provider,
   and harness. The line below shows context use in tokens and as a percentage
   of the auto-compact threshold, or of the model's window if no threshold is set.
@@ -319,8 +319,8 @@ tree. See [the MCP to-do tools](agent-mcp.md#share-a-project-plan).
 When the selected agent has jobs, **Background jobs** appears above the agent
 status and prompt. Click its header to expand or collapse that agent's panel.
 Click a job to see the full command, duration, result, and live combined
-output. Scroll inside the output or the job list to see more. Hover over a
-truncated command to read it.
+output. Scroll inside the output or the job list to see more, or drag its
+scrollbar. Hover over a truncated command to read it.
 
 Use the square stop button to request termination, then confirm. Clanker
 shows **Stopped** only after the process has ended. The trash button removes

@@ -111,6 +111,16 @@ def test_panel(work, display, state_home):
                   p["rows"][0]["full_height"] > p["rows"][0]["height"], "live output grows in bounded view")
         xdo("mousemove", "--window", window, "220", str(p["rows"][0]["detail_y"] + 12), "click", "5")
         panel(lambda p: p["rows"][0]["scroll"] > 0, "inner output scrolling")
+        # Drag the scrollbar of the output. The drag goes on beside the bar.
+        output = snapshot()["rows"][0]
+        top, end = output["detail_y"], output["detail_y"] + output["height"]
+        xdo("mousemove", "--window", window, str(output["bar_x"]), str(top + 3), "mousedown", "1", "sleep", "0.1")
+        xdo("mousemove", "--window", window, "300", str(end + 20))
+        panel(lambda p: p["rows"][0]["scroll"] == output["full_height"] - output["height"], "drag to the end of the output")
+        xdo("mousemove", "--window", window, "300", str(top - 20))
+        panel(lambda p: p["rows"][0]["scroll"] == 0, "drag to the start of the output")
+        xdo("mouseup", "1")
+        assert snapshot()["rows"][0]["expanded"], "the drag clicks no row"
 
         choose(owner, 154)
         assert snapshot()["body_height"] == 0  # Child expansion did not open the owner's panel.

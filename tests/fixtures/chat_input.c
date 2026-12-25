@@ -65,6 +65,21 @@ static void test_order(void) {
     assert(!chat_input_had_input() && !ui_shift_down());
 }
 
+/* Each left press counts one time, in the frame that gets it. */
+static void test_press_count(void) {
+    unsigned count = chat_input_left_presses();
+    on_button(window, MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    on_button(window, MOUSE_BUTTON_RIGHT, GLFW_PRESS, 0);
+    on_button(window, MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    chat_input_begin_frame();
+    assert(chat_input_left_presses() == count + 1);
+    chat_input_begin_frame();
+    assert(chat_input_left_presses() == count + 1);
+    chat_input_begin_frame();
+    assert(chat_input_left_presses() == count + 2);
+    chat_input_begin_frame();
+}
+
 /* Some systems report AltGr as Ctrl+Alt. It types text and is not a shortcut. Dead keys have no text of their own. */
 static void test_layouts(void) {
     type(KEY_A, INPUT_CTRL | INPUT_ALT, 0x105);
@@ -127,6 +142,7 @@ static void test_release(void) {
 int main(void) {
     chat_input_begin_frame();
     test_order();
+    test_press_count();
     test_layouts();
     test_text_without_press();
     test_overflow();

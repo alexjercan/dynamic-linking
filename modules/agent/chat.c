@@ -1435,6 +1435,19 @@ static Rectangle chat_thumb(Rectangle track, int content_height, int offset, int
     return scroll_thumb(track, track.height, content_height, offset, max_offset, ui(TRANSCRIPT_THUMB_MIN));
 }
 
+/* The space beside a thin bar also takes the pointer. */
+static Rectangle wider(Rectangle track, float space) {
+    return (Rectangle){track.x - space, track.y, track.width + 2 * space, track.height};
+}
+
+/* content_height and the track are in pixels. Returns true if the pointer is on the bar. */
+static bool draw_scroll_bar(Rectangle track, float space, int content_height, bool enabled, int *offset, Color color) {
+    bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), wider(track, space));
+    DrawRectangleRec(scroll_bar(track, track.height, content_height, ui(TRANSCRIPT_THUMB_MIN), hover, offset,
+                                content_height - (int)track.height), color);
+    return hover;
+}
+
 static void draw_file_text(Chat_File *file, Rectangle box, int top, int bottom, bool enabled, File_Scroll *scroll) {
     int size = CHAT_TEXT_SIZE, line = size + 4, pad = ui(FILE_CHIP_PAD);
     int cell = editing.cell_width;
@@ -3245,14 +3258,13 @@ static bool skill_matches(const char *text, Aids_String_Slice query) {
     return false;
 }
 
-static void draw_agent_scrollbar(Rectangle area, int offset, int content_height) {
+#define AGENT_BAR_SPACE 10  // At the right edge of the area. It takes the pointer.
+
+static void draw_agent_scrollbar(Rectangle area, int *offset, int content_height, bool enabled) {
     if (content_height <= (int)area.height) return;
     Rectangle track = {area.x + area.width - 4, area.y, 3, area.height};
     DrawRectangleRec(track, clanker_gruber.panel);
-    Rectangle thumb = track;
-    thumb.height = fmaxf(10, track.height * track.height / content_height);
-    thumb.y += (track.height - thumb.height) * offset / (content_height - area.height);
-    DrawRectangleRec(thumb, clanker_gruber.border);
+    draw_scroll_bar(track, AGENT_BAR_SPACE - 4, content_height, enabled, offset, clanker_gruber.border);
 }
 
 static void draw_skill_picker(int bottom, bool controls) {
@@ -3289,7 +3301,7 @@ static void draw_skill_picker(int bottom, bool controls) {
     for (size_t i = 0; i < count; ++i) {
         const Agent_Skill *skill = &skill_catalog[matches[i]];
         Rectangle row = {results.x, results.y + (int)i * SKILL_RESULT_HEIGHT - agent_editor.skill_scroll,
-                         results.width - 6, SKILL_RESULT_HEIGHT};
+                         results.width - AGENT_BAR_SPACE, SKILL_RESULT_HEIGHT};
         bool hover = control_hover(row, inside);
         if (hover) DrawRectangleRec(row, clanker_gruber.hover);
         fitted_label(skill->id, (int)row.x + 4, (int)row.y + 11, (int)row.width - 26,
@@ -3305,7 +3317,7 @@ static void draw_skill_picker(int bottom, bool controls) {
         }
     }
     EndScissorMode();
-    draw_agent_scrollbar(results, agent_editor.skill_scroll, full_height);
+    draw_agent_scrollbar(results, &agent_editor.skill_scroll, full_height, controls);
     DrawLine(x, footer_y, x + width, footer_y, clanker_gruber.border);
     bool done = action_button((Rectangle){x + width - pad - 76, footer_y + 8, 76, footer - 16},
                               "Done", controls, BUTTON_PRIMARY);
@@ -3483,7 +3495,7 @@ static void draw_editor(int bottom, bool accept_input) {
     draw_attached_skills(left, prompt_y + prompt_height + 8, inner, controls);
     control_clip = editing.clip = NULL;
     EndScissorMode();
-    draw_agent_scrollbar(body, agent_editor.body_scroll, (int)body.height + content_height - height);
+    draw_agent_scrollbar(body, &agent_editor.body_scroll, (int)body.height + content_height - height, controls);
     const char *warning = status ? NULL : harness_change_warning();
     if (!status) status = warning;
     if (!status) status = user_prompts_error;
@@ -3930,10 +3942,8 @@ static void draw_settings(int bottom, bool accept_input) {
     layout_settings_body(left, content_y, inner, now, area, true, accept_input);
     EndScissorMode();
     if (max_scroll > 0) {
-        float thumb = (float)body * body / (body + max_scroll);
-        float offset = (body - thumb) * settings_view.scroll / max_scroll;
-        DrawRectangleRec((Rectangle){right + DIALOG_PADDING / 2, body_y + offset, 2, thumb},
-                         clanker_gruber.muted);
+        draw_scroll_bar((Rectangle){right + DIALOG_PADDING / 2, body_y, 2, body}, DIALOG_PADDING / 2, body + max_scroll,
+                        accept_input, &settings_view.scroll, clanker_gruber.muted);
     }
 
     DrawLine(x, actions_y, x + w, actions_y, clanker_gruber.border);
@@ -4662,10 +4672,9 @@ static Agent_Tooltip draw_sidebar(int bottom, bool interactive) {
     if (wheel) sidebar_top += wheel > 0 ? -1 : 1;
     sidebar_top = clamp(sidebar_top, 0, total - rows);
     if (rows < total) {
-        int track = rows * stride - SIDEBAR_ROW_GAP;
-        float thumb = (float)track * rows / total;
-        float offset = (track - thumb) * sidebar_top / (total - rows);
-        DrawRectangleRec((Rectangle){x + sidebar_width - SIDEBAR_PADDING / 2, list_y + offset, 2, thumb},
+        Rectangle track = {x + sidebar_width - SIDEBAR_PADDING / 2, list_y, 2, rows * stride - SIDEBAR_ROW_GAP};
+        bool hover = interactive && CheckCollisionPointRec(mouse, wider(track, SIDEBAR_PADDING / 2));
+        DrawRectangleRec(scroll_bar(track, rows, total, ui(TRANSCRIPT_THUMB_MIN), hover, &sidebar_top, total - rows),
                          clanker_gruber.muted);
     }
     bool narrow = GetScreenWidth() <= NARROW_WIDTH;
@@ -5542,8 +5551,9 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
         cy = y + height / 2;
         Background_Job_View j = row->view;
         bool busy = job_running(j.state), stop = j.state == BACKGROUND_RUNNING;
-        Rectangle box = {x, y, width, height};
-        bool row_hover = job_click(box, mouse, body_top, bottom, enabled);
+        Rectangle box = {x, y, width, height}, hit = box;
+        if (scrolling) hit.width -= JOB_SCROLL_WIDTH;
+        bool row_hover = job_click(hit, mouse, body_top, bottom, enabled);
         if (row_hover || row->details) DrawRectangleRec(box, tool_hover);
         DrawRectangle(x, y, width, 1, tool_rule);
         DrawRectangle(x, y, 1, height, tool_rule);
@@ -5603,8 +5613,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
                 layout_tool_details_rows(row->text, false, detail_y - row->details->scroll, top, end, true, &row->wrapped);
                 if (row->full_height > row->height) {
                     Rectangle track = {x + width - TOOL_ROW_PAD - JOB_SCROLL_WIDTH, detail_y, JOB_SCROLL_WIDTH, row->height};
-                    DrawRectangleRec(chat_thumb(track, row->full_height, row->details->scroll,
-                                                       row->full_height - row->height), tool_rule);
+                    draw_scroll_bar(track, 0, row->full_height, enabled && mouse.y >= top && mouse.y < end, &row->details->scroll, tool_rule);
                 }
                 EndScissorMode();
                 BeginScissorMode(x, body_top, width, panel->body_height);
@@ -5613,8 +5622,7 @@ static void draw_job_panel(Job_Panel_Layout *panel, int bottom, bool enabled) {
     }
     if (scrolling) {
         Rectangle track = {x + width - JOB_SCROLL_WIDTH, body_top, JOB_SCROLL_WIDTH, panel->body_height};
-        DrawRectangleRec(chat_thumb(track, panel->content_height, prefs->scroll,
-                                           panel->content_height - panel->body_height), tool_rule);
+        draw_scroll_bar(track, 0, panel->content_height, enabled, &prefs->scroll, tool_rule);
     }
     EndScissorMode();
     DrawRectangleLinesEx(body, 1, tool_rule);

@@ -89,6 +89,10 @@ int office_window_scroll_width(const Office_Window *window, Rectangle area);
 typedef enum { OFFICE_BADGE_OK, OFFICE_BADGE_RUN, OFFICE_BADGE_ERROR } Office_Badge_Kind;
 float office_window_badge(const Office_Window *window, const char *label, float right, float y, Office_Badge_Kind kind);
 
+/* The scrollbar of a list of rows. The bar is thin, but all of the track takes the pointer. count is more than visible. */
+#define OFFICE_WINDOW_BAR_SPACE 10
+void office_window_bar(const Office_Window *window, Rectangle track, int visible, int count, int *scroll);
+
 /* A framed list of rows. */
 typedef struct {
     Rectangle rows;

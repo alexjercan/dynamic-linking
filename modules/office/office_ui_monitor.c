@@ -16,6 +16,8 @@
 #define SCREEN_ROWS 27
 #define GAP 6
 #define FIELD_PAD 4
+#define BAR_WIDTH 3
+#define BAR_SPACE 10
 #define PROMPT_ROWS 4
 #define PORTRAIT_SIZE 32
 #define CONTEXT_BLOCK 8         // Width of one block of the context bar.
@@ -367,11 +369,14 @@ static void text_area(Office_UI *ui, const char *name, Editor *editor, Aids_Stri
     editor_free_layout(&layout);
 }
 
-static void scroll_bar(Rectangle area, int first, int visible, int count) {
-    if (count <= visible) return;
-    float height = area.height * visible / count;
-    DrawRectangleRec((Rectangle){area.x + area.width - 3, area.y + (area.height - height) * first / (count - visible), 3, height},
-                     office_theme()->border);
+/* A bar at the right end of area. The pointer can grab it in a space of this width. Returns true if the pointer is there. */
+static bool draw_bar(const Office_UI *ui, Rectangle area, int space, int visible, int count, int *first) {
+    if (count <= visible) return false;
+    Rectangle track = {area.x + area.width - space, area.y, space, area.height};
+    bool hover = inside(track);
+    Rectangle thumb = scroll_bar(track, visible, count, ui->editing.line_height, hover, first, count - visible);
+    DrawRectangleRec((Rectangle){thumb.x + space - BAR_WIDTH, thumb.y, BAR_WIDTH, thumb.height}, office_theme()->border_active);
+    return hover;
 }
 
 /* Scroll rows with the wheel. Returns the number of visible rows. */
@@ -483,9 +488,12 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
     info.control_count = 0;
     scroll_rows((Rectangle){popup.x, popup.y, popup.width, shown * row_height}, row_height, (int)count, &form->menu_scroll);
     office_ui_panel(ui, popup, office_theme()->border_active);
+    Rectangle rows = {popup.x + b, popup.y + b, popup.width - 2 * b, shown * row_height};
+    bool over_bar = draw_bar(ui, rows, BAR_SPACE, shown, (int)count, &form->menu_scroll);
+    if ((int)count > shown) rows.width -= BAR_SPACE;
     size_t picked = count;
     for (size_t i = form->menu_scroll; i < count && (int)i < form->menu_scroll + shown; ++i) {
-        Rectangle row = {popup.x + b, popup.y + b + ((int)i - form->menu_scroll) * row_height, popup.width - 2 * b, row_height};
+        Rectangle row = {rows.x, rows.y + ((int)i - form->menu_scroll) * row_height, rows.width, row_height};
         const char *name = NULL, *value;
         switch (form->menu) {
         case MENU_NONE: break;
@@ -500,7 +508,6 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
              hover ? office_theme()->heading : office_theme()->text);
         if (clicked("Choice", name, row)) picked = i;
     }
-    scroll_bar(popup, form->menu_scroll, shown, (int)count);
     if (picked < count) {
         const char *name, *value;
         switch (form->menu) {
@@ -514,7 +521,7 @@ static void draw_menu(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
             break;
         }
     }
-    if (monitor.accept && (ui_mouse_pressed(MOUSE_BUTTON_LEFT) || ui_key_pressed(KEY_ESCAPE))) form->menu = MENU_NONE;
+    if (monitor.accept && ((ui_mouse_pressed(MOUSE_BUTTON_LEFT) && !over_bar) || ui_key_pressed(KEY_ESCAPE))) form->menu = MENU_NONE;
 }
 
 static void toggle_box(const Office_UI *ui, const char *name, bool *value, Rectangle area) {
@@ -543,6 +550,8 @@ static void draw_skills(Office_UI *ui, Rectangle area) {
     sunken_box(ui, area, false);
     Rectangle rows = {area.x + pad, area.y + ui->border, area.width - 2 * pad, area.height - 2 * ui->border};
     int height = ui->editing.line_height, visible = scroll_rows(rows, height, (int)count, &form->skill_scroll);
+    draw_bar(ui, (Rectangle){area.x + ui->border, rows.y, area.width - 2 * ui->border, rows.height}, BAR_SPACE, visible, (int)count, &form->skill_scroll);
+    if ((int)count > visible) rows.width -= BAR_SPACE - FIELD_PAD;
     if (!count) text(ui, "No skills found", (Rectangle){rows.x, rows.y, rows.width, height}, office_theme()->muted);
     const char *toggled = NULL;
     for (size_t i = form->skill_scroll; i < count && (int)i < form->skill_scroll + visible; ++i) {
@@ -552,7 +561,6 @@ static void draw_skills(Office_UI *ui, Rectangle area) {
              i < missing ? office_theme()->danger_border : inside(row) ? office_theme()->heading : on ? office_theme()->text : office_theme()->muted);
         if (clicked("Skill", ids[i], row)) toggled = ids[i];
     }
-    scroll_bar(area, form->skill_scroll, visible, (int)count);
     if (!toggled) return;
     uint32_t at = 0;
     while (at < form->skills.count && strcmp(form->skills.ids[at], toggled) != 0) ++at;
@@ -701,7 +709,9 @@ static void draw_form(Office_UI *ui, const Agent_Namespaces *spaces, const Offic
         form->scroll -= (int)(ui_mouse_wheel() * 2 * line);
     if (monitor.accept && ui_key_pressed(KEY_TAB)) focus_next();
     end_clip(ui, screen);
-    scroll_bar(area, form->scroll, (int)area.height, content);
+    info.form = area;
+    info.form_scroll = form->scroll;
+    draw_bar(ui, area, GAP, (int)area.height, content, &form->scroll);
     if (menu_open) draw_menu(ui, spaces, sim, boxes[form->menu], screen);
 }
 
@@ -922,6 +932,7 @@ void office_monitor_update(Office_UI *ui, Agent_Namespaces *spaces, const Office
     }
     office_ui_scanlines(ui, screen);
     info.notice = monitor.notice;
+    info.prompt_row = monitor.form.prompt_edit.top;
     if (!monitor.notice_good) office_cues_error(monitor.notice);
     monitor.fresh = false;
 }

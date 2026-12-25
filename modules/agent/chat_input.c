@@ -34,6 +34,7 @@ static int frame_text[INPUT_QUEUE];
 static size_t text_count, text_next;
 static bool frame_click;
 static Input_Event frame_mouse;
+static unsigned left_presses;
 static int frame_mods;  // 0 for text without a press.
 static bool frame_input, suppressed;
 
@@ -87,6 +88,7 @@ static bool deliver(const Input_Event *event) {
     else {
         frame_click = true;
         frame_mouse = *event;
+        left_presses += event->code == GLFW_MOUSE_BUTTON_LEFT;
     }
     return true;
 }
@@ -140,6 +142,10 @@ bool chat_input_key_latched(int key) {
 
 bool chat_input_mouse_latched(int button) {
     return frame_click && frame_mouse.code == button;
+}
+
+unsigned chat_input_left_presses(void) {
+    return left_presses;
 }
 
 bool chat_input_press_position(Vector2 *position) {

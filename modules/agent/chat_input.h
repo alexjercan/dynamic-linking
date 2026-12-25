@@ -28,6 +28,8 @@ void chat_input_release(void);
 bool chat_input_waiting(void);
 bool chat_input_key_latched(int key);
 bool chat_input_mouse_latched(int button);
+/* The number of left mouse presses until this frame. A drag ends when it changes. */
+unsigned chat_input_left_presses(void);
 /* Position at the latched press of this frame. Returns false without one. */
 bool chat_input_press_position(Vector2 *position);
 /* Modifiers at the time of the input of this frame. Text without a press, such as from a held key, has

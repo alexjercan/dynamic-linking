@@ -310,7 +310,8 @@ def test_dictation(office, id, clip, replies):
     write(office, "Typed")
     office.settled(id)
     press(office, "microphone")
-    shown(office, "recording without speech", recording=True)
+    # Wait for the first reply. An earlier stop leaves a blank reply for the next recording.
+    until(lambda: replies.sent[-1] == "", "recording without speech")
     tap(office, "Return")
     shown(office, "unsent text", dictating=False, draft="Typed")
     office.xdo("sleep", "0.3")
@@ -364,9 +365,11 @@ def test_microphone():
             self.send_response(status)
             self.end_headers()
             self.wfile.write(json.dumps({"text": text}).encode())
+            self.server.sent.append(text)
 
     with office_window() as open_office, HTTPServer(("127.0.0.1", 0), Speech) as server:
         server.url = f"http://127.0.0.1:{server.server_port}/inference"
+        server.sent = []
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

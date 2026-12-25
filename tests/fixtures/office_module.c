@@ -60,7 +60,13 @@ static void write_windows(FILE *output) {
     json_object_put(answer);
 }
 
-/* The computer, with the controls that a click can reach. */
+static struct json_object *json_area(Rectangle area) {
+    struct json_object *json = json_object_new_array();
+    const float values[] = {area.x, area.y, area.width, area.height};
+    for (size_t i = 0; i < 4; ++i) json_object_array_add(json, json_object_new_int((int)values[i]));
+    return json;
+}
+
 /* The conversation on the computer. */
 static struct json_object *json_chat(void) {
     Office_Chat_Info chat = office_chat_info();
@@ -70,6 +76,11 @@ static struct json_object *json_chat(void) {
     json_object_object_add(json, "memos", json_object_new_int64((int64_t)chat.memos));
     json_object_object_add(json, "scroll", json_object_new_int(chat.scroll));
     json_object_object_add(json, "scroll_limit", json_object_new_int(chat.scroll_limit));
+    json_object_object_add(json, "bar", json_area(chat.bar));
+    json_object_object_add(json, "question_scroll", json_object_new_int(chat.question_scroll));
+    json_object_object_add(json, "question_bar", json_area(chat.question_bar));
+    json_object_object_add(json, "draft_row", json_object_new_int(chat.draft_row));
+    json_object_object_add(json, "field", json_area(chat.field));
     json_object_object_add(json, "question", json_object_new_int64(chat.question));
     json_object_object_add(json, "notice", json_object_new_string(chat.notice ? chat.notice : ""));
     json_object_object_add(json, "draft", json_object_new_string(chat.draft ? chat.draft : ""));
@@ -112,6 +123,7 @@ static struct json_object *json_chat(void) {
     return json;
 }
 
+/* The computer, with the controls that a click can reach. */
 static void write_monitor(FILE *output) {
     const Office_Monitor_Info *monitor = office_monitor_info();
     struct json_object *json = json_object_new_object(), *controls = json_object_new_array();
@@ -119,6 +131,9 @@ static void write_monitor(FILE *output) {
     json_object_object_add(json, "agent", json_object_new_int64(monitor->agent));
     json_object_object_add(json, "notice", json_object_new_string(monitor->notice ? monitor->notice : ""));
     json_object_object_add(json, "chat", json_chat());
+    json_object_object_add(json, "prompt_row", json_object_new_int(monitor->prompt_row));
+    json_object_object_add(json, "form", json_area(monitor->form));
+    json_object_object_add(json, "form_scroll", json_object_new_int(monitor->form_scroll));
     for (size_t i = 0; i < monitor->control_count; ++i) {
         Rectangle area = monitor->controls[i].area;
         struct json_object *control = json_object_new_object();
@@ -126,6 +141,7 @@ static void write_monitor(FILE *output) {
         if (monitor->controls[i].item) json_object_object_add(control, "item", json_object_new_string(monitor->controls[i].item));
         json_object_object_add(control, "left", json_object_new_int((int)area.x));
         json_object_object_add(control, "right", json_object_new_int((int)(area.x + area.width)));
+        json_object_object_add(control, "height", json_object_new_int((int)area.height));
         json_object_object_add(control, "x", json_object_new_int((int)(area.x + area.width / 2)));
         json_object_object_add(control, "y", json_object_new_int((int)(area.y + area.height / 2)));
         json_object_array_add(controls, control);
@@ -133,13 +149,6 @@ static void write_monitor(FILE *output) {
     json_object_object_add(json, "controls", controls);
     fprintf(output, "\"monitor\":%s,", json_object_to_json_string(json));
     json_object_put(json);
-}
-
-static struct json_object *json_area(Rectangle area) {
-    struct json_object *json = json_object_new_array();
-    const float values[] = {area.x, area.y, area.width, area.height};
-    for (size_t i = 0; i < 4; ++i) json_object_array_add(json, json_object_new_int((int)values[i]));
-    return json;
 }
 
 /* The color on the screen at a point, as #rrggbb. */

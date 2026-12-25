@@ -66,6 +66,9 @@ Rectangle scroll_thumb(Rectangle track, float visible, float content, int offset
  * A press on another part of the track moves the thumb there first. The drag lasts until the button is up.
  * hover is true if a press here is for the scrollbar. Returns true during a drag. */
 bool scroll_drag(Scroll_Drag *drag, Rectangle track, Rectangle thumb, bool hover, int *offset, int max_offset);
+/* The same for a bar without its own Scroll_Drag. offset identifies the bar, so it must be the same address in each frame.
+ * Returns the thumb after the move. max_offset must be more than zero. */
+Rectangle scroll_bar(Rectangle track, float visible, float content, float minimum, bool hover, int *offset, int max_offset);
 
 const char *editor_buffer_text(Text_Buffer field);
 void editor_clear_text(Editor_Context *context, Aids_String_Builder *text);

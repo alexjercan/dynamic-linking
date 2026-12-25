@@ -146,7 +146,15 @@ def test_skills(work, display, state_home):
 
         click(929, 193)  # Edit the separate agent with an empty skill list.
         click(732, 467)
-        scroll(480, 420, 1)
+        # Drag from beside the scrollbar. The press must not add the skill of the row next to it.
+        xdo("mousemove", "--window", window, "690", "400")
+        frame()
+        xdo("mousedown", "1", "sleep", "0.05")
+        frame()
+        xdo("mousemove", "--window", window, "480", "600")
+        frame()
+        xdo("mouseup", "1", "sleep", "0.05")
+        frame()
         click(480, 437)  # The last skill is accessible after scrolling the results.
         click(645, 481)
         click(755, 558)

@@ -136,6 +136,7 @@ static void probe_job_panel(void) {
             probe_int(row, "y", y + jobs.header_height / 2);
             probe_int(row, "detail_y", y + jobs.header_height);
             probe_int(row, "scroll", r->details ? r->details->scroll : 0);
+            probe_int(row, "bar_x", chat_margin + chat_width - TOOL_ROW_PAD - JOB_SCROLL_WIDTH / 2 - 1);
             probe_int(row, "action_x", chat_margin + chat_width - TOOL_ROW_PAD - TOOL_ICON_SLOT / 2 -
                                        (jobs.content_height > jobs.body_height ? JOB_SCROLL_WIDTH : 0));
             json_object_object_add(row, "command", json_object_new_string(r->view.command));

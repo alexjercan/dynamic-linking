@@ -23,7 +23,6 @@
 #define WHEEL_ROWS 3
 #define QUESTION_ROWS 8  // Visible rows of a question.
 #define OPTION_ROWS 3    // A longer option ends with "...".
-#define SCROLL_THUMB_MIN 12
 #define GROUP_MIN 4   // A longer run of calls is one row until the user opens it.
 #define GROUP_SERIAL (UINT64_C(1) << 63) // Marks the serial of a group.
 #define FILES_SERIAL (UINT64_C(1) << 62)
@@ -231,6 +230,9 @@ Office_Chat_Info office_chat_info(void) {
     }
     info.scroll = chat.scroll;
     info.scroll_limit = chat.scroll_limit;
+    info.question_scroll = chat.question_scroll;
+    info.draft_row = chat.editor.top;
+    info.field = chat.layout.rect;
     info.question = chat.question.id;
     info.page = chat.page;
     info.notice = chat.notice;
@@ -1300,6 +1302,13 @@ static uint64_t draw_entry(const Office_UI *ui, const Entry *entry, Rectangle vi
     return clicked;
 }
 
+/* Pixels scroll. All of the track takes the pointer, but the bar has the given width at its right end. */
+static void draw_bar(const Office_UI *ui, Rectangle track, int width, int content, bool enabled, int *offset) {
+    bool hover = enabled && CheckCollisionPointRec(ui_mouse_position(), track);
+    Rectangle thumb = scroll_bar(track, track.height, content, ui->editing.line_height, hover, offset, content - (int)track.height);
+    DrawRectangleRec((Rectangle){thumb.x + thumb.width - width, thumb.y, width, thumb.height}, chat.style.thumb);
+}
+
 static void draw_history(const Office_UI *ui, Rectangle area, bool enabled) {
     int line = ui->editing.line_height, bar = 2 * ui->border;
     chat.scroll_limit = max_int(chat.content - (int)area.height, 0);
@@ -1309,6 +1318,13 @@ static void draw_history(const Office_UI *ui, Rectangle area, bool enabled) {
         if (editor_key_step(KEY_PAGE_DOWN)) chat.scroll -= (int)area.height - line;
     }
     chat.scroll = clamp_int(chat.scroll, 0, chat.scroll_limit);
+    if (chat.scroll_limit) {
+        // The scroll counts from the end, but the bar counts from the start.
+        chat.scroll = chat.scroll_limit - chat.scroll;
+        chat.info.bar = (Rectangle){area.x + area.width - 2 * bar, area.y, 2 * bar, area.height};
+        draw_bar(ui, chat.info.bar, bar, chat.content, enabled, &chat.scroll);
+        chat.scroll = chat.scroll_limit - chat.scroll;
+    }
     if (chat.entries.count == 0) {
         office_ui_text(ui, EMPTY_LABEL, area.x, area.y, (int)area.width / ui->editing.cell_width, chat.style.muted);
         return;
@@ -1327,12 +1343,6 @@ static void draw_history(const Office_UI *ui, Rectangle area, bool enabled) {
     }
     EndScissorMode();
     if (clicked) toggle_open(clicked);
-    if (chat.scroll_limit) {
-        float thumb = area.height * area.height / chat.content;
-        if (thumb < SCROLL_THUMB_MIN) thumb = SCROLL_THUMB_MIN;
-        float offset = (area.height - thumb) * (chat.scroll_limit - chat.scroll) / chat.scroll_limit;
-        DrawRectangleRec((Rectangle){area.x + area.width - bar, area.y + offset, bar, thumb}, chat.style.thumb);
-    }
 }
 
 /* Input */
@@ -1360,7 +1370,7 @@ static const char *question_text(void) {
     return chat.question.count > 1 ? prefixed(TextFormat("(%u/%u) ", chat.page + 1, chat.question.count), text) : builder_text(text);
 }
 
-/* A longer question scrolls with the wheel. */
+/* A longer question scrolls. */
 static int question_text_height(Office_UI *ui, int content) {
     return min_int(content, QUESTION_ROWS * ui->editing.line_height);
 }
@@ -1375,13 +1385,12 @@ static int draw_question_text(Office_UI *ui, int x, int y, int width, bool enabl
     if (enabled && CheckCollisionPointRec(ui_mouse_position(), area))
         chat.question_scroll -= (int)(ui_mouse_wheel() * WHEEL_ROWS) * ui->editing.line_height;
     chat.question_scroll = clamp_int(chat.question_scroll, 0, content - height);
+    // The bar is in the space beside the text.
+    chat.info.question_bar = (Rectangle){x + width - TEXT_PAD, y, 2 * TEXT_PAD, height};
+    draw_bar(ui, chat.info.question_bar, TEXT_PAD, content, enabled, &chat.question_scroll);
     BeginScissorMode(x, y, width, height);
     office_ui_draw_wrapped(ui, question_text(), x, y - chat.question_scroll, width, chat.style.card_text);
     EndScissorMode();
-    float thumb = (float)height * height / content;
-    if (thumb < SCROLL_THUMB_MIN) thumb = SCROLL_THUMB_MIN;
-    float offset = (height - thumb) * chat.question_scroll / (content - height);
-    DrawRectangleRec((Rectangle){x + width, y + offset, TEXT_PAD, thumb}, chat.style.thumb);
     return height;
 }
 

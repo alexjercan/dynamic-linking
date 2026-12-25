@@ -21,7 +21,6 @@
 #define TAG_COLUMNS 5
 #define CONFIRM_COLUMNS 5 // Between the two answers.
 #define MARK_WIDTH 3      // Of the bar on the chosen card, in borders.
-#define SCROLL_BAR_WIDTH 3
 
 #define CASE_LABEL "OFFICE BUILDING DIRECTORY"
 #define TITLE_START "Building Directory"
@@ -222,11 +221,9 @@ static int update_recent(const Office_Window *window, Rectangle area, bool keys)
     if (office_window_hover(window, area)) folder.recent_scroll -= (int)ui_mouse_wheel();
     folder.recent_scroll = clamp(folder.recent_scroll, 0, count - visible);
     if (count > visible) {
-        float thumb = area.height * visible / count;
-        DrawRectangleRec((Rectangle){area.x + area.width - SCROLL_BAR_WIDTH,
-                                     area.y + (area.height - thumb) * folder.recent_scroll / (count - visible), SCROLL_BAR_WIDTH, thumb},
-                         office_theme()->border_active);
-        area.width -= 3 * SCROLL_BAR_WIDTH;
+        area.width -= OFFICE_WINDOW_BAR_SPACE;
+        Rectangle track = {area.x + area.width, area.y, OFFICE_WINDOW_BAR_SPACE, area.height};
+        office_window_bar(window, track, visible, count, &folder.recent_scroll);
     }
     for (int i = 0; i < visible; ++i) {
         int index = folder.recent_scroll + i;
