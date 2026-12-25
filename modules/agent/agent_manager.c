@@ -1851,7 +1851,7 @@ static void dispatch_todo(Agent *a, int64_t now) {
     if (error) {
         a->todo_dispatch_failed = true;
         if (error != a->status) {
-            char message[AGENT_STATUS_CAP];
+            char message[sizeof a->away_error + 48]; // status() shortens it.
             snprintf(message, sizeof message, "Could not start to-do #%" PRIu32 ": %s", id, error);
             status(a, message);
         }
